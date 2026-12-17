@@ -23,6 +23,12 @@ targets:
     platform: iOS
     sources:
       - path: CHARMS3
+        excludes:
+          - Resources/WebApp
+          - Resources/WebApp/**
+      - path: CHARMS3/Resources/WebApp
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.charms3.studio

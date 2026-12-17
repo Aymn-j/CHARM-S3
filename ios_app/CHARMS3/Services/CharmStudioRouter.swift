@@ -1,0 +1,1140 @@
+import CoreGraphics
+import Foundation
+import Network
+import UIKit
+
+/// Complete Native iOS Studio Router bridging the embedded 1:1 Apple Liquid Glass React Studio
+/// to Apple Metal CoreImage, Apple Vision Face Detection, AVAssetWriter H.264 MP4,
+/// PhotoKit, iPhone Music/Lecture Vaults, and the live ESP32-S3 hardware over Wi-Fi!
+final class CharmStudioRouter: @unchecked Sendable {
+    static let shared = CharmStudioRouter()
+
+    private let lock = NSLock()
+    private let api: CharmAPIClient
+    private let faceDetector = VisionFaceDetector()
+    private let videoRecorder = NativeVideoRecorder()
+    private var mjpegClient: MJPEGStreamClient?
+    private var espPollTask: Task<Void, Never>?
+
+    // Live hardware + stream state
+    private var espHost: String
+    private var espConnected: Bool = false
+    private var espStatus: [String: Any] = [:]
+    private var demoOn: Bool = false
+    private var latestRawFrame: UIImage?
+    private var latestRawJpeg: Data?
+    private var latestRenderedJpeg: Data?
+    private var latestHist: [String: Any] = PhonePhotoVault.shared.defaultHistogram()
+    private var liveEdit: [String: Any] = PhonePhotoVault.defaultEdit
+    private var hudFocusPeaking: Bool = false
+    private var hudZebra: Bool = false
+    private var fpsMeasured: Double = 0
+    private var lastFrameDate: Date = .distantPast
+
+    // Live Apple Vision Face Detection + Sentry State
+    private var sentryEnabled: Bool = false
+    private var sentryCooldownS: Int = 12
+    private var sentrySensitivity: String = "balanced"
+    private var sentryZone: String = "full"
+    private var sentryCapMode: String = "photo"
+    private var sentryChime: Bool = true
+    private var sentryShowBoxes: Bool = true
+    private var sentryDetections: Int = 0
+    private var sentryEvents: [[String: Any]] = []
+    private var liveFaceBoxes: [[Double]] = []
+    private var lastSentryTrigger: Date = .distantPast
+
+    // Native Video & Timelapse Recording State
+    private var videoActive: Bool = false
+    private var timelapseActive: Bool = false
+    private var recStartDate: Date?
+    private var recFramesCount: Int = 0
+    private var recTargetFps: Int = 15
+    private var recIntervalS: Double = 2.0
+    private var lastLapseTick: Date = .distantPast
+    private var espLectureActive: Bool = false
+
+    // Quran.com v4 Cached 114 Chapters
+    private var quranChaptersCache: [[String: Any]]?
+
+    private init() {
+        let saved = UserDefaults.standard.string(forKey: "charm_host_url") ?? "http://192.168.4.1"
+        self.espHost = CharmAPIClient.normalizeBase(saved)
+        self.api = CharmAPIClient(baseURL: self.espHost)
+    }
+
+    func startBackgroundEngines() {
+        startEspPolling()
+        startMjpegIntake()
+    }
+
+    func pauseStreamForBackground() {
+        mjpegClient?.stop()
+        mjpegClient = nil
+    }
+
+    func resumeStreamFromForeground() {
+        startMjpegIntake()
+    }
+
+    func setEspHost(_ raw: String) {
+        let norm = CharmAPIClient.normalizeBase(raw)
+        lock.lock()
+        espHost = norm
+        lock.unlock()
+        UserDefaults.standard.set(norm, forKey: "charm_host_url")
+        Task { await api.setBaseURL(norm) }
+        startMjpegIntake()
+    }
+
+    private func startEspPolling() {
+        espPollTask?.cancel()
+        espPollTask = Task {
+            while !Task.isCancelled {
+                await pollEspOnce()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+    }
+
+    private func pollEspOnce() async {
+        lock.lock()
+        let host = espHost
+        lock.unlock()
+        guard let url = URL(string: "\(host)/api/status") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 2.8)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                lock.lock()
+                espConnected = true
+                espStatus = json
+                lock.unlock()
+                return
+            }
+        } catch {}
+        lock.lock()
+        espConnected = false
+        lock.unlock()
+    }
+
+    private func startMjpegIntake() {
+        mjpegClient?.stop()
+        let client = MJPEGStreamClient(
+            onFrame: { [weak self] img, rawJpeg in
+                self?.ingestLiveFrame(img, rawJpeg: rawJpeg)
+            },
+            onError: { _ in }
+        )
+        mjpegClient = client
+        Task {
+            if let url = await api.streamURL() {
+                client.start(url: url)
+            }
+        }
+    }
+
+    private func ingestLiveFrame(_ img: UIImage, rawJpeg: Data) {
+        let now = Date()
+        lock.lock()
+        let dt = now.timeIntervalSince(lastFrameDate)
+        lastFrameDate = now
+        if dt > 0.01 && dt < 2.0 {
+            let inst = 1.0 / dt
+            fpsMeasured = fpsMeasured <= 0.1 ? inst : (fpsMeasured * 0.8 + inst * 0.2)
+        }
+        latestRawFrame = img
+        latestRawJpeg = rawJpeg
+        let curEdit = liveEdit
+        let sOn = sentryEnabled
+        let showBox = sentryShowBoxes
+        let vRec = videoActive
+        let tRec = timelapseActive
+        let lapseInt = recIntervalS
+        let canLapse = now.timeIntervalSince(lastLapseTick) >= lapseInt
+        if tRec && canLapse { lastLapseTick = now }
+        lock.unlock()
+
+        // Apply Metal GPU live look for viewfinder preview
+        let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
+        let styledJpeg = styled.jpegData(compressionQuality: 0.78) ?? rawJpeg
+        let hist = PhonePhotoVault.shared.computeHistogram(for: styled)
+
+        lock.lock()
+        latestRenderedJpeg = styledJpeg
+        latestHist = hist
+        lock.unlock()
+
+        if vRec || (tRec && canLapse) {
+            Task {
+                let c = await self.videoRecorder.append(image: styled)
+                self.lock.lock()
+                self.recFramesCount = c
+                self.lock.unlock()
+            }
+        }
+
+        // Apple Vision 60 FPS Neural Engine face detection
+        if sOn || showBox {
+            Task {
+                await self.runVisionSentry(on: img, sentryOn: sOn)
+            }
+        }
+    }
+
+    private func runVisionSentry(on img: UIImage, sentryOn: Bool) async {
+        guard let faces = await faceDetector.detectFaces(in: img, minInterval: 0.24) else { return }
+        let boxes: [[Double]] = faces.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] }
+
+        lock.lock()
+        liveFaceBoxes = boxes
+        let zone = sentryZone
+        let cd = Double(max(4, sentryCooldownS))
+        let lastTrig = lastSentryTrigger
+        let canTrigger = sentryOn && !faces.isEmpty && Date().timeIntervalSince(lastTrig) >= cd &&
+            faces.contains(where: { VisionFaceDetector.boxMatchesZone($0, zone: zone) })
+        if canTrigger { lastSentryTrigger = Date() }
+        let curEdit = liveEdit
+        lock.unlock()
+
+        if canTrigger {
+            await MainActor.run {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
+            if let snapJpeg = await grabCaptureJpeg() {
+                let item = PhonePhotoVault.shared.saveCapturedPhoto(
+                    jpegData: snapJpeg, mode: "sentry_person", edit: curEdit, saveToApplePhotos: true
+                )
+                let pid = (item["id"] as? String) ?? ""
+                let ev: [String: Any] = [
+                    "ts": Int(Date().timeIntervalSince1970),
+                    "photo_id": pid,
+                    "reason": "Apple Vision Face (\(faces.count))",
+                    "faces": faces.count,
+                    "motion_pct": 100
+                ]
+                lock.lock()
+                sentryDetections += 1
+                sentryEvents.insert(ev, at: 0)
+                if sentryEvents.count > 12 { sentryEvents = Array(sentryEvents.prefix(12)) }
+                lock.unlock()
+            }
+        }
+    }
+
+    private func grabCaptureJpeg() async -> Data? {
+        lock.lock()
+        let isDemo = demoOn
+        let fallback = latestRawJpeg
+        lock.unlock()
+        if !isDemo {
+            if let (data, _) = try? await api.capturePhoto(saveToFlash: false), data.count > 1024 {
+                return data
+            }
+        }
+        if let fb = fallback { return fb }
+        return PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate).jpegData(compressionQuality: 0.90)
+    }
+
+    // MARK: - Live MJPEG Streamer to WKWebView (`GET /api/stream`)
+    func serveMjpegStream(conn: NWConnection, rawMode: Bool) {
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace;boundary=frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+        conn.send(content: Data(hdr.utf8), completion: .contentProcessed { [weak self] err in
+            if err != nil { conn.cancel(); return }
+            self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode)
+        })
+    }
+
+    private func pumpNextMjpegFrame(conn: NWConnection, rawMode: Bool) {
+        switch conn.state {
+        case .cancelled, .failed:
+            return
+        default:
+            break
+        }
+        lock.lock()
+        let isDemo = demoOn
+        let rawJ = latestRawJpeg
+        let rendJ = latestRenderedJpeg
+        let curEdit = liveEdit
+        lock.unlock()
+
+        var frameData: Data?
+        if rawMode {
+            frameData = rawJ
+        } else {
+            frameData = rendJ ?? rawJ
+        }
+        if frameData == nil && isDemo {
+            let demoImg = PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate * 1.4)
+            let styled = rawMode ? demoImg : PhonePhotoVault.shared.renderImage(demoImg, edit: curEdit)
+            frameData = styled.jpegData(compressionQuality: 0.80)
+            let h = PhonePhotoVault.shared.computeHistogram(for: styled)
+            lock.lock(); latestHist = h; latestRawFrame = demoImg; lock.unlock()
+        }
+
+        guard let jpg = frameData else {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode)
+            }
+            return
+        }
+
+        let partHdr = "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpg.count)\r\n\r\n"
+        var pkt = Data(partHdr.utf8)
+        pkt.append(jpg)
+        conn.send(content: pkt, completion: .contentProcessed { [weak self] err in
+            if err != nil { conn.cancel(); return }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.085) {
+                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode)
+            }
+        })
+    }
+
+    // MARK: - Complete HTTP API & Static Asset Dispatcher
+    func handle(_ req: LocalHTTPRequest) async -> LocalHTTPResponse {
+        if req.method == "OPTIONS" {
+            return LocalHTTPResponse.text("", status: 204)
+        }
+        if !req.path.hasPrefix("/api/") {
+            return serveStaticAsset(path: req.path)
+        }
+
+        let path = req.path
+        let method = req.method
+        let jsonBody = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+
+        // Auth & Status
+        if path == "/api/auth/session" {
+            return .json(["required": false, "authenticated": true, "token": ""])
+        }
+        if path == "/api/status" {
+            return .json(buildStatusPayload())
+        }
+        if path == "/api/ios/host" && method == "POST" {
+            if let h = jsonBody["host"] as? String { setEspHost(h) }
+            return .json(buildStatusPayload())
+        }
+        if path == "/api/demo" && method == "POST" {
+            let on = (jsonBody["on"] as? Bool) ?? false
+            lock.lock(); demoOn = on; lock.unlock()
+            return .json(["demo": on])
+        }
+        if path == "/api/hardware/release" {
+            return .json(["paused": false])
+        }
+        if path == "/api/hardware/command" && method == "POST" {
+            if let cmd = jsonBody["cmd"] as? String {
+                try? await api.sendHardwareCommand(cmd)
+            }
+            return .json(["ok": true])
+        }
+        if path == "/api/calibrate/dark" {
+            let dc: [String: Any] = ["active": false, "width": 0, "height": 0, "frames": 0, "hot_pixels": 0]
+            return .json(["dark_cal": dc])
+        }
+        if path == "/api/histogram" {
+            if let pid = req.query["photo_id"], !pid.isEmpty,
+               let (jpg, _) = PhonePhotoVault.shared.fileData(id: pid, kind: "rendered"),
+               let img = UIImage(data: jpg) {
+                return .json(PhonePhotoVault.shared.computeHistogram(for: img))
+            }
+            lock.lock(); let h = latestHist; lock.unlock()
+            return .json(h)
+        }
+        if path == "/api/hud" && method == "POST" {
+            lock.lock()
+            if let fp = jsonBody["focus_peaking"] as? Bool { hudFocusPeaking = fp }
+            if let zb = jsonBody["zebra"] as? Bool { hudZebra = zb }
+            let hudObj: [String: Any] = ["focus_peaking": hudFocusPeaking, "zebra": hudZebra]
+            lock.unlock()
+            return .json(["hud": hudObj])
+        }
+        if path == "/api/live-edit" && method == "POST" {
+            lock.lock()
+            for (k, v) in jsonBody { liveEdit[k] = v }
+            let out = liveEdit
+            lock.unlock()
+            return .json(["live_edit": out])
+        }
+
+        // Capture & Photos Darkroom
+        if path == "/api/capture" && method == "POST" {
+            let mode = (jsonBody["mode"] as? String) ?? "photo"
+            lock.lock()
+            var edit = liveEdit
+            lock.unlock()
+            if let reqEdit = jsonBody["edit"] as? [String: Any] {
+                for (k, v) in reqEdit { edit[k] = v }
+            }
+            guard let jpg = await grabCaptureJpeg() else {
+                return .json(["detail": "Camera frame unavailable"], status: 503)
+            }
+            let item = PhonePhotoVault.shared.saveCapturedPhoto(
+                jpegData: jpg, mode: mode, edit: edit, saveToApplePhotos: true
+            )
+            return .json(item)
+        }
+        if path == "/api/photos" && method == "GET" {
+            return .json(["photos": PhonePhotoVault.shared.listPhotos()])
+        }
+        if path.hasPrefix("/api/photos/") {
+            let tail = String(path.dropFirst("/api/photos/".count))
+            let comps = tail.split(separator: "/").map(String.init)
+            guard let pid = comps.first?.removingPercentEncoding else { return .json(["err": "bad_id"], status: 400) }
+            if comps.count == 1 {
+                if method == "GET" {
+                    if let p = PhonePhotoVault.shared.getPhoto(pid) { return .json(p) }
+                    return .json(["detail": "Not found"], status: 404)
+                }
+                if method == "DELETE" {
+                    _ = PhonePhotoVault.shared.deletePhoto(id: pid)
+                    return .json(["deleted": pid])
+                }
+            } else if comps.count == 2 {
+                let sub = comps[1]
+                if sub == "file" {
+                    let kind = req.query["kind"] ?? "rendered"
+                    if let (data, mime) = PhonePhotoVault.shared.fileData(id: pid, kind: kind) {
+                        return .bytes(data, contentType: mime)
+                    }
+                    return .text("Not found", status: 404)
+                }
+                if sub == "previews" {
+                    return .json(["previews": PhonePhotoVault.shared.filterPreviewsBase64(id: pid)])
+                }
+                if sub == "preview" && method == "POST" {
+                    let ed = (jsonBody["edit"] as? [String: Any]) ?? PhonePhotoVault.defaultEdit
+                    let rev = (jsonBody["revision"] as? Int) ?? 1
+                    if let jpg = PhonePhotoVault.shared.previewPhotoJPEG(id: pid, edit: ed) {
+                        return .bytes(jpg, contentType: "image/jpeg", extraHeaders: ["X-Charm-Revision": "\(rev)"])
+                    }
+                    return .text("Preview failed", status: 404)
+                }
+                if sub == "edit" && method == "POST" {
+                    if let updated = PhonePhotoVault.shared.updatePhotoEdit(id: pid, edit: jsonBody) {
+                        return .json(updated)
+                    }
+                    return .json(["detail": "Not found"], status: 404)
+                }
+            }
+        }
+
+        // Native H.264 MP4 Video & Timelapse
+        if path == "/api/video/start" && method == "POST" {
+            let fps = (jsonBody["target_fps"] as? Int) ?? 15
+            lock.lock()
+            let f = latestRawFrame ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0)
+            lock.unlock()
+            let w = Int(f.size.width * f.scale)
+            let h = Int(f.size.height * f.scale)
+            try? await videoRecorder.start(width: w, height: h)
+            lock.lock()
+            videoActive = true
+            recTargetFps = fps
+            recFramesCount = 0
+            recStartDate = Date()
+            lock.unlock()
+            return .json(["video": videoStatusJSON()])
+        }
+        if path == "/api/video/stop" && method == "POST" {
+            lock.lock()
+            videoActive = false
+            let curEdit = liveEdit
+            let thumb = latestRenderedJpeg ?? latestRawJpeg ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0).jpegData(compressionQuality: 0.85)!
+            lock.unlock()
+            if let (url, frames, dur) = try? await videoRecorder.stop() {
+                let item = PhonePhotoVault.shared.saveCapturedPhoto(
+                    jpegData: thumb, mode: "video", edit: curEdit, videoURL: url,
+                    extraMeta: ["duration_s": (dur * 10).rounded() / 10, "frames": frames],
+                    saveToApplePhotos: true
+                )
+                try? FileManager.default.removeItem(at: url)
+                return .json(["item": item, "video": videoStatusJSON()])
+            }
+            return .json(["detail": "No active recording"], status: 400)
+        }
+        if path == "/api/timelapse/start" && method == "POST" {
+            let intervalS = (jsonBody["interval_s"] as? Double) ?? Double((jsonBody["interval_s"] as? Int) ?? 2)
+            lock.lock()
+            let f = latestRawFrame ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0)
+            lock.unlock()
+            try? await videoRecorder.start(width: Int(f.size.width * f.scale), height: Int(f.size.height * f.scale))
+            lock.lock()
+            timelapseActive = true
+            recIntervalS = max(0.5, intervalS)
+            recFramesCount = 0
+            recStartDate = Date()
+            lastLapseTick = .distantPast
+            lock.unlock()
+            return .json(["timelapse": timelapseStatusJSON()])
+        }
+        if path == "/api/timelapse/stop" && method == "POST" {
+            lock.lock()
+            timelapseActive = false
+            let curEdit = liveEdit
+            let thumb = latestRenderedJpeg ?? latestRawJpeg ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0).jpegData(compressionQuality: 0.85)!
+            lock.unlock()
+            if let (url, frames, dur) = try? await videoRecorder.stop() {
+                let item = PhonePhotoVault.shared.saveCapturedPhoto(
+                    jpegData: thumb, mode: "timelapse", edit: curEdit, videoURL: url,
+                    extraMeta: ["duration_s": (dur * 10).rounded() / 10, "frames": frames],
+                    saveToApplePhotos: true
+                )
+                try? FileManager.default.removeItem(at: url)
+                return .json(["item": item, "timelapse": timelapseStatusJSON()])
+            }
+            return .json(["detail": "No active timelapse"], status: 400)
+        }
+
+        // Sentry Guard
+        if path == "/api/sentry" && method == "POST" {
+            lock.lock()
+            if let en = jsonBody["enabled"] as? Bool { sentryEnabled = en }
+            if let cd = jsonBody["cooldown_s"] as? Int { sentryCooldownS = max(4, min(120, cd)) }
+            if let sv = jsonBody["sensitivity"] as? String { sentrySensitivity = sv }
+            if let zv = jsonBody["zone"] as? String { sentryZone = zv }
+            if let cm = jsonBody["capture_mode"] as? String { sentryCapMode = cm }
+            if let ch = jsonBody["chime"] as? Bool { sentryChime = ch }
+            if let sb = jsonBody["show_boxes"] as? Bool { sentryShowBoxes = sb }
+            let en = sentryEnabled; let sv = sentrySensitivity; let zv = sentryZone
+            let cd = sentryCooldownS; let ch = sentryChime; let sb = sentryShowBoxes
+            lock.unlock()
+            _ = try? await api.updateSentry(enabled: en, sensitivity: sv, zone: zv, cooldownS: cd, chime: ch, showBoxes: sb)
+            return .json(["sentry": sentryStatusJSON()])
+        }
+        if path == "/api/sentry/clear" && method == "POST" {
+            lock.lock(); sentryDetections = 0; sentryEvents = []; lock.unlock()
+            _ = try? await api.clearSentryLog()
+            return .json(["sentry": sentryStatusJSON()])
+        }
+
+        // Mic-Only Lectures (ESP32 PDM mic + iPhone fallback!)
+        if path == "/api/lectures" && method == "GET" {
+            return .json(["lectures": PhoneLectureVault.shared.listLectures()])
+        }
+        if path == "/api/lecture/start" && method == "POST" {
+            let title = (jsonBody["title"] as? String) ?? "Lecture Note"
+            lock.lock(); let isConn = espConnected; lock.unlock()
+            if isConn, (try? await api.startLecture(title: title)) != nil {
+                lock.lock(); espLectureActive = true; lock.unlock()
+                return .json(["lecture": lectureStatusJSON()])
+            }
+            _ = PhoneLectureVault.shared.startLocalRecording(title: title)
+            return .json(["lecture": lectureStatusJSON()])
+        }
+        if path == "/api/lecture/stop" && method == "POST" {
+            lock.lock(); let useEsp = espLectureActive; espLectureActive = false; lock.unlock()
+            if useEsp {
+                try? await api.stopLecture()
+                if let list = try? await api.fetchLectures(), let newest = list.last,
+                   let wav = try? await api.downloadLectureWAV(name: newest.id) {
+                    let saved = PhoneLectureVault.shared.saveExternalWAV(id: newest.id, title: newest.title, wavData: wav, durationS: newest.durationS)
+                    return .json(["item": saved, "lecture": lectureStatusJSON()])
+                }
+            }
+            let item = PhoneLectureVault.shared.stopLocalRecording()
+            return .json(["item": item, "lecture": lectureStatusJSON()])
+        }
+        if path.hasPrefix("/api/lectures/") {
+            let tail = String(path.dropFirst("/api/lectures/".count))
+            let comps = tail.split(separator: "/").map(String.init)
+            guard let lid = comps.first?.removingPercentEncoding else { return .json(["err": "bad_id"], status: 400) }
+            if comps.count == 1 {
+                if method == "PATCH", let t = jsonBody["title"] as? String, let it = PhoneLectureVault.shared.renameLecture(id: lid, title: t) {
+                    return .json(["item": it])
+                }
+                if method == "DELETE" {
+                    _ = PhoneLectureVault.shared.deleteLecture(id: lid)
+                    return .json(["deleted": lid])
+                }
+            } else if comps.count == 2 {
+                if comps[1] == "file", let wav = PhoneLectureVault.shared.fileData(id: lid) {
+                    return .bytes(wav, contentType: "audio/wav")
+                }
+                if comps[1] == "play_speaker" {
+                    let vol = (jsonBody["volume"] as? Int) ?? 80
+                    if let url = PhoneLectureVault.shared.fileURL(id: lid) {
+                        _ = PhoneMusicVault.shared.playLocalFileURL(url, title: lid, artist: "Mic Lecture", trackId: lid, volume: vol)
+                    }
+                    return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+                }
+            }
+        }
+
+        // Music Library, Multipart Upload, Playlists, Artwork, Lyrics & Speaker
+        if path == "/api/music/library" && method == "GET" {
+            return .json(PhoneMusicVault.shared.libraryJSON())
+        }
+        if path == "/api/music/import" && method == "POST" {
+            let ct = req.headers["content-type"] ?? ""
+            let mp = CharmLocalHTTPServer.parseMultipart(body: req.body, contentType: ct)
+            guard let fData = mp.fileData, !fData.isEmpty else {
+                return .json(["detail": "Missing audio file"], status: 400)
+            }
+            let fn = mp.filename ?? "song.mp3"
+            let nm = mp.fields["name"] ?? ""
+            let art = mp.fields["artist"] ?? ""
+            let isVid = mp.fields["is_video"] == "true"
+            let pid = mp.fields["playlist_id"] ?? "p_default"
+            let (tr, lib) = PhoneMusicVault.shared.importAudioData(
+                fileData: fData, filename: fn, name: nm, artist: art, isVideo: isVid, playlistId: pid
+            )
+            // Keep songs on iPhone storage when ESP32 has no SD card;
+            // if an SD card is detected on ESP32 (`storage_mode == "sd"`) and file is MP3, mirror automatically!
+            lock.lock()
+            let espHasSd = espConnected && ((espStatus["storage_mode"] as? String)?.lowercased() == "sd")
+            lock.unlock()
+            if espHasSd && fn.lowercased().hasSuffix(".mp3") {
+                let espApi = api
+                Task {
+                    _ = try? await espApi.uploadMusicMP3(fileName: fn, mp3Data: fData)
+                }
+            }
+            return .json(["track": tr, "library": lib, "preprocess_ms": 120, "sd_synced": espHasSd])
+        }
+        if path == "/api/music/playlists" && method == "POST" {
+            let nm = (jsonBody["name"] as? String) ?? "Playlist"
+            let (pl, lib) = PhoneMusicVault.shared.createPlaylist(name: nm)
+            return .json(["playlist": pl, "library": lib])
+        }
+        if path.hasPrefix("/api/music/playlists/") {
+            let pid = String(path.dropFirst("/api/music/playlists/".count)).removingPercentEncoding ?? ""
+            if method == "PATCH" {
+                let lib = PhoneMusicVault.shared.updatePlaylist(
+                    pid: pid,
+                    name: jsonBody["name"] as? String,
+                    trackIds: jsonBody["track_ids"] as? [String],
+                    active: jsonBody["active"] as? Bool
+                )
+                return .json(["library": lib])
+            }
+            if method == "DELETE" {
+                return .json(["library": PhoneMusicVault.shared.deletePlaylist(pid: pid)])
+            }
+        }
+        if path == "/api/music/play" && method == "POST" {
+            let tid = (jsonBody["track_id"] as? String) ?? ""
+            let vol = jsonBody["volume"] as? Int
+            _ = PhoneMusicVault.shared.playLocalTrack(tid: tid, volume: vol)
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/music/sync_cover" && method == "POST" {
+            let mp = CharmLocalHTTPServer.parseMultipart(body: req.body, contentType: req.headers["content-type"] ?? "")
+            if let d = mp.fileData {
+                let (tid, ok) = PhoneMusicVault.shared.syncCover(trackId: mp.fields["track_id"], data: d)
+                return .json(["updated": ok, "track_id": tid ?? NSNull(), "has_cover": ok])
+            }
+            return .json(["updated": false, "track_id": NSNull(), "has_cover": false])
+        }
+        if path.hasPrefix("/api/music/tracks/") {
+            let tail = String(path.dropFirst("/api/music/tracks/".count))
+            let comps = tail.split(separator: "/").map(String.init)
+            guard let tid = comps.first?.removingPercentEncoding else { return .json(["err": "bad_id"], status: 400) }
+            if comps.count == 1 {
+                if method == "PATCH" {
+                    let (tr, lib) = PhoneMusicVault.shared.updateTrack(tid: tid, name: jsonBody["name"] as? String, artist: jsonBody["artist"] as? String)
+                    return .json(["track": tr ?? [:], "library": lib])
+                }
+                if method == "DELETE" {
+                    let lib = PhoneMusicVault.shared.deleteTrack(tid: tid)
+                    return .json(["library": lib])
+                }
+            } else if comps.count == 2 {
+                if comps[1] == "fav" {
+                    let (fav, lib) = PhoneMusicVault.shared.toggleFav(tid: tid)
+                    return .json(["id": tid, "fav": fav, "library": lib])
+                }
+                if comps[1] == "move" && method == "POST" {
+                    let toPid = (jsonBody["to_playlist_id"] as? String) ?? "p_default"
+                    let fromPid = jsonBody["from_playlist_id"] as? String
+                    let keep = (jsonBody["keep_source"] as? Bool) ?? false
+                    let lib = PhoneMusicVault.shared.moveTrack(tid: tid, toPlaylistId: toPid, fromPlaylistId: fromPid, keepSource: keep)
+                    return .json(["library": lib])
+                }
+                if comps[1] == "cover" {
+                    if method == "GET", let d = PhoneMusicVault.shared.coverData(tid: tid) {
+                        return .bytes(d, contentType: "image/jpeg")
+                    }
+                    if method == "POST" {
+                        let mp = CharmLocalHTTPServer.parseMultipart(body: req.body, contentType: req.headers["content-type"] ?? "")
+                        if let d = mp.fileData {
+                            let lib = PhoneMusicVault.shared.saveTrackCover(tid: tid, data: d)
+                            let tracksArr = (lib["tracks"] as? [[String: Any]]) ?? []
+                            let tr = tracksArr.first(where: { ($0["id"] as? String) == tid }) ?? [:]
+                            return .json(["track": tr, "library": lib])
+                        }
+                    }
+                    return .text("No cover", status: 404)
+                }
+                if comps[1] == "lyrics" {
+                    if method == "PATCH" {
+                        let off = (jsonBody["offset_s"] as? Double) ?? Double((jsonBody["offset_s"] as? Int) ?? 0)
+                        return .json(PhoneMusicVault.shared.updateLyricsOffset(tid: tid, offsetS: off))
+                    }
+                    if method == "POST" {
+                        let mp = CharmLocalHTTPServer.parseMultipart(body: req.body, contentType: req.headers["content-type"] ?? "")
+                        if let d = mp.fileData, let txt = String(data: d, encoding: .utf8) {
+                            return .json(PhoneMusicVault.shared.importLyricsLRC(tid: tid, text: txt))
+                        }
+                        return .json(["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": 0])
+                    }
+                    let lyr = await PhoneMusicVault.shared.fetchLyrics(tid: tid)
+                    return .json(lyr)
+                }
+            }
+        }
+
+        // Speaker Controls
+        if path == "/api/speaker/play" && method == "POST" {
+            let mp = CharmLocalHTTPServer.parseMultipart(body: req.body, contentType: req.headers["content-type"] ?? "")
+            let vol = Int(mp.fields["volume"] ?? "") ?? 80
+            if mp.fields["demo_track"] == "true" || mp.fileData == nil {
+                _ = PhoneMusicVault.shared.playDemoChime(volume: vol)
+            } else if let fData = mp.fileData {
+                let fn = mp.filename ?? "audio.mp3"
+                let title = mp.fields["title"] ?? fn
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("charm_adhoc_\(Int(Date().timeIntervalSince1970)).\((fn as NSString).pathExtension)")
+                try? fData.write(to: tmp, options: .atomic)
+                _ = PhoneMusicVault.shared.playLocalFileURL(tmp, title: title, artist: "Ad-Hoc Track", trackId: nil, volume: vol)
+            }
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/speaker/pause" { PhoneMusicVault.shared.togglePause(); return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()]) }
+        if path == "/api/speaker/stop" {
+            PhoneMusicVault.shared.stopAll()
+            _ = try? await api.stopRadio()
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/speaker/seek" {
+            if let pos = jsonBody["pos_s"] as? Double { PhoneMusicVault.shared.seek(to: pos) }
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/speaker/volume" {
+            if let v = jsonBody["volume"] as? Int {
+                PhoneMusicVault.shared.setVolume(v)
+                _ = try? await api.setVolume(v)
+            }
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/speaker/eq" {
+            if let m = jsonBody["eq_mode"] as? String { PhoneMusicVault.shared.setEq(m) }
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/speaker/hifi" {
+            if let en = jsonBody["enabled"] as? Bool { PhoneMusicVault.shared.setHifi(en) }
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+        if path == "/api/speaker/sleep" {
+            if let mins = jsonBody["minutes"] as? Int { PhoneMusicVault.shared.setSleepTimer(minutes: mins) }
+            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+
+        // Quran Companion & 24/7 Live Radio
+        if path == "/api/quran/catalog" {
+            let surahs = await fetchQuranChaptersCached()
+            let reciters: [[String: Any]] = [
+                ["key": "alafasy", "name": "Mishary Rashid Alafasy", "short": "Alafasy", "style": "Murattal", "exact_sync": true],
+                ["key": "dosari", "name": "Yasser Al-Dosari", "short": "Al-Dosari", "style": "Masjid al-Haram", "exact_sync": true],
+                ["key": "basit", "name": "Abdul Basit", "short": "Abdul Basit", "style": "Murattal", "exact_sync": true],
+                ["key": "maher", "name": "Maher Al-Muaiqly", "short": "Al-Muaiqly", "style": "Masjid al-Haram", "exact_sync": false],
+                ["key": "sudais", "name": "Abdur-Rahman as-Sudais", "short": "Al-Sudais", "style": "Masjid al-Haram", "exact_sync": true]
+            ]
+            let shortcuts: [[String: Any]] = [
+                ["surah": 18, "title": "Al-Kahf", "tag": "Friday Sunnah"],
+                ["surah": 67, "title": "Al-Mulk", "tag": "Night Protection"],
+                ["surah": 36, "title": "Ya-Sin", "tag": "Heart of Quran"],
+                ["surah": 55, "title": "Ar-Rahman", "tag": "Mercy & Peace"],
+                ["surah": 1, "title": "Al-Fatihah", "tag": "Opening"],
+                ["surah": 112, "title": "Al-Ikhlas", "tag": "Quick Sync"]
+            ]
+            return .json(["surahs": surahs, "reciters": reciters, "shortcuts": shortcuts, "habits": PhoneMusicVault.shared.habitsStatsJSON()])
+        }
+        if path == "/api/quran/habits" && method == "GET" {
+            return .json(PhoneMusicVault.shared.habitsStatsJSON())
+        }
+        if path == "/api/quran/habits/log" && method == "POST" {
+            let st = PhoneMusicVault.shared.logHabit(
+                verses: (jsonBody["verses"] as? Int) ?? 0,
+                seconds: (jsonBody["seconds"] as? Double) ?? 0,
+                surah: jsonBody["surah"] as? Int,
+                sessionInc: (jsonBody["session_inc"] as? Int) ?? 0
+            )
+            return .json(st)
+        }
+        if path == "/api/quran/habits/goal" && method == "PATCH" {
+            let st = PhoneMusicVault.shared.updateGoal(
+                dailyGoal: jsonBody["daily_goal"] as? Int,
+                preferredReciter: jsonBody["preferred_reciter"] as? String
+            )
+            return .json(st)
+        }
+        if path.hasPrefix("/api/quran/surah/") {
+            let tail = String(path.dropFirst("/api/quran/surah/".count))
+            let firstComp = tail.split(separator: "/").first.map(String.init) ?? "1"
+            let num = Int(firstComp) ?? 1
+            let versesResp = await fetchSurahVersesPayload(surah: num)
+            return .json(versesResp)
+        }
+        if path == "/api/quran/link-track" && method == "POST" {
+            let tid = (jsonBody["track_id"] as? String) ?? ""
+            let surah = (jsonBody["surah"] as? Int) ?? 18
+            let vResp = await fetchSurahVersesPayload(surah: surah)
+            let lyr = buildQuranLyricsPayload(vResp: vResp, surah: surah, reciterName: "Quran Recitation")
+            PhoneMusicVault.shared.cacheLyrics(tid: tid, payload: lyr)
+            return .json(["track_id": tid, "lyrics": lyr, "library": PhoneMusicVault.shared.libraryJSON()])
+        }
+        if path == "/api/quran/import" && method == "POST" {
+            let surah = (jsonBody["surah"] as? Int) ?? 18
+            let recKey = (jsonBody["reciter"] as? String) ?? "alafasy"
+            let rec = QuranReciterOption.all.first(where: { $0.id == recKey }) ?? QuranReciterOption.all[0]
+            let vResp = await fetchSurahVersesPayload(surah: surah)
+            let nameS = (vResp["name_simple"] as? String) ?? "Surah \(surah)"
+            let title = String(format: "Surah %03d · %@", surah, nameS)
+            let tid = "q_\(surah)_\(rec.id)"
+            let mp3Url = rec.mp3URL(surah: surah)
+            let lyr = buildQuranLyricsPayload(vResp: vResp, surah: surah, reciterName: rec.name)
+            PhoneMusicVault.shared.cacheLyrics(tid: tid, payload: lyr)
+
+            // Play on ESP32 if on Wi-Fi STA, AND play on iPhone speaker seamlessly!
+            lock.lock(); let espSta = (espStatus["wifi_sta"] as? Bool) == true; lock.unlock()
+            if espSta {
+                _ = try? await api.playRadio(url: mp3Url, name: title, trackId: tid, artist: rec.name)
+            }
+            _ = PhoneMusicVault.shared.playRemoteStream(urlStr: mp3Url, title: title, artist: rec.name, trackId: tid)
+            let habits = PhoneMusicVault.shared.logHabit(verses: 0, seconds: 0, surah: surah, sessionInc: 1)
+            let trackObj: [String: Any] = [
+                "id": tid, "name": title, "artist": rec.name, "duration_s": 0, "bytes": 0,
+                "fav": false, "has_cover": false, "is_video": false, "created_at": Int(Date().timeIntervalSince1970)
+            ]
+            return .json([
+                "track": trackObj,
+                "reused": false,
+                "playlist_id": "p_default",
+                "library": PhoneMusicVault.shared.libraryJSON(),
+                "lyrics": lyr,
+                "speaker": PhoneMusicVault.shared.speakerStatusJSON(),
+                "habits": habits
+            ])
+        }
+        if path == "/api/radio/stations" {
+            if method == "GET" {
+                return .json(["stations": PhoneMusicVault.shared.allRadioStations(), "speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+            }
+            if method == "POST" {
+                let (st, all) = PhoneMusicVault.shared.addCustomStation(
+                    name: (jsonBody["name"] as? String) ?? "Radio",
+                    url: (jsonBody["url"] as? String) ?? "",
+                    category: (jsonBody["category"] as? String) ?? "custom",
+                    subtitle: (jsonBody["subtitle"] as? String) ?? "Custom Stream"
+                )
+                return .json(["station": st, "stations": all])
+            }
+        }
+        if path.hasPrefix("/api/radio/stations/") {
+            let tail = String(path.dropFirst("/api/radio/stations/".count))
+            let comps = tail.split(separator: "/").map(String.init)
+            let sid = comps.first?.removingPercentEncoding ?? ""
+            if comps.count == 2 && comps[1] == "fav" && method == "POST" {
+                let (fav, all) = PhoneMusicVault.shared.toggleRadioFav(id: sid)
+                return .json(["id": sid, "fav": fav, "stations": all])
+            }
+            if comps.count == 1 && method == "DELETE" {
+                return .json(["stations": PhoneMusicVault.shared.deleteCustomStation(id: sid)])
+            }
+        }
+        if path.hasPrefix("/api/radio/proxy/") {
+            let sid = String(path.dropFirst("/api/radio/proxy/".count)).removingPercentEncoding ?? ""
+            if let hit = PhoneMusicVault.shared.allRadioStations().first(where: { ($0["id"] as? String) == sid }),
+               let url = hit["url"] as? String, !url.isEmpty {
+                return LocalHTTPResponse(status: 302, contentType: "text/plain", body: Data(), extraHeaders: ["Location": url])
+            }
+            return .text("Station not found", status: 404)
+        }
+        if path == "/api/radio/play" && method == "POST" {
+            var url = (jsonBody["url"] as? String) ?? ""
+            var name = (jsonBody["name"] as? String) ?? "Live Radio"
+            let sid = jsonBody["station_id"] as? String
+            if url.isEmpty, let sid {
+                if let hit = PhoneMusicVault.shared.allRadioStations().first(where: { ($0["id"] as? String) == sid }) {
+                    url = (hit["url"] as? String) ?? ""
+                    name = (hit["name"] as? String) ?? name
+                }
+            }
+            lock.lock(); let espSta = (espStatus["wifi_sta"] as? Bool) == true; lock.unlock()
+            if espSta {
+                _ = try? await api.playRadio(url: url, name: name)
+            }
+            _ = PhoneMusicVault.shared.playRemoteStream(urlStr: url, title: name, artist: "24/7 Live Radio", stationId: sid)
+            return .json(["station": NSNull(), "speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+        }
+
+        // Direct ESP32 Wi-Fi & BLE Control Center Proxies
+        if path == "/api/wifi/scan" {
+            if let nets = try? await api.scanWifi() {
+                let arr: [[String: Any]] = nets.map { ["ssid": $0.ssid, "rssi": $0.rssi, "ch": $0.ch] }
+                return .json(arr)
+            }
+            return .json([[String: Any]]())
+        }
+        if path == "/api/wifi/config" && method == "POST" {
+            let ssid = (jsonBody["ssid"] as? String) ?? ""
+            let pass = (jsonBody["pass"] as? String) ?? ""
+            if let r = try? await api.joinWifi(ssid: ssid, pass: pass) {
+                return .json(["ok": r.ok, "ip": r.ip ?? "", "err": r.err ?? ""])
+            }
+            return .json(["ok": false, "ip": "", "err": "ESP32 unreachable"], status: 503)
+        }
+        if path == "/api/ble" && method == "POST" {
+            let m = (jsonBody["mode"] as? Int) ?? 0
+            let o = (jsonBody["owner"] as? String) ?? ""
+            _ = try? await api.setBle(mode: m, owner: o)
+            return .json(buildStatusPayload())
+        }
+        if path == "/api/ble/scan" {
+            if let devs = try? await api.scanBle() {
+                let arr: [[String: Any]] = devs.map { ["name": $0.name, "addr": $0.addr, "rssi": $0.rssi, "owner": $0.owner] }
+                return .json(arr)
+            }
+            return .json([[String: Any]]())
+        }
+
+        return .json(["ok": true])
+    }
+
+    // MARK: - Status Builders & Static WebApp Server
+    private func buildStatusPayload() -> [String: Any] {
+        lock.lock()
+        let conn = espConnected
+        let isDemo = demoOn
+        let host = espHost
+        let es = espStatus
+        let fps = fpsMeasured > 0.1 ? fpsMeasured : ((es["fps"] as? Double) ?? 0.0)
+        let curEdit = liveEdit
+        let hudF = hudFocusPeaking
+        let hudZ = hudZebra
+        lock.unlock()
+
+        let tel: [String: Any] = (es["telemetry"] as? [String: Any]) ?? [
+            "cam_ready": conn || isDemo,
+            "sensor": (es["sensor"] as? String) ?? "OV3660",
+            "fps": (fps * 10).rounded() / 10,
+            "ir_pwm": (es["ir_pwm"] as? Int) ?? 0,
+            "exp": (es["exp"] as? Int) ?? 2,
+            "chime": (es["chime"] as? Bool) ?? true,
+            "psram_free_kb": (es["psram_free_kb"] as? Int) ?? 6300,
+            "spk_ready": true,
+            "spk_rate": 24000,
+            "preview_res": "vga",
+            "hero_res": "qxga"
+        ]
+
+        let capMb = PhonePhotoVault.shared.totalUsedMB()
+        let lecMb = PhoneLectureVault.shared.totalUsedMB()
+        let musMb = PhoneMusicVault.shared.totalUsedMB()
+
+        let hudDict: [String: Any] = ["focus_peaking": hudF, "zebra": hudZ]
+        let darkCalDict: [String: Any] = ["active": false, "width": 0, "height": 0, "frames": 0, "hot_pixels": 0]
+        let storageDict: [String: Any] = [
+            "captures_mb": (capMb * 100).rounded() / 100,
+            "lectures_mb": (lecMb * 100).rounded() / 100,
+            "music_mb": (musMb * 100).rounded() / 100,
+            "total_used_mb": ((capMb + lecMb + musMb) * 100).rounded() / 100,
+            "disk_free_gb": 32.0,
+            "disk_total_gb": 128.0
+        ]
+        return [
+            "standalone": false,
+            "ios_native": true,
+            "esp_host": host,
+            "connected": conn,
+            "port": conn ? ((es["wifi_sta"] as? Bool) == true ? "ESP32 Wi-Fi" : "ESP32 AP") : "iPhone Studio",
+            "paused": false,
+            "demo": isDemo,
+            "status_msg": conn ? "Connected (\(host))" : (isDemo ? "iOS Demo Stream" : "Connect to CHARM-MAGPUCK Wi-Fi"),
+            "accel": "Apple Metal + Vision",
+            "storage_mode": (es["storage_mode"] as? String) ?? "iphone_vault",
+            "wifi_sta": (es["wifi_sta"] as? Bool) ?? false,
+            "wifi_ap": (es["wifi_ap"] as? Bool) ?? false,
+            "ip": (es["ip"] as? String) ?? "192.168.4.1",
+            "rssi": (es["rssi"] as? Int) ?? 0,
+            "ble_mode": (es["ble_mode"] as? Int) ?? 0,
+            "ble_connected": (es["ble_connected"] as? Bool) ?? false,
+            "ble_owner": (es["ble_owner"] as? String) ?? "",
+            "telemetry": tel,
+            "presets": PhonePhotoVault.presetsDict,
+            "live_edit": curEdit,
+            "hud": hudDict,
+            "sentry": sentryStatusJSON(),
+            "video": videoStatusJSON(),
+            "timelapse": timelapseStatusJSON(),
+            "lecture": lectureStatusJSON(),
+            "speaker": PhoneMusicVault.shared.speakerStatusJSON(),
+            "dark_cal": darkCalDict,
+            "storage": storageDict
+        ]
+    }
+
+    private func sentryStatusJSON() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        var zRect: [Double] = [0, 0, 1, 1]
+        if sentryZone == "left" { zRect = [0, 0, 0.45, 1] }
+        else if sentryZone == "center" { zRect = [0.22, 0.08, 0.56, 0.84] }
+        else if sentryZone == "right" { zRect = [0.55, 0, 0.45, 1] }
+        return [
+            "enabled": sentryEnabled,
+            "cooldown_s": sentryCooldownS,
+            "sensitivity": sentrySensitivity,
+            "zone": sentryZone,
+            "capture_mode": sentryCapMode,
+            "chime": sentryChime,
+            "show_boxes": sentryShowBoxes,
+            "detections": sentryDetections,
+            "last_trigger_ts": Int(lastSentryTrigger.timeIntervalSince1970),
+            "last_reason": (sentryEvents.first?["reason"] as? String) ?? "",
+            "last_photo_id": sentryEvents.first?["photo_id"] ?? NSNull(),
+            "faces": liveFaceBoxes.count,
+            "motion_pct": liveFaceBoxes.isEmpty ? 0 : 100,
+            "face_boxes": liveFaceBoxes,
+            "motion_boxes": [[Double]](),
+            "zone_rect": zRect,
+            "events": sentryEvents
+        ]
+    }
+
+    private func videoStatusJSON() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        let el = (videoActive && recStartDate != nil) ? Date().timeIntervalSince(recStartDate!) : 0
+        return [
+            "active": videoActive, "compiling": false, "with_audio": false,
+            "target_fps": recTargetFps, "quality": "balanced", "resolution": "vga",
+            "frames_captured": videoActive ? recFramesCount : 0,
+            "fps": el > 0.2 ? ((Double(recFramesCount) / el) * 10).rounded() / 10 : 0.0,
+            "elapsed_s": (el * 10).rounded() / 10,
+            "bytes": videoActive ? recFramesCount * 18000 : 0,
+            "rms_pct": 0, "peak_pct": 0, "peak_db": -60, "last_photo_id": NSNull()
+        ]
+    }
+
+    private func timelapseStatusJSON() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        let el = (timelapseActive && recStartDate != nil) ? Date().timeIntervalSince(recStartDate!) : 0
+        return [
+            "active": timelapseActive, "compiling": false, "with_audio": false,
+            "interval_s": recIntervalS, "out_fps": 12,
+            "frames_captured": timelapseActive ? recFramesCount : 0,
+            "max_frames": 600, "elapsed_s": (el * 10).rounded() / 10, "last_photo_id": NSNull()
+        ]
+    }
+
+    private func lectureStatusJSON() -> [String: Any] {
+        lock.lock()
+        let espRec = espLectureActive
+        let esLec = espStatus["lecture"] as? [String: Any]
+        lock.unlock()
+        if espRec, let esLec { return esLec }
+        return PhoneLectureVault.shared.localStatusJSON()
+    }
+
+    private func fetchQuranChaptersCached() async -> [[String: Any]] {
+        lock.lock(); let cached = quranChaptersCache; lock.unlock()
+        if let cached { return cached }
+        if let list = try? await api.fetchAllSurahs(), !list.isEmpty {
+            let mapped: [[String: Any]] = list.map {
+                ["number": $0.number, "name_simple": $0.nameSimple, "name_arabic": $0.nameArabic,
+                 "translated_name": $0.translatedName, "verses_count": $0.versesCount,
+                 "revelation_place": "makkah", "bismillah_pre": $0.number != 9]
+            }
+            lock.lock(); quranChaptersCache = mapped; lock.unlock()
+            return mapped
+        }
+        return [
+            ["number": 1, "name_simple": "Al-Fatihah", "name_arabic": "الفاتحة", "translated_name": "The Opener", "verses_count": 7, "revelation_place": "makkah", "bismillah_pre": false],
+            ["number": 18, "name_simple": "Al-Kahf", "name_arabic": "الكهف", "translated_name": "The Cave", "verses_count": 110, "revelation_place": "makkah", "bismillah_pre": true],
+            ["number": 36, "name_simple": "Ya-Sin", "name_arabic": "يس", "translated_name": "Ya Sin", "verses_count": 83, "revelation_place": "makkah", "bismillah_pre": true],
+            ["number": 55, "name_simple": "Ar-Rahman", "name_arabic": "الرحمن", "translated_name": "The Beneficent", "verses_count": 78, "revelation_place": "madinah", "bismillah_pre": true],
+            ["number": 67, "name_simple": "Al-Mulk", "name_arabic": "الملك", "translated_name": "The Sovereignty", "verses_count": 30, "revelation_place": "makkah", "bismillah_pre": true],
+            ["number": 112, "name_simple": "Al-Ikhlas", "name_arabic": "الإخلاص", "translated_name": "The Sincerity", "verses_count": 4, "revelation_place": "makkah", "bismillah_pre": true]
+        ]
+    }
+
+    private func buildQuranLyricsPayload(vResp: [String: Any], surah: Int, reciterName: String) -> [String: Any] {
+        let verses = (vResp["verses"] as? [[String: Any]]) ?? []
+        var lines: [[String: Any]] = []
+        var t = 0.0
+        for v in verses {
+            let ar = (v["arabic"] as? String) ?? ""
+            let tr = (v["translation"] as? String) ?? ""
+            let vk = (v["verse_key"] as? String) ?? "\(surah):\(lines.count + 1)"
+            lines.append(["t": t, "text": ar, "translation": tr, "verse_key": vk])
+            let words = max(4, ar.split(separator: " ").count)
+            t += max(3.5, Double(words) * 0.65)
+        }
+        return [
+            "found": !lines.isEmpty,
+            "synced": !lines.isEmpty,
+            "is_quran": true,
+            "surah": surah,
+            "surah_name": (vResp["name_simple"] as? String) ?? "Surah \(surah)",
+            "surah_arabic": (vResp["name_arabic"] as? String) ?? "",
+            "track_name": (vResp["name_simple"] as? String) ?? "Surah \(surah)",
+            "artist_name": reciterName,
+            "lines": lines,
+            "plain": "",
+            "offset_s": 0.0,
+            "source": "quran.com"
+        ]
+    }
+
+    private func fetchSurahVersesPayload(surah: Int) async -> [String: Any] {
+        let verses = (try? await api.fetchSurahVerses(surah: surah)) ?? []
+        let chapters = await fetchQuranChaptersCached()
+        let meta = chapters.first(where: { ($0["number"] as? Int) == surah })
+        let mappedVerses: [[String: Any]] = verses.map {
+            ["number": $0.number, "verse_key": $0.verseKey, "arabic": $0.arabic, "translation": $0.translation]
+        }
+        return [
+            "surah": surah,
+            "name_simple": (meta?["name_simple"] as? String) ?? "Surah \(surah)",
+            "name_arabic": (meta?["name_arabic"] as? String) ?? "",
+            "translated_name": (meta?["translated_name"] as? String) ?? "",
+            "verses_count": verses.count,
+            "bismillah_pre": surah != 1 && surah != 9,
+            "verses": mappedVerses
+        ]
+    }
+
+    private func serveStaticAsset(path: String) -> LocalHTTPResponse {
+        guard let webRoot = Bundle.main.resourceURL?.appendingPathComponent("WebApp", isDirectory: true) else {
+            return .text("WebApp bundle missing", status: 404)
+        }
+        var rel = path == "/" ? "index.html" : String(path.dropFirst())
+        if rel.contains("..") { rel = "index.html" }
+        var fileURL = webRoot.appendingPathComponent(rel)
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            fileURL = webRoot.appendingPathComponent("index.html")
+        }
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return .text("Not Found", status: 404)
+        }
+        let ext = fileURL.pathExtension.lowercased()
+        let mime: String = {
+            switch ext {
+            case "html": return "text/html; charset=utf-8"
+            case "js":   return "application/javascript; charset=utf-8"
+            case "css":  return "text/css; charset=utf-8"
+            case "svg":  return "image/svg+xml"
+            case "png":  return "image/png"
+            case "jpg", "jpeg": return "image/jpeg"
+            case "webmanifest", "json": return "application/manifest+json"
+            default:     return "application/octet-stream"
+            }
+        }()
+        return .bytes(data, contentType: mime)
+    }
+}

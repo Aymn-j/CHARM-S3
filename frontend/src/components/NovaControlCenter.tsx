@@ -407,11 +407,47 @@ export function NovaControlCenter({
               </div>
             )}
 
-            {status?.standalone && (
+            {(status?.standalone || status?.ios_native) && (
               <div className="space-y-2 pt-1.5 border-t border-white/10">
+                {status?.ios_native && (
+                  <div className="space-y-1.5 pb-1.5 border-b border-white/10">
+                    <div className="flex items-center justify-between">
+                      <span className="cc-title flex items-center gap-1">
+                        <Zap size={10} /> iOS Camera Link
+                      </span>
+                      <span className="font-mono text-[9px] text-sky-300 truncate max-w-[140px]">
+                        {status.esp_host || "http://192.168.4.1"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {["http://192.168.4.1", "http://charm.local"].map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={async () => {
+                            await fetch("/api/ios/host", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ host: h }),
+                            });
+                            if (onRefreshAll) await onRefreshAll();
+                          }}
+                          className={`h-7 rounded-lg text-[9.5px] font-mono border cursor-pointer ${
+                            (status.esp_host || "") === h
+                              ? "border-sky-400/70 bg-sky-500/20 text-white"
+                              : "border-white/10 bg-white/[0.04] text-white/70"
+                          }`}
+                        >
+                          {h.replace("http://", "")}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between">
                   <span className="cc-title flex items-center gap-1">
-                    <Wifi size={10} /> Standalone Wi-Fi &amp; 2.4 GHz
+                    <Wifi size={10} /> ESP32 Wi-Fi &amp; 2.4 GHz
                   </span>
                   <span className="font-mono text-[9px] text-emerald-300">
                     {status.wifi_sta ? `${status.ip} · ${status.rssi ?? 0}dBm` : `AP · ${status.ip || "192.168.4.1"}`}

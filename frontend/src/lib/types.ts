@@ -376,6 +376,8 @@ export interface StorageStats {
 export interface StatusResp {
   version?: string;
   standalone?: boolean;
+  ios_native?: boolean;
+  esp_host?: string;
   wifi_sta?: boolean;
   wifi_ap?: boolean;
   ip?: string;

@@ -316,10 +316,11 @@ export default function App() {
   }, [tab]);
 
   // Real-time 15 Hz telemetry + histogram WebSocket (zero HTTP polling while connected)
-  // Skipped automatically in Standalone ESP32 Wi-Fi mode (uses lightweight REST polling instead)
+  // Skipped automatically in Standalone ESP32 Wi-Fi or Native iOS local-server mode
   const isStandalone = Boolean(status?.standalone);
+  const skipWs = Boolean(status?.standalone || status?.ios_native);
   useEffect(() => {
-    if (isStandalone) {
+    if (skipWs) {
       setWsConnected(false);
       if (wsRef.current) {
         wsRef.current.close();
@@ -381,7 +382,7 @@ export default function App() {
       wsRef.current = null;
       if (ws) ws.close();
     };
-  }, [applyTelemetryStatus, isStandalone]);
+  }, [applyTelemetryStatus, skipWs]);
 
   const fastPoll = Boolean(
     (status?.speaker?.playing && !status?.speaker?.paused) ||

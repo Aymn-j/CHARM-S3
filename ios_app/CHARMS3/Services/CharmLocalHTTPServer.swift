@@ -1,0 +1,328 @@
+import Foundation
+import Network
+
+struct LocalHTTPRequest: Sendable {
+    let method: String
+    let path: String
+    let query: [String: String]
+    let headers: [String: String]
+    let body: Data
+}
+
+struct LocalHTTPResponse: Sendable {
+    let status: Int
+    let contentType: String
+    let body: Data
+    let extraHeaders: [String: String]
+
+    static func json(_ obj: [String: Any], status: Int = 200) -> LocalHTTPResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+        return LocalHTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: data, extraHeaders: [:])
+    }
+
+    static func json(_ arr: [[String: Any]], status: Int = 200) -> LocalHTTPResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: arr)) ?? Data("[]".utf8)
+        return LocalHTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: data, extraHeaders: [:])
+    }
+
+    static func text(_ s: String, status: Int = 200, contentType: String = "text/plain; charset=utf-8") -> LocalHTTPResponse {
+        LocalHTTPResponse(status: status, contentType: contentType, body: Data(s.utf8), extraHeaders: [:])
+    }
+
+    static func bytes(_ data: Data, contentType: String, status: Int = 200, extraHeaders: [String: String] = [:]) -> LocalHTTPResponse {
+        LocalHTTPResponse(status: status, contentType: contentType, body: data, extraHeaders: extraHeaders)
+    }
+}
+
+/// Pure Apple `Network.framework` (`NWListener`) HTTP/1.1 loopback server (`127.0.0.1:4019`).
+/// Serves the embedded 1:1 Apple Liquid Glass Studio from `Bundle.main/WebApp/` AND routes
+/// every `/api/*` request (including large multipart audio uploads & long-lived MJPEG streams!)
+/// straight into our native iOS Swift hardware & AI engines.
+final class CharmLocalHTTPServer: @unchecked Sendable {
+    static let shared = CharmLocalHTTPServer()
+
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "com.charms3.localhttp", qos: .userInitiated, attributes: .concurrent)
+    private let stateLock = NSLock()
+    private var readyCallbacks: [() -> Void] = []
+    private(set) var isReady: Bool = false
+    private(set) var port: UInt16 = 4019
+
+    private init() {}
+
+    func whenReady(_ block: @escaping () -> Void) {
+        stateLock.lock()
+        if isReady {
+            stateLock.unlock()
+            DispatchQueue.main.async(execute: block)
+            return
+        }
+        readyCallbacks.append(block)
+        stateLock.unlock()
+    }
+
+    private func markReady() {
+        stateLock.lock()
+        isReady = true
+        let cbs = readyCallbacks
+        readyCallbacks.removeAll()
+        stateLock.unlock()
+        for cb in cbs {
+            DispatchQueue.main.async(execute: cb)
+        }
+    }
+
+    func start() {
+        guard listener == nil else { return }
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
+            let l = try NWListener(using: params)
+            l.stateUpdateHandler = { [weak self] st in
+                if case .ready = st {
+                    if let p = l.port?.rawValue { self?.port = p }
+                    self?.markReady()
+                }
+            }
+            l.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            l.start(queue: queue)
+            listener = l
+        } catch {
+            // Fallback to ephemeral loopback port if 4019 busy
+            if let l = try? NWListener(using: .tcp) {
+                l.stateUpdateHandler = { [weak self] st in
+                    if case .ready = st {
+                        if let p = l.port?.rawValue { self?.port = p }
+                        self?.markReady()
+                    }
+                }
+                l.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+                l.start(queue: queue)
+                listener = l
+            }
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        let acc = RequestAccumulator()
+        receiveNext(conn: conn, acc: acc)
+    }
+
+    private final class RequestAccumulator: @unchecked Sendable {
+        var buffer = Data()
+        var headerEnd: Int? = nil
+        var contentLength: Int = 0
+        var isChunked: Bool = false
+        var sentContinue: Bool = false
+    }
+
+    private func receiveNext(conn: NWConnection, acc: RequestAccumulator) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 262144) { [weak self] data, _, isComplete, error in
+            guard let self else { conn.cancel(); return }
+            if let data, !data.isEmpty {
+                acc.buffer.append(data)
+            }
+
+            if acc.headerEnd == nil, let sep = acc.buffer.range(of: Data("\r\n\r\n".utf8)) {
+                acc.headerEnd = sep.upperBound
+                let hdrText = String(data: acc.buffer[..<sep.lowerBound], encoding: .utf8) ?? ""
+                for line in hdrText.components(separatedBy: "\r\n").dropFirst() {
+                    if let colon = line.firstIndex(of: ":") {
+                        let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                        let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        if k == "content-length" {
+                            acc.contentLength = Int(v) ?? 0
+                        } else if k == "transfer-encoding" && v.lowercased().contains("chunked") {
+                            acc.isChunked = true
+                        } else if k == "expect" && v.lowercased().contains("100-continue") && !acc.sentContinue {
+                            acc.sentContinue = true
+                            conn.send(content: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8), completion: .idempotent)
+                        }
+                    }
+                }
+            }
+
+            if let hEnd = acc.headerEnd {
+                if acc.isChunked {
+                    if acc.buffer[hEnd...].range(of: Data("0\r\n\r\n".utf8)) != nil || isComplete || error != nil {
+                        self.dispatchRaw(conn: conn, raw: acc.buffer, headerEnd: hEnd, isChunked: true)
+                        return
+                    }
+                } else {
+                    let bodyHave = acc.buffer.count - hEnd
+                    if bodyHave >= acc.contentLength || isComplete || error != nil {
+                        self.dispatchRaw(conn: conn, raw: acc.buffer, headerEnd: hEnd, isChunked: false)
+                        return
+                    }
+                }
+            } else if isComplete || error != nil {
+                conn.cancel()
+                return
+            }
+
+            self.receiveNext(conn: conn, acc: acc)
+        }
+    }
+
+    private func decodeChunked(_ data: Data) -> Data {
+        var out = Data()
+        var idx = data.startIndex
+        let crlf = Data("\r\n".utf8)
+        while idx < data.endIndex {
+            guard let lineEnd = data.range(of: crlf, in: idx..<data.endIndex) else { break }
+            let sizeStr = String(data: data[idx..<lineEnd.lowerBound], encoding: .utf8)?
+                .split(separator: ";").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
+            guard let sz = Int(sizeStr, radix: 16), sz > 0 else { break }
+            let bodyStart = lineEnd.upperBound
+            let bodyEnd = min(data.endIndex, bodyStart + sz)
+            out.append(data[bodyStart..<bodyEnd])
+            idx = min(data.endIndex, bodyEnd + 2)
+        }
+        return out
+    }
+
+    private func dispatchRaw(conn: NWConnection, raw: Data, headerEnd: Int, isChunked: Bool) {
+        let headerStr = String(data: raw[..<(headerEnd - 4)], encoding: .utf8) ?? ""
+        let lines = headerStr.components(separatedBy: "\r\n")
+        guard let reqLine = lines.first else { conn.cancel(); return }
+        let parts = reqLine.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2 else { conn.cancel(); return }
+
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        var path = rawTarget
+        var query: [String: String] = [:]
+        if let qIdx = rawTarget.firstIndex(of: "?") {
+            path = String(rawTarget[..<qIdx])
+            let qs = String(rawTarget[rawTarget.index(after: qIdx)...])
+            for pair in qs.split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+                let v = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+                query[k] = v
+            }
+        }
+
+        var headers: [String: String] = [:]
+        for l in lines.dropFirst() {
+            if let colon = l.firstIndex(of: ":") {
+                let k = l[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = l[l.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+
+        let rawBody = raw.count > headerEnd ? Data(raw[headerEnd...]) : Data()
+        let body = isChunked ? decodeChunked(rawBody) : rawBody
+        let req = LocalHTTPRequest(method: method, path: path, query: query, headers: headers, body: body)
+
+        // Special streaming route: live MJPEG viewfinder
+        if method == "GET" && path == "/api/stream" {
+            let rawMode = (query["raw"] == "1" || query["raw"] == "true")
+            CharmStudioRouter.shared.serveMjpegStream(conn: conn, rawMode: rawMode)
+            return
+        }
+
+        Task {
+            let resp = await CharmStudioRouter.shared.handle(req)
+            self.sendResponse(conn: conn, resp: resp)
+        }
+    }
+
+    private func sendResponse(conn: NWConnection, resp: LocalHTTPResponse) {
+        let reason: String = {
+            switch resp.status {
+            case 200: return "OK"
+            case 204: return "No Content"
+            case 302: return "Found"
+            case 400: return "Bad Request"
+            case 404: return "Not Found"
+            case 503: return "Service Unavailable"
+            default:  return "Error"
+            }
+        }()
+        var hdr = "HTTP/1.1 \(resp.status) \(reason)\r\n"
+        hdr += "Content-Type: \(resp.contentType)\r\n"
+        hdr += "Content-Length: \(resp.body.count)\r\n"
+        hdr += "Access-Control-Allow-Origin: *\r\n"
+        hdr += "Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"
+        hdr += "Access-Control-Allow-Headers: Content-Type, X-Charm-Token\r\n"
+        hdr += "Connection: close\r\n"
+        for (k, v) in resp.extraHeaders {
+            hdr += "\(k): \(v)\r\n"
+        }
+        hdr += "\r\n"
+
+        var wire = Data(hdr.utf8)
+        wire.append(resp.body)
+        conn.send(content: wire, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    /// Parses simple multipart/form-data fields & uploaded binary file cleanly.
+    static func parseMultipart(body: Data, contentType: String) -> (fields: [String: String], fileData: Data?, filename: String?) {
+        guard let bRange = contentType.range(of: "boundary=") else { return ([:], nil, nil) }
+        var boundary = String(contentType[bRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if let semi = boundary.firstIndex(of: ";") { boundary = String(boundary[..<semi]) }
+        boundary = boundary.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        let delim = Data("--\(boundary)".utf8)
+        let crlf2 = Data("\r\n\r\n".utf8)
+
+        var fields: [String: String] = [:]
+        var fileData: Data? = nil
+        var filename: String? = nil
+
+        var searchStart = body.startIndex
+        while let found = body.range(of: delim, in: searchStart..<body.endIndex) {
+            let partStart = found.upperBound
+            guard partStart < body.endIndex else { break }
+            // Check closing "--"
+            if body.count >= partStart + 2 && body[partStart] == 45 && body[partStart + 1] == 45 { break }
+            let nextDelim = body.range(of: delim, in: partStart..<body.endIndex)?.lowerBound ?? body.endIndex
+            searchStart = nextDelim
+
+            guard let hdrEnd = body.range(of: crlf2, in: partStart..<nextDelim) else { continue }
+            let hdrStr = String(data: body[partStart..<hdrEnd.lowerBound], encoding: .utf8) ?? ""
+            var dataEnd = nextDelim
+            if dataEnd >= hdrEnd.upperBound + 2 && body[dataEnd - 2] == 13 && body[dataEnd - 1] == 10 {
+                dataEnd -= 2
+            }
+            let partData = Data(body[hdrEnd.upperBound..<dataEnd])
+
+            // Extract name="..." and optional filename="..."
+            var fieldName: String? = nil
+            var partFile: String? = nil
+            if let nr = hdrStr.range(of: "name=\"") {
+                if let endQ = hdrStr[nr.upperBound...].firstIndex(of: "\"") {
+                    fieldName = String(hdrStr[nr.upperBound..<endQ])
+                }
+            }
+            if let fr = hdrStr.range(of: "filename=\"") {
+                if let endQ = hdrStr[fr.upperBound...].firstIndex(of: "\"") {
+                    partFile = String(hdrStr[fr.upperBound..<endQ])
+                }
+            }
+
+            if let pf = partFile, !pf.isEmpty {
+                fileData = partData
+                filename = pf
+            } else if let fn = fieldName {
+                fields[fn] = String(data: partData, encoding: .utf8) ?? ""
+            }
+        }
+        return (fields, fileData, filename)
+    }
+}

@@ -185,7 +185,7 @@ export function NovaHeader({
             </button>
           )}
 
-          {!status?.standalone && (
+          {!status?.standalone && !status?.ios_native && (
             <button
               type="button"
               title="Pause Python COM lock so Arduino / FLASH_CAMERA.bat can upload firmware"
