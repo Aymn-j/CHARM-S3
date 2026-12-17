@@ -701,14 +701,16 @@ export function NovaFmpCard({
           )}
         </button>
 
-        <div className="flex items-center justify-between gap-3 w-full max-w-[360px] md:max-w-[300px] px-1 pt-1 text-[10.5px] text-white/55 font-mono">
-          <span className="truncate">{isIosNative ? "iPhone CoreAudio · Auto-SD" : "Synced to Playlist · I2S1"}</span>
+        <div className="flex items-center justify-between gap-3 w-full max-w-[360px] md:max-w-[300px] px-1 pt-1 text-[11px] text-white/55">
+          <span className="truncate font-medium">
+            {speaker?.output_target === "esp" ? "ESP32 Speaker" : isIosNative ? "iPhone Speaker" : "Speaker Ready"}
+          </span>
           <button
             type="button"
             onClick={() => music.setFmpView("floating")}
-            className="shrink-0 rounded-full border border-white/15 bg-white/[0.07] px-2.5 py-0.5 text-[10px] font-semibold text-white/80 hover:text-white hover:bg-white/15 transition cursor-pointer"
+            className="shrink-0 rounded-full border border-white/15 bg-white/[0.07] px-2.5 py-0.5 text-[10.5px] font-semibold text-white/80 hover:text-white hover:bg-white/15 transition cursor-pointer"
           >
-            Pin Float
+            Mini Player
           </button>
         </div>
       </div>

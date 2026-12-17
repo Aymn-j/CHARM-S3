@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 
@@ -42,11 +43,13 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     static let shared = CharmLocalHTTPServer()
 
     private var listener: NWListener?
+    private var lanRelayListener: NWListener?
     private let queue = DispatchQueue(label: "com.charms3.localhttp", qos: .userInitiated, attributes: .concurrent)
     private let stateLock = NSLock()
     private var readyCallbacks: [() -> Void] = []
     private(set) var isReady: Bool = false
     private(set) var port: UInt16 = 4019
+    private(set) var lanRelayPort: UInt16 = 4020
 
     private init() {}
 
@@ -106,11 +109,58 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
                 listener = l
             }
         }
+        startLanAudioRelay()
+    }
+
+    /// Starts the LAN audio relay listener (`0.0.0.0:4020`) so the ESP32-S3 on `CHARM-MAGPUCK` Wi-Fi
+    /// can stream MP3/WAV songs & lectures straight off the iPhone with ZERO ESP32 storage needed!
+    private func startLanAudioRelay() {
+        guard lanRelayListener == nil else { return }
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        if let portObj = NWEndpoint.Port(rawValue: lanRelayPort),
+           let l = try? NWListener(using: params, on: portObj) {
+            l.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            l.start(queue: queue)
+            lanRelayListener = l
+        }
+    }
+
+    /// Detects the iPhone's active Wi-Fi IPv4 address (`en0`), prioritizing the ESP32 AP subnet (`192.168.4.x`).
+    static func localWiFiIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var bestAP: String? = nil
+        var bestLan: String? = nil
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let flags = Int32(cur.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0 && (flags & IFF_LOOPBACK) == 0
+            if isUp, let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: cur.pointee.ifa_name)
+                var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    let ip = String(cString: hostBuf)
+                    if ip.hasPrefix("192.168.4.") {
+                        bestAP = ip
+                    } else if name == "en0" || ip.hasPrefix("192.168.") || ip.hasPrefix("10.") {
+                        bestLan = ip
+                    }
+                }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return bestAP ?? bestLan
     }
 
     func stop() {
         listener?.cancel()
         listener = nil
+        lanRelayListener?.cancel()
+        lanRelayListener = nil
     }
 
     private func handleConnection(_ conn: NWConnection) {

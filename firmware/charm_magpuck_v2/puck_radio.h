@@ -205,8 +205,16 @@ static void radioClientTask(void *arg) {
     // Mode B: Live HTTPS / HTTP 24/7 Internet Radio (auto-reconnect up to 4 times)
     int retries = 0;
     while (!g_puck.radioStopReq && g_radioGen == myGen && retries <= 4) {
-      if (WiFi.status() != WL_CONNECTED) {
+      // Check LAN/SoftAP vs public internet reachability:
+      // Allow local LAN/SoftAP streams (e.g. iPhone/Android/Laptop at 192.168.4.2:4020)
+      // even when ESP32 is in SoftAP-only mode with ZERO internet!
+      bool isLanUrl = url.startsWith("http://192.168.") || url.startsWith("http://10.") || url.startsWith("http://172.");
+      if (!isLanUrl && WiFi.status() != WL_CONNECTED) {
         g_puck.radioError = "Connect MagPuck to Wi-Fi / Hotspot for online radio";
+        break;
+      }
+      if (isLanUrl && WiFi.status() != WL_CONNECTED && !g_puck.wifiApActive) {
+        g_puck.radioError = "Wi-Fi offline";
         break;
       }
       g_puck.radioBuffering = true;
@@ -215,9 +223,9 @@ static void radioClientTask(void *arg) {
       HTTPClient http;
       http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
       http.setRedirectLimit(5);
-      http.setConnectTimeout(9000);
-      http.setTimeout(9000);
-      http.setUserAgent("CHARM-MagPuck/2.0");
+      http.setConnectTimeout(isLanUrl ? 4000 : 9000);
+      http.setTimeout(isLanUrl ? 6000 : 9000);
+      http.setUserAgent("CHARM-MagPuck/2.2");
 
       bool isHttps = url.startsWith("https://");
       bool began = false;
@@ -226,12 +234,12 @@ static void radioClientTask(void *arg) {
         tlsClient.setTimeout(9);
         began = http.begin(tlsClient, url);
       } else {
-        plainClient.setTimeout(9);
+        plainClient.setTimeout(isLanUrl ? 6 : 9);
         began = http.begin(plainClient, url);
       }
 
       if (!began) {
-        g_puck.radioError = "Bad radio URL";
+        g_puck.radioError = "Bad audio stream URL";
         break;
       }
 
@@ -239,6 +247,7 @@ static void radioClientTask(void *arg) {
       if (code != HTTP_CODE_OK) {
         g_puck.radioError = "HTTP " + String(code);
         http.end();
+        if (isLanUrl) break;
         retries++;
         vTaskDelay(pdMS_TO_TICKS(1200));
         continue;
@@ -256,6 +265,10 @@ static void radioClientTask(void *arg) {
       size_t filled = 0;
       uint32_t lastRxMs = millis();
       mp3dec_frame_info_t info = {};
+      bool headerChecked = false;
+      bool isWavStream = false;
+      int wavCh = 1;
+      int wavHz = 24000;
 
       while (!g_puck.radioStopReq && g_radioGen == myGen) {
         int avail = stream->available();
@@ -267,30 +280,89 @@ static void radioClientTask(void *arg) {
             lastRxMs = millis();
           }
         } else if (avail <= 0 && !stream->connected()) {
-          break;
-        } else if (millis() - lastRxMs > 10000) {
+          if (filled < 64) break;
+        } else if (millis() - lastRxMs > (isLanUrl ? 5000UL : 10000UL)) {
           break;
         }
 
-        if (filled >= 2048) {
+        // Auto-detect uncompressed WAV (RIFF....WAVE) streams (for iPhone/Web lectures & M4A/FLAC transcodes!)
+        if (!headerChecked && filled >= 44) {
+          headerChecked = true;
+          if (memcmp(inBuf, "RIFF", 4) == 0 && memcmp(inBuf + 8, "WAVE", 4) == 0) {
+            isWavStream = true;
+            // Walk RIFF chunks to read fmt (channels, sampleRate) and locate data payload
+            size_t pos = 12;
+            size_t dataOffset = 44;
+            while (pos + 8 <= filled) {
+              uint32_t csz = (uint32_t)inBuf[pos + 4] | ((uint32_t)inBuf[pos + 5] << 8) |
+                             ((uint32_t)inBuf[pos + 6] << 16) | ((uint32_t)inBuf[pos + 7] << 24);
+              if (memcmp(inBuf + pos, "fmt ", 4) == 0 && pos + 24 <= filled) {
+                wavCh = (int)((uint16_t)inBuf[pos + 10] | ((uint16_t)inBuf[pos + 11] << 8));
+                wavHz = (int)((uint32_t)inBuf[pos + 12] | ((uint32_t)inBuf[pos + 13] << 8) |
+                              ((uint32_t)inBuf[pos + 14] << 16) | ((uint32_t)inBuf[pos + 15] << 24));
+                if (wavCh < 1 || wavCh > 2) wavCh = 1;
+                if (wavHz < 8000 || wavHz > 48000) wavHz = 24000;
+              } else if (memcmp(inBuf + pos, "data", 4) == 0) {
+                dataOffset = pos + 8;
+                break;
+              }
+              pos += 8 + csz + (csz & 1);
+            }
+            if (dataOffset <= filled) {
+              filled -= dataOffset;
+              if (filled > 0) memmove(inBuf, inBuf + dataOffset, filled);
+            } else {
+              filled = 0;
+            }
+          }
+        }
+
+        if (isWavStream) {
+          size_t frameBytes = (size_t)wavCh * 2;
+          size_t minChunk = stream->connected() ? 1024 : frameBytes;
+          if (filled >= minChunk) {
+            size_t take = min(filled, (size_t)2048);
+            take = (take / frameBytes) * frameBytes;
+            if (take >= frameBytes) {
+              int samplesPerCh = (int)(take / frameBytes);
+              pushDecodedMp3ToRing((const int16_t *)inBuf, samplesPerCh, wavCh, wavHz, fracPos, prevMono, resampBuf, 2400);
+              filled -= take;
+              if (filled > 0) memmove(inBuf, inBuf + take, filled);
+            }
+          } else if (!stream->connected()) {
+            break;
+          } else {
+            vTaskDelay(pdMS_TO_TICKS(4));
+          }
+          continue;
+        }
+
+        size_t minMp3 = stream->connected() ? 2048 : 64;
+        if (filled >= minMp3) {
           int samples = mp3dec_decode_frame(dec, inBuf, (int)filled, pcmBuf, &info);
           if (info.frame_bytes > 0 && (size_t)info.frame_bytes <= filled) {
             filled -= info.frame_bytes;
             if (filled > 0) memmove(inBuf, inBuf + info.frame_bytes, filled);
-          } else {
+          } else if (filled > 128) {
             // Resync MP3 frame header
             size_t drop = min(filled, (size_t)128);
             filled -= drop;
             if (filled > 0) memmove(inBuf, inBuf + drop, filled);
+          } else {
+            break;
           }
           if (samples > 0 && info.hz >= 8000) {
             pushDecodedMp3ToRing(pcmBuf, samples, info.channels, info.hz, fracPos, prevMono, resampBuf, 2400);
           }
+        } else if (!stream->connected()) {
+          break;
         } else {
           vTaskDelay(pdMS_TO_TICKS(6));
         }
       }
       http.end();
+      // Do not loop finite LAN songs/lectures after clean EOF
+      if (isLanUrl) break;
       if (!g_puck.radioStopReq && g_radioGen == myGen) {
         retries++;
         vTaskDelay(pdMS_TO_TICKS(800));

@@ -36,6 +36,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     private var currentArtist: String = ""
     private var eqMode: String = "flat"
     private var volumePct: Int = 80
+    private var outputTarget: String = "iphone" // "iphone" or "esp"
     private var hifiPriority: Bool = true
     private var sleepUntilTs: TimeInterval = 0
     private var phaseTick: Double = 0
@@ -584,6 +585,91 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         updateNowPlayingInfo()
     }
 
+    func setOutputTarget(_ target: String) {
+        lock.lock()
+        outputTarget = (target == "esp") ? "esp" : "iphone"
+        lock.unlock()
+    }
+
+    func currentOutputTarget() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return outputTarget
+    }
+
+    func trackMeta(tid: String) -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return tracks.first(where: { ($0["id"] as? String) == tid })
+    }
+
+    /// Returns ESP32-playable audio bytes + MIME (`audio/mpeg` for MP3, or auto-transcoded 24 kHz 16-bit mono `audio/wav` for M4A/FLAC/WAV/AAC!).
+    func espStreamData(tid: String) -> (Data, String)? {
+        guard let srcURL = trackFileURL(tid: tid) else { return nil }
+        let ext = srcURL.pathExtension.lowercased()
+        if ext == "mp3" {
+            if let d = try? Data(contentsOf: srcURL) { return (d, "audio/mpeg") }
+            return nil
+        }
+        if ext == "wav" {
+            if let d = try? Data(contentsOf: srcURL) { return (d, "audio/wav") }
+            return nil
+        }
+        // Transcode M4A / FLAC / AAC / MP4 -> 24 kHz 16-bit mono WAV cached in tmp/ for instant ESP32 streaming!
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp_\(tid).wav")
+        if FileManager.default.fileExists(atPath: cacheURL.path), let cached = try? Data(contentsOf: cacheURL), cached.count > 100 {
+            return (cached, "audio/wav")
+        }
+        try? FileManager.default.removeItem(at: cacheURL)
+        do {
+            try transcodeToWav24k(srcURL: srcURL, dstURL: cacheURL)
+            if let d = try? Data(contentsOf: cacheURL), d.count > 100 {
+                return (d, "audio/wav")
+            }
+        } catch {
+            return nil
+        }
+        return nil
+    }
+
+    private func transcodeToWav24k(srcURL: URL, dstURL: URL) throws {
+        let inFile = try AVAudioFile(forReading: srcURL)
+        guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: inFile.processingFormat, to: outFmt) else {
+            return
+        }
+        let outFile = try AVAudioFile(forWriting: dstURL, settings: outFmt.settings, commonFormat: .pcmFormatInt16, interleaved: true)
+        let cap: AVAudioFrameCount = 8192
+        guard let inBuf = AVAudioPCMBuffer(pcmFormat: inFile.processingFormat, frameCapacity: cap),
+              let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return }
+        var eof = false
+        while !eof {
+            outBuf.frameLength = 0
+            var err: NSError?
+            let status = converter.convert(to: outBuf, error: &err) { _, outStatus in
+                do {
+                    inBuf.frameLength = 0
+                    try inFile.read(into: inBuf)
+                    if inBuf.frameLength == 0 {
+                        eof = true
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                    outStatus.pointee = .haveData
+                    return inBuf
+                } catch {
+                    eof = true
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+            }
+            if outBuf.frameLength > 0 {
+                try outFile.write(from: outBuf)
+            }
+            if status == .endOfStream || status == .error { break }
+        }
+    }
+
     func setVolume(_ vol: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -701,6 +787,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             "artist": currentArtist,
             "eq_mode": eqMode,
             "volume": volumePct,
+            "output_target": outputTarget,
             "elapsed_s": (elapsed * 10).rounded() / 10,
             "duration_s": (dur * 10).rounded() / 10,
             "spk_rate": 24000,

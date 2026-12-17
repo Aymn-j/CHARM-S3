@@ -222,6 +222,26 @@ export function AudioTab({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [lectureOut, setLectureOut] = useState<"device" | "esp">("device");
   const [activeEspLecId, setActiveEspLecId] = useState<string | null>(null);
+  const [mobileAudioTab, setMobileAudioTab] = useState<"music" | "voice">("music");
+  const [switchingOut, setSwitchingOut] = useState(false);
+
+  const curOutput: "iphone" | "esp" = status?.speaker?.output_target === "esp" ? "esp" : "iphone";
+  const handleSwitchOutput = async (next: "iphone" | "esp") => {
+    if (next === "esp" && !status?.connected) {
+      onError("Connect to CHARM-MAGPUCK Wi-Fi to play on the ESP32 speaker.");
+      return;
+    }
+    setSwitchingOut(true);
+    try {
+      await api.speakerOutput(next);
+      await onRefreshStatus();
+      onToast(next === "esp" ? "Audio routed to ESP32 hardware speaker." : "Audio routed to iPhone speaker.");
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : "Could not switch speaker output");
+    } finally {
+      setSwitchingOut(false);
+    }
+  };
 
   const commitRename = async (id: string) => {
     const clean = editTitle.trim();
@@ -243,10 +263,55 @@ export function AudioTab({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[600px] lg:max-h-[900px] items-stretch pb-16 lg:pb-0">
-      {/* Left: Mic-Only Lecture Recorder + NOVA Music Deck */}
+    <div className="flex flex-col gap-3 flex-1 min-h-0">
+      {/* Clean Mobile Apple Segmented Control: Music | Voice Notes + Output Switcher */}
+      <div className="md:hidden space-y-2.5 shrink-0">
+        <div className="nova-seg-group grid grid-cols-2 gap-1 p-1 rounded-2xl">
+          <button
+            type="button"
+            onClick={() => setMobileAudioTab("music")}
+            className={`nova-seg-btn h-9 rounded-xl text-xs font-semibold ${mobileAudioTab === "music" ? "active" : ""}`}
+          >
+            Music
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileAudioTab("voice")}
+            className={`nova-seg-btn h-9 rounded-xl text-xs font-semibold ${mobileAudioTab === "voice" ? "active" : ""}`}
+          >
+            Voice Notes {lectures.length > 0 ? `(${lectures.length})` : ""}
+          </button>
+        </div>
+
+        {status?.ios_native && (
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-white/[0.05] border border-white/10 px-3.5 py-2">
+            <span className="text-[12px] font-semibold text-white/75">Speaker Output</span>
+            <div className="nova-seg-group grid grid-cols-2 gap-0.5 w-[184px]">
+              <button
+                type="button"
+                disabled={switchingOut}
+                onClick={() => void handleSwitchOutput("iphone")}
+                className={`nova-seg-btn h-7 text-[11px] rounded-lg ${curOutput === "iphone" ? "active" : ""}`}
+              >
+                iPhone
+              </button>
+              <button
+                type="button"
+                disabled={switchingOut}
+                onClick={() => void handleSwitchOutput("esp")}
+                className={`nova-seg-btn h-7 text-[11px] rounded-lg ${curOutput === "esp" ? "active-emerald" : ""}`}
+              >
+                ESP32 {status?.connected ? "" : "· Off"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[600px] lg:max-h-[900px] items-stretch pb-16 lg:pb-0">
+      {/* Left: Voice Notes Recorder + Music Deck */}
       <div className="lg:col-span-5 flex flex-col gap-3 lg:h-full min-h-0">
-        <div className="nova-panel p-3 space-y-1.5 shrink-0">
+        <div className={`${mobileAudioTab === "voice" ? "block" : "hidden md:block"} nova-panel p-3.5 space-y-2.5 shrink-0`}>
           <div className="flex items-center gap-3">
             <span
               className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
@@ -258,20 +323,22 @@ export function AudioTab({
               <Mic size={17} />
             </span>
             <div className="min-w-0">
-              <h2 className="text-xs font-bold text-white tracking-wide uppercase font-mono">Mic-Only Lecture Recorder</h2>
-              <p className="text-[10.5px] font-mono text-white/45 truncate">MSM261DGT003 Digital PDM · 16 kHz · Camera Paused</p>
+              <h2 className="text-[13px] font-bold text-white tracking-tight">Voice Notes</h2>
+              <p className="text-[11px] text-white/45 truncate">
+                {status?.connected ? "Recording from ESP32 microphone" : "Recording from iPhone microphone"}
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
             <div className="sm:col-span-7">
-              <span className="nova-label mb-1">Lecture Title</span>
+              <span className="nova-label mb-1">Title</span>
               <input
                 type="text"
                 value={lectureTitle}
                 disabled={Boolean(status?.lecture?.recording)}
                 onChange={(e) => setLectureTitle(e.target.value)}
-                placeholder="e.g. Signals & Systems Lecture 4"
+                placeholder="e.g. Lecture 4 Notes"
                 className="nova-input h-9 text-xs"
               />
             </div>
@@ -290,17 +357,17 @@ export function AudioTab({
                   </>
                 ) : (
                   <>
-                    <Mic size={13} /> Start Rec
+                    <Mic size={13} /> Record
                   </>
                 )}
               </button>
             </div>
           </div>
 
-          <div className="rounded-xl bg-black/55 border border-white/10 p-3 space-y-2">
+          <div className="rounded-xl bg-black/45 border border-white/10 p-3 space-y-2">
             <div className="flex items-center justify-between text-[11px] font-mono num">
-              <span className={status?.lecture?.recording ? "text-rose-400 font-bold" : "text-white/45"}>
-                {status?.lecture?.recording ? "RECORDING (MIC ONLY)" : "STANDBY"}
+              <span className={status?.lecture?.recording ? "text-rose-400 font-bold" : "text-white/50"}>
+                {status?.lecture?.recording ? "RECORDING" : "READY"}
               </span>
               <span className="text-white/75">
                 {Math.floor((status?.lecture?.elapsed_s ?? 0) / 60)
@@ -310,41 +377,41 @@ export function AudioTab({
                 {Math.floor((status?.lecture?.elapsed_s ?? 0) % 60)
                   .toString()
                   .padStart(2, "0")}
-                {" · "}
-                {Math.round((status?.lecture?.bytes ?? 0) / 1024)} KB
               </span>
             </div>
             <SegmentedVuMeter
               rmsPct={status?.lecture?.rms_pct ?? 0}
               peakPct={status?.lecture?.peak_pct ?? 0}
             />
-            <div className="flex justify-between text-[10px] font-mono text-white/45 num">
-              <span>Voice RMS: {(status?.lecture?.rms_pct ?? 0).toFixed(0)}%</span>
-              <span>AC Peak: {(status?.lecture?.peak_db ?? -60).toFixed(1)} dBFS · +43dB AGC</span>
+            <div className="flex justify-between text-[10.5px] text-white/45">
+              <span>Mic Level {Math.round(status?.lecture?.rms_pct ?? 0)}%</span>
+              <span>Voice Clarity Boost</span>
             </div>
           </div>
         </div>
 
-        <NovaMusicPanel
-          music={music}
-          speaker={status?.speaker}
-          spkReady={status?.telemetry?.spk_ready}
-          streamActive={streamActive}
-          vizMode={vizMode}
-          setVizMode={setVizMode}
-          hifiPriority={hifiPriority}
-          onToggleHifi={onToggleHifi}
-          lyricsEnabled={lyricsEnabled}
-          onToggleLyrics={onToggleLyrics}
-          onOpenKaraoke={onOpenKaraoke}
-          onError={onError}
-          onToast={onToast}
-        />
+        <div className={`${mobileAudioTab === "music" ? "flex flex-col flex-1 min-h-0" : "hidden md:flex md:flex-col md:flex-1 md:min-h-0"}`}>
+          <NovaMusicPanel
+            music={music}
+            speaker={status?.speaker}
+            spkReady={status?.telemetry?.spk_ready}
+            streamActive={streamActive}
+            vizMode={vizMode}
+            setVizMode={setVizMode}
+            hifiPriority={hifiPriority}
+            onToggleHifi={onToggleHifi}
+            lyricsEnabled={lyricsEnabled}
+            onToggleLyrics={onToggleLyrics}
+            onOpenKaraoke={onOpenKaraoke}
+            onError={onError}
+            onToast={onToast}
+          />
+        </div>
       </div>
 
-      {/* Right: NOW PLAYING Stage + Recorded Lectures Aligned to Same Height */}
+      {/* Right: NOW PLAYING Stage + Saved Voice Notes */}
       <div className="lg:col-span-7 grid grid-cols-1 xl:grid-cols-12 gap-4 lg:h-full min-h-0 items-stretch">
-        <div className="xl:col-span-6 flex flex-col xl:h-full min-h-0 items-stretch">
+        <div className={`${mobileAudioTab === "music" ? "flex" : "hidden md:flex"} xl:col-span-6 flex-col xl:h-full min-h-0 items-stretch`}>
           {music.fmpView === "docked" ? (
             <NovaFmpCard
               music={music}
@@ -375,29 +442,29 @@ export function AudioTab({
           )}
         </div>
 
-        <div className="xl:col-span-6 nova-panel p-4 flex flex-col xl:h-full min-h-0 overflow-hidden">
+        <div className={`${mobileAudioTab === "voice" ? "flex" : "hidden md:flex"} xl:col-span-6 nova-panel p-4 flex-col xl:h-full min-h-0 overflow-hidden`}>
           <div className="shrink-0 flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-            <span className="nova-label mb-0">LECTURES ({lectures.length})</span>
-            <div className="nova-seg-group inline-flex items-center gap-0.5" title="Choose playback output for Lecture recordings">
+            <span className="text-[12px] font-bold text-white/80 tracking-tight">Saved Notes ({lectures.length})</span>
+            <div className="nova-seg-group inline-flex items-center gap-0.5" title="Choose playback output for recordings">
               <button
                 type="button"
                 onClick={() => setLectureOut("device")}
-                className={`nova-seg-btn px-2 h-6 text-[10px] font-mono ${lectureOut === "device" ? "active" : ""}`}
+                className={`nova-seg-btn px-2.5 h-7 text-[10.5px] ${lectureOut === "device" ? "active" : ""}`}
               >
-                <Laptop size={10} /> This Device
+                <Laptop size={10} /> Phone
               </button>
               <button
                 type="button"
                 onClick={() => setLectureOut("esp")}
-                className={`nova-seg-btn px-2 h-6 text-[10px] font-mono ${lectureOut === "esp" ? "active-emerald" : ""}`}
+                className={`nova-seg-btn px-2.5 h-7 text-[10.5px] ${lectureOut === "esp" ? "active-emerald" : ""}`}
               >
-                <Cpu size={10} /> ESP Speaker
+                <Cpu size={10} /> ESP32
               </button>
             </div>
           </div>
           {lectures.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-8 text-center text-sm text-white/40">
-              No lecture recordings yet. Toggle <b>Start Rec</b> on the left.
+              No voice notes yet. Tap <b>Record</b> above to capture one.
             </div>
           ) : (
             <div className="flex-1 min-h-0 max-h-[460px] xl:max-h-none overflow-y-auto pr-1 space-y-2.5 mt-2.5">
@@ -440,8 +507,8 @@ export function AudioTab({
                       ) : (
                         <div className="text-sm font-bold text-white truncate">{lec.title}</div>
                       )}
-                      <div className="text-[11px] font-mono text-white/50 num truncate">
-                        {lec.duration_s}s · {Math.round(lec.sample_rate / 1000)}kHz · {Math.round(lec.bytes / 1024)} KB ·{" "}
+                      <div className="text-[11px] text-white/50 num truncate">
+                        {lec.duration_s}s ·{" "}
                         {new Date(lec.created_at * 1000).toLocaleString([], {
                           month: "short",
                           day: "numeric",
@@ -533,7 +600,7 @@ export function AudioTab({
                           className="nova-btn h-7 px-2 text-[10.5px] rounded-full whitespace-nowrap justify-center"
                         >
                           <Download size={11} className="shrink-0" />
-                          <span className="truncate">Raw PDM WAV</span>
+                          <span className="truncate">Original WAV</span>
                         </a>
                       </div>
                     );
@@ -544,6 +611,7 @@ export function AudioTab({
           )}
         </div>
       </div>
+    </div>
     </div>
   );
 }

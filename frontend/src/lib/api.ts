@@ -393,6 +393,7 @@ export const api = {
   speakerStop: () => req<{ speaker: SpeakerStatus }>("/api/speaker/stop", { method: "POST" }),
   speakerVolume: (volume: number) => req<{ speaker: SpeakerStatus }>("/api/speaker/volume", { method: "POST", body: JSON.stringify({ volume }) }),
   speakerHifi: (enabled: boolean) => req<{ speaker: SpeakerStatus }>("/api/speaker/hifi", { method: "POST", body: JSON.stringify({ enabled }) }),
+  speakerOutput: (target: "iphone" | "esp") => req<{ speaker: SpeakerStatus }>("/api/speaker/output", { method: "POST", body: JSON.stringify({ target }) }),
   speakerSleep: (minutes: number) => req<{ speaker: SpeakerStatus }>("/api/speaker/sleep", { method: "POST", body: JSON.stringify({ minutes }) }),
   musicLibrary: () => req<MusicLibrary>("/api/music/library"),
   musicImport: async (

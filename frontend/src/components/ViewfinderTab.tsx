@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
-  Bell,
-  BellOff,
   Camera,
   Clock,
   Eye,
@@ -23,15 +21,18 @@ import {
   Sparkles,
   Square,
   SunMedium,
-  Trash2,
   Video,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { triggerHaptic } from "../lib/haptics";
 import type { AspectRatio, EditParams, HistogramData, SentrySensitivity, SentryZone, StatusResp } from "../lib/types";
+import { AppleCameraModePill, type CameraCaptureMode } from "./AppleCameraModePill";
 import { FilmDial } from "./FilmDial";
+import { IosGlassSheet } from "./IosGlassSheet";
 import { HistogramCard, NovaSlider, SegmentedVuMeter } from "./NovaWidgets";
+import { SentryGuardSheet } from "./SentryGuardSheet";
 
 interface ViewfinderTabProps {
   status: StatusResp | null;
@@ -113,8 +114,12 @@ export function ViewfinderTab({
   onToast,
 }: ViewfinderTabProps) {
   const [sentryPanelOpen, setSentryPanelOpen] = useState(false);
-  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
-  const [mobileCapMode, setMobileCapMode] = useState<"photo" | "live_photo" | "burst_hdr" | "bracket_hdr" | "video" | "timelapse">("photo");
+  const [mobileToolsSheetOpen, setMobileToolsSheetOpen] = useState(false);
+  const [mobileLooksSheetOpen, setMobileLooksSheetOpen] = useState(false);
+  const [mobileShowHist, setMobileShowHist] = useState(false);
+  const [modePillExpanded, setModePillExpanded] = useState(false);
+  const [shutterFlash, setShutterFlash] = useState(false);
+  const [mobileCapMode, setMobileCapMode] = useState<CameraCaptureMode>("photo");
   const [focusTap, setFocusTap] = useState<{ x: number; y: number; key: number } | null>(null);
   const [panelMode, setPanelMode] = useState<"optics" | "video" | "tactical">("optics");
   const [storageDetailOpen, setStorageDetailOpen] = useState(false);
@@ -268,7 +273,340 @@ export function ViewfinderTab({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-92px)] lg:min-h-[600px] lg:max-h-[790px] items-stretch pb-16 lg:pb-0">
+    <>
+      {/* ════════════════════════════════════════════════════════════════════════
+          MOBILE APPLE iOS 26 CAMERA VIEW (1-Screen Full-Bleed, Zero Scroll Clutter)
+          ════════════════════════════════════════════════════════════════════════ */}
+      <div className="md:hidden flex flex-col gap-2.5 flex-1 min-h-0">
+        <div className="relative flex-1 min-h-[380px] rounded-[28px] overflow-hidden bg-[#04050a] border border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.65)] flex flex-col">
+          {/* Full-Bleed Live Optical Viewport */}
+          <div
+            onClick={(e) => {
+              if (!streamActive) return;
+              triggerHaptic("light");
+              const r = e.currentTarget.getBoundingClientRect();
+              setFocusTap({
+                x: ((e.clientX - r.left) / Math.max(1, r.width)) * 100,
+                y: ((e.clientY - r.top) / Math.max(1, r.height)) * 100,
+                key: Date.now(),
+              });
+            }}
+            className="relative flex-1 flex items-center justify-center overflow-hidden bg-black"
+          >
+            {/* Apple Camera Top Floating HUD (Left: Film Look Pill · Right: 3-Icon Capsule) */}
+            <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerHaptic("light");
+                  setMobileLooksSheetOpen(true);
+                }}
+                className="pointer-events-auto apple-cam-hud-pill"
+              >
+                <span className="font-bold tracking-wide text-white">
+                  {rawViewfinder ? "RAW" : (status?.presets?.[liveEdit.preset]?.label ?? "HDR+").toUpperCase()}
+                </span>
+                <span className="text-[9.5px] font-mono text-white/55">3MP</span>
+              </button>
+
+              <div className="pointer-events-auto apple-cam-hud-capsule">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const nextIr = irPwm > 0 ? 0 : 255;
+                    setIrPwm(nextIr);
+                    void onSendHwCmd(`IR ${nextIr}`);
+                    triggerHaptic("selection");
+                  }}
+                  className={`apple-cam-hud-icon ${irPwm > 0 ? "is-amber" : ""}`}
+                  title="IR Night Light"
+                >
+                  <Moon size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHaptic("light");
+                    setSentryPanelOpen(true);
+                  }}
+                  className={`apple-cam-hud-icon ${sentry?.enabled ? "is-emerald" : ""}`}
+                  title="Sentry Guard"
+                >
+                  <ShieldCheck size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHaptic("light");
+                    setMobileToolsSheetOpen(true);
+                  }}
+                  className="apple-cam-hud-icon"
+                  title="Camera Tools"
+                >
+                  <Grid3x3 size={15} />
+                </button>
+              </div>
+            </div>
+
+            {/* Subtle Shutter Flash on Snap */}
+            {shutterFlash && <div className="ios-shutter-flash pointer-events-none" />}
+
+            {/* Apple Golden Tap-to-Focus Reticle */}
+            {focusTap && (
+              <div
+                key={focusTap.key}
+                className="ios-focus-reticle pointer-events-none"
+                style={{ left: `${focusTap.x}%`, top: `${focusTap.y}%` }}
+                onAnimationEnd={() => setFocusTap(null)}
+              />
+            )}
+
+            {status?.lecture?.recording ? (
+              <div className="text-center px-6 py-10 space-y-3">
+                <Mic size={40} className="mx-auto text-rose-500 animate-pulse" />
+                <p className="text-sm font-bold text-white">Recording Voice Note ({Math.floor(status.lecture.elapsed_s)}s)</p>
+                <div className="mx-auto w-56">
+                  <SegmentedVuMeter rmsPct={status.lecture.rms_pct} peakPct={status.lecture.peak_pct ?? status.lecture.rms_pct} />
+                </div>
+                <button
+                  type="button"
+                  disabled={busyLecture}
+                  onClick={() => void onToggleLectureMic()}
+                  className="nova-btn nova-btn-danger h-10 px-5 text-xs rounded-full mx-auto"
+                >
+                  <Square size={13} /> Stop &amp; Save
+                </button>
+              </div>
+            ) : streamActive ? (
+              <div className="relative w-full h-full flex items-center justify-center">
+                {!tabHidden && (
+                  <img
+                    id="charm-live-img-mobile"
+                    crossOrigin={status?.standalone ? "anonymous" : undefined}
+                    src={api.streamUrl(rawViewfinder, { w: 480, q: 74, fps: 14 })}
+                    alt="Live Viewfinder"
+                    className="w-full h-full object-cover select-none"
+                  />
+                )}
+                {showGrid && (
+                  <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-25">
+                    <div className="border-r border-b border-white/60" />
+                    <div className="border-r border-b border-white/60" />
+                    <div className="border-b border-white/60" />
+                    <div className="border-r border-b border-white/60" />
+                    <div className="border-r border-b border-white/60" />
+                    <div className="border-b border-white/60" />
+                    <div className="border-r border-white/60" />
+                    <div className="border-r border-white/60" />
+                    <div />
+                  </div>
+                )}
+                {sentry?.enabled && sentry?.show_boxes !== false && (
+                  <>
+                    {(sentry.motion_boxes ?? []).map((b, idx) => (
+                      <div
+                        key={`mm_${idx}`}
+                        style={{ left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${b[2] * 100}%`, height: `${b[3] * 100}%` }}
+                        className="pointer-events-none absolute border border-amber-300/85 bg-amber-400/10 rounded-xl transition-all duration-150"
+                      >
+                        <span className="absolute -top-4 left-0 rounded-full bg-amber-300 text-black px-1.5 py-0.5 text-[8px] font-bold">
+                          PERSON
+                        </span>
+                      </div>
+                    ))}
+                    {(sentry.face_boxes ?? []).map((b, idx) => (
+                      <div
+                        key={`mf_${idx}`}
+                        style={{ left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${b[2] * 100}%`, height: `${b[3] * 100}%` }}
+                        className="pointer-events-none absolute border-2 border-emerald-400 rounded-xl shadow-[0_0_12px_rgba(52,211,153,0.7)] transition-all duration-150"
+                      >
+                        <span className="absolute -top-4 left-0 rounded-full bg-emerald-400 text-slate-950 px-1.5 py-0.5 text-[8px] font-bold">
+                          FACE
+                        </span>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="text-center px-6 py-10 text-white/55 space-y-4">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-[22px] bg-white/[0.06] border border-white/15">
+                  <Camera size={28} className="text-white/65" strokeWidth={1.7} />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[15px] font-semibold text-white/90 tracking-tight">Connect to CHARM-MAGPUCK</p>
+                  <p className="text-xs text-white/45 max-w-[240px] mx-auto leading-relaxed">
+                    Join your camera's Wi-Fi in Settings, or preview filters live with Demo Optics.
+                  </p>
+                </div>
+                {onToggleDemo && !status?.standalone && (
+                  <button
+                    type="button"
+                    onClick={() => void onToggleDemo()}
+                    className="nova-btn nova-btn-primary h-10 px-5 rounded-full text-xs mx-auto"
+                  >
+                    <Sparkles size={14} /> Launch Demo Optics
+                  </button>
+                )}
+              </div>
+            )}
+
+            {countdown !== null && (
+              <div className="absolute inset-0 bg-black/45 backdrop-blur-xs flex items-center justify-center z-30">
+                <span className="text-7xl font-black text-white drop-shadow-lg num animate-pulse">{countdown}</span>
+              </div>
+            )}
+
+            {(video?.active || timelapse?.active) && (
+              <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-rose-600/90 border border-rose-300/45 px-3 py-1 text-[11px] font-mono font-bold text-white shadow-lg num">
+                <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                {video?.active
+                  ? `${Math.floor((video.elapsed_s ?? 0) / 60)}:${String(Math.floor(video.elapsed_s ?? 0) % 60).padStart(2, "0")}`
+                  : `LAPSE · ${timelapse?.frames_captured ?? 0}f`}
+              </div>
+            )}
+
+            {/* Apple-Style Quick Look/Optics Floating Pills right above the Shutter (.5 · 1x · 2 pattern) */}
+            {streamActive && (
+              <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 rounded-full bg-black/55 border border-white/14 backdrop-blur-xl p-1">
+                {(
+                  [
+                    ["raw", "RAW", rawViewfinder],
+                    ["hdr", "HDR+", !rawViewfinder && liveEdit.preset !== "nvg_p43"],
+                    ["nvg", "NVG", !rawViewfinder && liveEdit.preset === "nvg_p43"],
+                  ] as const
+                ).map(([k, lbl, active]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerHaptic("selection");
+                      if (k === "raw") {
+                        setRawViewfinder(true);
+                      } else if (k === "nvg") {
+                        setRawViewfinder(false);
+                        void activateTacticalMode("nvg_p43");
+                      } else {
+                        setRawViewfinder(false);
+                        void activateTacticalMode("normal");
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold tracking-wide transition cursor-pointer ${
+                      active ? "bg-white/20 text-amber-300 shadow-inner" : "text-white/65"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Optional Pro Histogram (off by default on iPhone — toggleable in Tools Sheet) */}
+          {mobileShowHist && streamActive && (
+            <div className="shrink-0 border-t border-white/10">
+              <HistogramCard data={histData} />
+            </div>
+          )}
+
+          {/* Apple iOS 26 Shutter & Morphing Mode Deck */}
+          <div className="shrink-0 bg-black/85 backdrop-blur-2xl px-4 pt-3.5 pb-4 space-y-3.5 border-t border-white/[0.08]">
+            {/* Center Concentric Shutter */}
+            <div className="flex items-center justify-center">
+              <button
+                type="button"
+                disabled={
+                  busyCapture !== null ||
+                  countdown !== null ||
+                  busyVideo ||
+                  busyLapse ||
+                  (!streamActive && !video?.active && !timelapse?.active)
+                }
+                onClick={() => {
+                  if (video?.active || mobileCapMode === "video") {
+                    triggerHaptic("heavy");
+                    void toggleVideoRec();
+                  } else if (timelapse?.active || mobileCapMode === "timelapse") {
+                    triggerHaptic("heavy");
+                    void toggleTimelapse();
+                  } else {
+                    triggerHaptic("medium");
+                    setShutterFlash(true);
+                    window.setTimeout(() => setShutterFlash(false), 180);
+                    void onCapture(mobileCapMode);
+                  }
+                }}
+                className={`tg-shutter-ring ${
+                  video?.active || timelapse?.active
+                    ? "is-recording"
+                    : mobileCapMode === "video" || mobileCapMode === "timelapse"
+                      ? "is-video-ready"
+                      : ""
+                }`}
+                aria-label="Shutter"
+              >
+                <span className="tg-shutter-core" />
+              </button>
+            </div>
+
+            {/* Bottom Apple Row: Last Photo Thumb | Morphing VIDEO/PHOTO Pill | Looks Trigger */}
+            <div className="relative flex items-center justify-between gap-2 min-h-[44px]">
+              <button
+                type="button"
+                onClick={() => {
+                  if (latestPhotoId) {
+                    triggerHaptic("light");
+                    onOpenDarkroomPhoto(latestPhotoId);
+                  }
+                }}
+                className={`tg-touch-glass h-11 w-11 rounded-full overflow-hidden border border-white/22 bg-white/[0.08] flex items-center justify-center shrink-0 transition-opacity duration-200 ${
+                  modePillExpanded ? "opacity-0 pointer-events-none" : "opacity-100"
+                }`}
+                title="Open Darkroom"
+              >
+                {latestPhotoId ? (
+                  <img src={api.fileUrl(latestPhotoId, "thumb")} alt="Latest" className="w-full h-full object-cover" />
+                ) : (
+                  <Camera size={17} className="text-white/45" />
+                )}
+              </button>
+
+              <div className={`${modePillExpanded ? "absolute inset-x-0 z-10" : "flex-1 flex justify-center"}`}>
+                <AppleCameraModePill
+                  mode={video?.active ? "video" : timelapse?.active ? "timelapse" : mobileCapMode}
+                  disabled={Boolean(video?.active) || Boolean(timelapse?.active)}
+                  onChange={setMobileCapMode}
+                  onExpandedChange={setModePillExpanded}
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  setMobileLooksSheetOpen(true);
+                }}
+                className={`tg-touch-glass h-11 w-11 rounded-full border border-white/18 bg-white/[0.08] flex items-center justify-center text-white/85 shrink-0 transition-opacity duration-200 ${
+                  modePillExpanded ? "opacity-0 pointer-events-none" : "opacity-100"
+                }`}
+                title="Film Looks"
+              >
+                <SlidersHorizontal size={17} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ════════════════════════════════════════════════════════════════════════
+          DESKTOP PRO STUDIO CAMERA VIEW (Preserved 100% on Laptop / Tablet >= 768px)
+          ════════════════════════════════════════════════════════════════════════ */}
+      <div className="hidden md:grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-92px)] lg:min-h-[600px] lg:max-h-[790px] items-stretch pb-16 lg:pb-0">
       {/* Left: Live Viewfinder & Pro Shutter Deck */}
       <div className="lg:col-span-7 flex flex-col gap-2 lg:h-full min-h-0">
         <div className="nova-panel flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -582,328 +920,9 @@ export function ViewfinderTab({
                 </span>
               </div>
             )}
-
-            {sentryPanelOpen && (
-              <div className="absolute inset-x-2 sm:inset-x-3 bottom-2 sm:bottom-11 z-20 rounded-2xl border border-white/22 bg-[#0d111a]/95 backdrop-blur-2xl p-3 space-y-2.5 shadow-2xl max-h-[86%] overflow-y-auto">
-                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono">
-                  <span className="text-white/80 font-semibold">
-                    SENTRY v2 · Faces: <b className="text-sky-300">{sentry?.faces ?? 0}</b> · Motion:{" "}
-                    <b className="text-amber-300">{sentry?.motion_pct ?? 0}%</b>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void updateSentryCfg({ chime: sentry?.chime === false })}
-                      className={`nova-seg-btn px-2 h-6 text-[10px] rounded-full ${sentry?.chime !== false ? "active-emerald" : ""}`}
-                    >
-                      {sentry?.chime !== false ? <Bell size={11} /> : <BellOff size={11} />}
-                      {sentry?.chime !== false ? "Chime ON" : "Muted"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void updateSentryCfg({ show_boxes: sentry?.show_boxes === false })}
-                      className={`nova-seg-btn px-2 h-6 text-[10px] rounded-full ${sentry?.show_boxes !== false ? "active" : ""}`}
-                    >
-                      AI Boxes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSentryPanelOpen(false)}
-                      className="nova-seg-btn px-2 h-6 text-[10px] rounded-full"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
-                  <div>
-                    <span className="nova-label mb-1">Zone ROI</span>
-                    <div className="nova-seg-group grid grid-cols-4 gap-0.5">
-                      {(["full", "left", "center", "right"] as SentryZone[]).map((z) => (
-                        <button
-                          key={z}
-                          type="button"
-                          onClick={() => void updateSentryCfg({ zone: z })}
-                          className={`nova-seg-btn text-[10px] capitalize ${(sentry?.zone ?? "full") === z ? "active" : ""}`}
-                        >
-                          {z}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <span className="nova-label mb-1">Sensitivity</span>
-                    <div className="nova-seg-group grid grid-cols-3 gap-0.5">
-                      {(["low", "balanced", "high"] as SentrySensitivity[]).map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => void updateSentryCfg({ sensitivity: s })}
-                          className={`nova-seg-btn text-[10px] capitalize ${(sentry?.sensitivity ?? "balanced") === s ? "active" : ""}`}
-                        >
-                          {s === "balanced" ? "Med" : s}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <span className="nova-label mb-1">On Entry</span>
-                    <div className="nova-seg-group grid grid-cols-2 gap-0.5">
-                      {[
-                        ["photo", "3MP+Aud"],
-                        ["live_photo", "Clip+Aud"],
-                      ].map(([k, lbl]) => (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => void updateSentryCfg({ capture_mode: k as "photo" | "live_photo" })}
-                          className={`nova-seg-btn text-[10px] ${(sentry?.capture_mode ?? "photo") === k ? "active" : ""}`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <span className="nova-label mb-1">Cooldown</span>
-                    <div className="nova-seg-group grid grid-cols-3 gap-0.5">
-                      {[8, 12, 25].map((sec) => (
-                        <button
-                          key={sec}
-                          type="button"
-                          onClick={() => void updateSentryCfg({ cooldown_s: sec })}
-                          className={`nova-seg-btn text-[10px] font-mono ${(sentry?.cooldown_s ?? 12) === sec ? "active" : ""}`}
-                        >
-                          {sec}s
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-1 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1 flex-wrap text-[10px]">
-                    <span className="font-mono text-white/45 mr-1">VISION:</span>
-                    {(
-                      [
-                        ["normal", "Natural"],
-                        ["nvg_p43", "NVG Green"],
-                        ["wildlife_ir", "Wild IR"],
-                        ["flir_thermal", "Thermal AI"],
-                      ] as const
-                    ).map(([vk, vlbl]) => {
-                      const isCur = vk === "normal" ? !["nvg_p43", "wildlife_ir", "flir_thermal"].includes(liveEdit.preset) : liveEdit.preset === vk;
-                      return (
-                        <button
-                          key={vk}
-                          type="button"
-                          onClick={() => void activateTacticalMode(vk)}
-                          className={`nova-seg-btn px-2 h-6 text-[10px] rounded-full ${isCur ? "active" : ""}`}
-                        >
-                          {vlbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {(sentry?.events?.length ?? 0) > 0 && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.sentryClear();
-                        await onRefreshStatus();
-                      }}
-                      className="flex items-center gap-1 text-[10px] font-mono text-white/45 hover:text-rose-300 cursor-pointer"
-                    >
-                      <Trash2 size={10} /> Clear Log
-                    </button>
-                  )}
-                </div>
-
-                {(sentry?.events?.length ?? 0) > 0 && (
-                  <div className="pt-1 border-t border-white/10 space-y-1.5">
-                    <div className="text-[10px] font-mono text-white/50">
-                      RECENT DETECTIONS (CLICK TO INSPECT)
-                    </div>
-                    <div className="flex gap-2 overflow-x-auto pb-1">
-                      {(sentry?.events ?? []).slice(0, 6).map((ev) => (
-                        <button
-                          key={ev.photo_id}
-                          type="button"
-                          onClick={() => onOpenDarkroomPhoto(ev.photo_id)}
-                          className="shrink-0 w-24 rounded-lg border border-white/15 bg-black/50 overflow-hidden hover:border-[var(--accent)] cursor-pointer text-left"
-                        >
-                          <img
-                            src={api.fileUrl(ev.photo_id, "rendered")}
-                            alt={ev.reason}
-                            className="w-full h-14 object-cover"
-                          />
-                          <div className="px-1.5 py-1 text-[9px] font-mono text-white/75 truncate">{ev.reason}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {streamActive && <div className="shrink-0"><HistogramCard data={histData} /></div>}
-
-          {/* Mobile Native iPhone Camera Shutter Deck (Halide / Apple Camera Style) */}
-          <div className="md:hidden shrink-0 px-3 pt-2.5 pb-3.5 bg-gradient-to-b from-black/30 to-black/55 border-t border-white/10 space-y-3">
-            {/* Swipeable Apple Camera Mode Strip */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-0.5">
-              {(
-                [
-                  ["photo", "PHOTO"],
-                  ["live_photo", "LIVE"],
-                  ["burst_hdr", "HDR+"],
-                  ["bracket_hdr", "BRACKET"],
-                  ["video", "VIDEO"],
-                  ["timelapse", "LAPSE"],
-                ] as const
-              ).map(([mk, lbl]) => {
-                const isActive =
-                  (video?.active && mk === "video") ||
-                  (timelapse?.active && mk === "timelapse") ||
-                  (!video?.active && !timelapse?.active && mobileCapMode === mk);
-                return (
-                  <button
-                    key={mk}
-                    type="button"
-                    disabled={Boolean(video?.active) || Boolean(timelapse?.active)}
-                    onClick={() => setMobileCapMode(mk)}
-                    className={`ios-mode-chip shrink-0 px-3 py-1 rounded-full text-[11px] font-bold tracking-wider transition ${
-                      isActive
-                        ? mk === "video" || mk === "timelapse"
-                          ? "bg-rose-500/25 text-rose-200 border border-rose-400/50 shadow-[0_0_16px_rgba(244,63,94,0.28)]"
-                          : "bg-white/18 text-white border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]"
-                        : "text-white/50 border border-transparent"
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Iconic 3-Column iPhone Shutter Row */}
-            <div className="grid grid-cols-3 items-center px-2">
-              {/* Left: Last Photo Thumbnail -> Darkroom */}
-              <div className="flex justify-start">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (latestPhotoId) onOpenDarkroomPhoto(latestPhotoId);
-                  }}
-                  className="tg-touch-glass relative h-12 w-12 rounded-2xl overflow-hidden border border-white/22 bg-white/[0.06] flex items-center justify-center shadow-lg"
-                  title="Open latest shot in Darkroom"
-                >
-                  {latestPhotoId ? (
-                    <img
-                      src={api.fileUrl(latestPhotoId, "thumb")}
-                      alt="Latest shot"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <Camera size={18} className="text-white/40" />
-                  )}
-                </button>
-              </div>
-
-              {/* Center: Concentric Apple / Telegram Morphing Shutter Ring */}
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  disabled={
-                    busyCapture !== null ||
-                    countdown !== null ||
-                    busyVideo ||
-                    busyLapse ||
-                    (!streamActive && !video?.active && !timelapse?.active)
-                  }
-                  onClick={() => {
-                    if (video?.active || mobileCapMode === "video") {
-                      void toggleVideoRec();
-                    } else if (timelapse?.active || mobileCapMode === "timelapse") {
-                      void toggleTimelapse();
-                    } else {
-                      void onCapture(mobileCapMode);
-                    }
-                  }}
-                  className={`tg-shutter-ring ${
-                    video?.active || timelapse?.active
-                      ? "is-recording"
-                      : mobileCapMode === "video" || mobileCapMode === "timelapse"
-                        ? "is-video-ready"
-                        : ""
-                  }`}
-                  aria-label="Shutter"
-                >
-                  <span className="tg-shutter-core" />
-                </button>
-              </div>
-
-              {/* Right: Sentry + Tools Drawer Toggle */}
-              <div className="flex justify-end items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMobileToolsOpen((v) => !v)}
-                  className={`tg-touch-glass h-12 w-12 rounded-full border flex items-center justify-center transition ${
-                    mobileToolsOpen || sentry?.enabled || status?.lecture?.recording
-                      ? "bg-white/18 border-white/35 text-white shadow-[0_0_20px_rgba(96,184,255,0.28)]"
-                      : "bg-white/[0.08] border-white/18 text-white/80"
-                  }`}
-                  title="Sentry, Mic Lecture & Camera Tools"
-                >
-                  <SlidersHorizontal size={19} />
-                </button>
-              </div>
-            </div>
-
-            {/* Expandable Inline iOS Spring Drawer for Sentry / Mic Lecture / Timelapse */}
-            {mobileToolsOpen && (
-              <div className="ios-tab-stage pt-2 border-t border-white/10 flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  disabled={busyLecture || Boolean(video?.active)}
-                  onClick={() => void onToggleLectureMic()}
-                  className={`nova-seg-btn px-3 h-9 text-xs rounded-full ${status?.lecture?.recording ? "nova-btn-danger animate-pulse" : ""}`}
-                >
-                  <Mic size={13} />
-                  {status?.lecture?.recording ? `Stop (${Math.floor(status.lecture.elapsed_s)}s)` : "Mic Lecture"}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const next = !sentry?.enabled;
-                    await updateSentryCfg({ enabled: next });
-                    onToast(next ? "Person Sentry ARMED (Apple Vision face alerts active)." : "Person Sentry disarmed.");
-                  }}
-                  className={`nova-seg-btn px-3 h-9 text-xs rounded-full ${sentry?.enabled ? "nova-btn-danger" : ""}`}
-                >
-                  <ShieldCheck size={13} />
-                  {sentry?.enabled ? `Sentry (${sentry.detections})` : "Person Sentry"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSentryPanelOpen((v) => !v)}
-                  className={`nova-seg-btn px-3 h-9 text-xs rounded-full ${sentryPanelOpen ? "active" : ""}`}
-                >
-                  <SlidersHorizontal size={12} /> Guard Setup
-                </button>
-                <button
-                  type="button"
-                  disabled={!streamActive || busyCapture !== null}
-                  onClick={() => void onCapture("raw_yuv")}
-                  className="nova-seg-btn px-3 h-9 text-xs rounded-full"
-                >
-                  <MonitorPlay size={12} /> Raw YUV
-                </button>
-              </div>
-            )}
-          </div>
 
           {/* Desktop Primary Glass Shutter Controls */}
           <div className="hidden md:grid shrink-0 p-3 bg-black/25 border-t border-white/10 grid-cols-3 lg:grid-cols-6 gap-2">
@@ -1608,5 +1627,220 @@ export function ViewfinderTab({
         </div>
       </div>
     </div>
+
+      {/* ════════════════════════════════════════════════════════════════════════
+          DRAGGABLE APPLE iOS 26 SHEETS (Work on BOTH iPhone App & Website!)
+          ════════════════════════════════════════════════════════════════════════ */}
+      <SentryGuardSheet
+        open={sentryPanelOpen}
+        onClose={() => setSentryPanelOpen(false)}
+        sentry={sentry}
+        isIosNative={Boolean(status?.ios_native)}
+        onUpdate={updateSentryCfg}
+        onClearLog={async () => {
+          await api.sentryClear();
+          await onRefreshStatus();
+        }}
+        onOpenPhoto={onOpenDarkroomPhoto}
+      />
+
+      <IosGlassSheet
+        open={mobileLooksSheetOpen}
+        onClose={() => setMobileLooksSheetOpen(false)}
+        title="Film Looks & Night Vision"
+        subtitle="Live GPU color grading on viewfinder & captures"
+      >
+        <div className="space-y-4">
+          <FilmDial
+            presetsList={presetsList}
+            activeKey={liveEdit.preset}
+            onSelect={(key) => {
+              setRawViewfinder(false);
+              void pushLiveEdit(applyPresetToEdit(liveEdit, key));
+            }}
+            title="FILM PROFILES"
+            badge="Live"
+          />
+
+          <div className="rounded-2xl bg-white/[0.045] border border-white/10 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-[12px] font-semibold text-white/80">
+              <span>Night Vision &amp; Thermal</span>
+              <span className="text-[11px] font-mono text-white/45">IR {Math.round((irPwm / 255) * 100)}%</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  ["normal", "Natural"],
+                  ["nvg_p43", "NVG"],
+                  ["wildlife_ir", "Wild IR"],
+                  ["flir_thermal", "Thermal"],
+                ] as const
+              ).map(([vk, vlbl]) => {
+                const isCur = vk === "normal" ? !["nvg_p43", "wildlife_ir", "flir_thermal"].includes(liveEdit.preset) : liveEdit.preset === vk;
+                return (
+                  <button
+                    key={vk}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic("selection");
+                      void activateTacticalMode(vk);
+                    }}
+                    className={`nova-seg-btn h-9 text-[11px] rounded-xl ${isCur ? "active" : ""}`}
+                  >
+                    {vlbl}
+                  </button>
+                );
+              })}
+            </div>
+            <NovaSlider
+              label="IR 940nm Illuminator"
+              value={Math.round((irPwm / 255) * 100)}
+              min={0}
+              max={100}
+              unit="%"
+              onChange={(pct) => {
+                const raw = Math.round((pct / 100) * 255);
+                setIrPwm(raw);
+                void onSendHwCmd(`IR ${raw}`);
+              }}
+            />
+          </div>
+        </div>
+      </IosGlassSheet>
+
+      <IosGlassSheet
+        open={mobileToolsSheetOpen}
+        onClose={() => setMobileToolsSheetOpen(false)}
+        title="Camera Tools"
+        subtitle="Framing, assists & quick utilities"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                setShowGrid(!showGrid);
+              }}
+              className={`nova-seg-btn h-11 rounded-2xl text-xs ${showGrid ? "active" : ""}`}
+            >
+              <Grid3x3 size={14} /> Grid
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                void pushLiveEdit({ ...liveEdit, focus_mode: !liveEdit.focus_mode });
+              }}
+              className={`nova-seg-btn h-11 rounded-2xl text-xs ${liveEdit.focus_mode ? "active-emerald" : ""}`}
+            >
+              <Focus size={14} /> Focus
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                setTimerSec(timerSec === 0 ? 3 : timerSec === 3 ? 5 : 0);
+              }}
+              className={`nova-seg-btn h-11 rounded-2xl text-xs ${timerSec > 0 ? "active" : ""}`}
+            >
+              <Clock size={14} /> {timerSec > 0 ? `${timerSec}s` : "Timer"}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                triggerHaptic("selection");
+                await api.hud({ focus_peaking: !hud?.focus_peaking });
+                await onRefreshStatus();
+              }}
+              className={`nova-seg-btn h-11 rounded-2xl text-xs ${hud?.focus_peaking ? "active" : ""}`}
+            >
+              <Scan size={14} /> Peak
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                triggerHaptic("selection");
+                await api.hud({ zebra: !hud?.zebra });
+                await onRefreshStatus();
+              }}
+              className={`nova-seg-btn h-11 rounded-2xl text-xs ${hud?.zebra ? "active" : ""}`}
+            >
+              Zebra
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                void pushLiveEdit({ ...liveEdit, rotate: ((liveEdit.rotate ?? 0) + 90) % 360 });
+              }}
+              className={`nova-seg-btn h-11 rounded-2xl text-xs ${(liveEdit.rotate ?? 0) !== 0 ? "active" : ""}`}
+            >
+              {(liveEdit.rotate ?? 0) !== 0 ? `${liveEdit.rotate}°` : "Rotate"}
+            </button>
+          </div>
+
+          <div className="rounded-2xl bg-white/[0.045] border border-white/10 divide-y divide-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                setMobileShowHist((v) => !v);
+              }}
+              className="w-full p-3.5 flex items-center justify-between cursor-pointer"
+            >
+              <span className="text-[13px] font-semibold text-white/85">Show Live Histogram</span>
+              <span className={`ios-switch ${mobileShowHist ? "is-on" : ""}`}>
+                <span className="ios-switch-thumb" />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                setMobileToolsSheetOpen(false);
+                void onToggleLectureMic();
+              }}
+              className="w-full p-3.5 flex items-center justify-between cursor-pointer"
+            >
+              <span className="flex items-center gap-2 text-[13px] font-semibold text-white/85">
+                <Mic size={15} className="text-rose-400" />
+                {status?.lecture?.recording ? "Stop Voice Note" : "Quick Voice Note"}
+              </span>
+              <span className="text-[11px] font-semibold text-white/50">
+                {status?.lecture?.recording ? "Recording..." : "Start →"}
+              </span>
+            </button>
+            <div className="p-3.5 flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-white/85">Flip Image</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !hmirror;
+                    setHmirror(next);
+                    void onSendHwCmd(`HMIRROR ${next ? 1 : 0}`);
+                  }}
+                  className={`nova-seg-btn px-3 h-8 text-xs rounded-xl ${hmirror ? "active" : ""}`}
+                >
+                  <FlipHorizontal size={13} /> H
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !vflip;
+                    setVflip(next);
+                    void onSendHwCmd(`VFLIP ${next ? 1 : 0}`);
+                  }}
+                  className={`nova-seg-btn px-3 h-8 text-xs rounded-xl ${vflip ? "active" : ""}`}
+                >
+                  <FlipVertical size={13} /> V
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </IosGlassSheet>
+    </>
   );
 }

@@ -960,9 +960,9 @@ export function NovaMusicPanel({
               <circle cx="18" cy="16" r="3" />
             </svg>
           </span>
-          <h2 className="nv-panel-title">MUSIC DECK</h2>
+          <h2 className="nv-panel-title">MUSIC</h2>
           <span className={`nv-hw-pill ${spkReady === false ? "off" : ""}`}>
-            {spkReady === false ? "NO AMP" : `I2S1 · ${Math.round((speaker?.spk_rate ?? 16000) / 1000)}kHz`}
+            {spkReady === false ? "OFFLINE" : speaker?.output_target === "esp" ? "ESP32" : "READY"}
           </span>
         </div>
         <div className="nv-panel-hr">

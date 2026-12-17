@@ -42,7 +42,9 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var sentryDetections: Int = 0
     private var sentryEvents: [[String: Any]] = []
     private var liveFaceBoxes: [[Double]] = []
+    private var liveHumanBoxes: [[Double]] = []
     private var lastSentryTrigger: Date = .distantPast
+    private var espSpeakerStreaming: Bool = false
 
     // Native Video & Timelapse Recording State
     private var videoActive: Bool = false
@@ -185,16 +187,19 @@ final class CharmStudioRouter: @unchecked Sendable {
     }
 
     private func runVisionSentry(on img: UIImage, sentryOn: Bool) async {
-        guard let faces = await faceDetector.detectFaces(in: img, minInterval: 0.24) else { return }
-        let boxes: [[Double]] = faces.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] }
+        guard let det = await faceDetector.detectPeople(in: img, minInterval: 0.24) else { return }
+        let fBoxes: [[Double]] = det.faces.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] }
+        let hBoxes: [[Double]] = det.humans.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] }
+        let allBoxes = det.faces + det.humans
 
         lock.lock()
-        liveFaceBoxes = boxes
+        liveFaceBoxes = fBoxes
+        liveHumanBoxes = hBoxes
         let zone = sentryZone
         let cd = Double(max(4, sentryCooldownS))
         let lastTrig = lastSentryTrigger
-        let canTrigger = sentryOn && !faces.isEmpty && Date().timeIntervalSince(lastTrig) >= cd &&
-            faces.contains(where: { VisionFaceDetector.boxMatchesZone($0, zone: zone) })
+        let canTrigger = sentryOn && !allBoxes.isEmpty && Date().timeIntervalSince(lastTrig) >= cd &&
+            allBoxes.contains(where: { VisionFaceDetector.boxMatchesZone($0, zone: zone) })
         if canTrigger { lastSentryTrigger = Date() }
         let curEdit = liveEdit
         lock.unlock()
@@ -208,11 +213,14 @@ final class CharmStudioRouter: @unchecked Sendable {
                     jpegData: snapJpeg, mode: "sentry_person", edit: curEdit, saveToApplePhotos: true
                 )
                 let pid = (item["id"] as? String) ?? ""
+                let reason = !det.faces.isEmpty
+                    ? "Person Face (\(det.faces.count))"
+                    : "Person Body (\(det.humans.count))"
                 let ev: [String: Any] = [
                     "ts": Int(Date().timeIntervalSince1970),
                     "photo_id": pid,
-                    "reason": "Apple Vision Face (\(faces.count))",
-                    "faces": faces.count,
+                    "reason": reason,
+                    "faces": det.faces.count,
                     "motion_pct": 100
                 ]
                 lock.lock()
@@ -297,6 +305,21 @@ final class CharmStudioRouter: @unchecked Sendable {
     func handle(_ req: LocalHTTPRequest) async -> LocalHTTPResponse {
         if req.method == "OPTIONS" {
             return LocalHTTPResponse.text("", status: 204)
+        }
+        // LAN Audio Relay routes for ESP32-S3 wireless playback (port 4020, zero ESP32 storage!)
+        if req.path.hasPrefix("/esp-stream/music/") {
+            let tid = String(req.path.dropFirst("/esp-stream/music/".count)).removingPercentEncoding ?? ""
+            if let (data, mime) = PhoneMusicVault.shared.espStreamData(tid: tid) {
+                return .bytes(data, contentType: mime)
+            }
+            return .text("Track not found", status: 404)
+        }
+        if req.path.hasPrefix("/esp-stream/lecture/") {
+            let lid = String(req.path.dropFirst("/esp-stream/lecture/".count)).removingPercentEncoding ?? ""
+            if let wav = PhoneLectureVault.shared.fileData(id: lid) {
+                return .bytes(wav, contentType: "audio/wav")
+            }
+            return .text("Lecture not found", status: 404)
         }
         if !req.path.hasPrefix("/api/") {
             return serveStaticAsset(path: req.path)
@@ -556,10 +579,22 @@ final class CharmStudioRouter: @unchecked Sendable {
                 }
                 if comps[1] == "play_speaker" {
                     let vol = (jsonBody["volume"] as? Int) ?? 80
-                    if let url = PhoneLectureVault.shared.fileURL(id: lid) {
-                        _ = PhoneMusicVault.shared.playLocalFileURL(url, title: lid, artist: "Mic Lecture", trackId: lid, volume: vol)
+                    let wantTarget = (jsonBody["target"] as? String) ?? "esp"
+                    lock.lock(); let isConn = espConnected; lock.unlock()
+                    if wantTarget == "esp" && isConn, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
+                        PhoneMusicVault.shared.stopAll()
+                        let enc = lid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? lid
+                        let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/lecture/\(enc)"
+                        _ = try? await api.setVolume(vol)
+                        _ = try? await api.playRadio(url: streamUrl, name: lid, trackId: lid, artist: "Voice Note")
+                        lock.lock(); espSpeakerStreaming = true; lock.unlock()
+                        return .json(["speaker": activeSpeakerStatusJSON()])
                     }
-                    return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+                    lock.lock(); espSpeakerStreaming = false; lock.unlock()
+                    if let url = PhoneLectureVault.shared.fileURL(id: lid) {
+                        _ = PhoneMusicVault.shared.playLocalFileURL(url, title: lid, artist: "Voice Note", trackId: lid, volume: vol)
+                    }
+                    return .json(["speaker": activeSpeakerStatusJSON()])
                 }
             }
         }
@@ -615,11 +650,38 @@ final class CharmStudioRouter: @unchecked Sendable {
                 return .json(["library": PhoneMusicVault.shared.deletePlaylist(pid: pid)])
             }
         }
+        if path == "/api/speaker/output" && method == "POST" {
+            let target = (jsonBody["target"] as? String) ?? "iphone"
+            PhoneMusicVault.shared.setOutputTarget(target)
+            if target == "iphone" {
+                lock.lock(); espSpeakerStreaming = false; lock.unlock()
+                _ = try? await api.stopRadio()
+            } else {
+                PhoneMusicVault.shared.stopAll()
+            }
+            return .json(["speaker": activeSpeakerStatusJSON()])
+        }
         if path == "/api/music/play" && method == "POST" {
             let tid = (jsonBody["track_id"] as? String) ?? ""
             let vol = jsonBody["volume"] as? Int
+            let target = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
+            lock.lock(); let isConn = espConnected; lock.unlock()
+            if target == "esp" && isConn, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
+                PhoneMusicVault.shared.stopAll()
+                let meta = PhoneMusicVault.shared.trackMeta(tid: tid)
+                let title = (meta?["name"] as? String) ?? tid
+                let artist = (meta?["artist"] as? String) ?? "iPhone Library"
+                let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
+                let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)"
+                if let v = vol { _ = try? await api.setVolume(v) }
+                _ = try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
+                lock.lock(); espSpeakerStreaming = true; lock.unlock()
+                return .json(["speaker": activeSpeakerStatusJSON()])
+            }
+            lock.lock(); espSpeakerStreaming = false; lock.unlock()
+            _ = try? await api.stopRadio()
             _ = PhoneMusicVault.shared.playLocalTrack(tid: tid, volume: vol)
-            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+            return .json(["speaker": activeSpeakerStatusJSON()])
         }
         if path == "/api/music/sync_cover" && method == "POST" {
             let mp = CharmLocalHTTPServer.parseMultipart(body: req.body, contentType: req.headers["content-type"] ?? "")
@@ -702,11 +764,21 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
             return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
         }
-        if path == "/api/speaker/pause" { PhoneMusicVault.shared.togglePause(); return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()]) }
+        if path == "/api/speaker/pause" {
+            lock.lock(); let espOn = espSpeakerStreaming; lock.unlock()
+            if espOn {
+                lock.lock(); espSpeakerStreaming = false; lock.unlock()
+                _ = try? await api.stopRadio()
+            } else {
+                PhoneMusicVault.shared.togglePause()
+            }
+            return .json(["speaker": activeSpeakerStatusJSON()])
+        }
         if path == "/api/speaker/stop" {
+            lock.lock(); espSpeakerStreaming = false; lock.unlock()
             PhoneMusicVault.shared.stopAll()
             _ = try? await api.stopRadio()
-            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+            return .json(["speaker": activeSpeakerStatusJSON()])
         }
         if path == "/api/speaker/seek" {
             if let pos = jsonBody["pos_s"] as? Double { PhoneMusicVault.shared.seek(to: pos) }
@@ -971,7 +1043,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             "video": videoStatusJSON(),
             "timelapse": timelapseStatusJSON(),
             "lecture": lectureStatusJSON(),
-            "speaker": PhoneMusicVault.shared.speakerStatusJSON(),
+            "speaker": activeSpeakerStatusJSON(),
             "dark_cal": darkCalDict,
             "storage": storageDict
         ]
@@ -996,13 +1068,34 @@ final class CharmStudioRouter: @unchecked Sendable {
             "last_trigger_ts": Int(lastSentryTrigger.timeIntervalSince1970),
             "last_reason": (sentryEvents.first?["reason"] as? String) ?? "",
             "last_photo_id": sentryEvents.first?["photo_id"] ?? NSNull(),
-            "faces": liveFaceBoxes.count,
-            "motion_pct": liveFaceBoxes.isEmpty ? 0 : 100,
+            "faces": liveFaceBoxes.count + liveHumanBoxes.count,
+            "motion_pct": (liveFaceBoxes.isEmpty && liveHumanBoxes.isEmpty) ? 0 : 100,
             "face_boxes": liveFaceBoxes,
-            "motion_boxes": [[Double]](),
+            "motion_boxes": liveHumanBoxes,
             "zone_rect": zRect,
             "events": sentryEvents
         ]
+    }
+
+    private func activeSpeakerStatusJSON() -> [String: Any] {
+        var base = PhoneMusicVault.shared.speakerStatusJSON()
+        lock.lock()
+        let espOn = espSpeakerStreaming && espConnected
+        let espSpk = espStatus["speaker"] as? [String: Any]
+        lock.unlock()
+        if espOn, let espSpk {
+            base["playing"] = (espSpk["playing"] as? Bool) ?? true
+            base["paused"] = false
+            base["loaded"] = true
+            base["title"] = (espSpk["title"] as? String) ?? (base["title"] as? String) ?? "ESP32 Speaker"
+            base["artist"] = (espSpk["artist"] as? String) ?? "ESP32 Speaker"
+            base["elapsed_s"] = (espSpk["elapsed_s"] as? Double) ?? 0.0
+            if let bars = espSpk["bars"] as? [Int], bars.count == 16 {
+                base["bars"] = bars
+            }
+            base["output_target"] = "esp"
+        }
+        return base
     }
 
     private func videoStatusJSON() -> [String: Any] {

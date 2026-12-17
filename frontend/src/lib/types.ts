@@ -225,6 +225,7 @@ export interface SpeakerStatus {
   artist?: string;
   eq_mode?: SpeakerEqMode;
   volume: number;
+  output_target?: "iphone" | "esp";
   elapsed_s: number;
   duration_s: number;
   spk_rate?: number;
