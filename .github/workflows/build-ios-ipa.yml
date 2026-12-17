@@ -56,9 +56,12 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee xcodebuild.log; then
-            grep -E "error:" xcodebuild.log | head -n 25 | while IFS= read -r line; do
+            echo "### Xcode Build Errors (Copy & Paste This Box)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            grep -E "error:" xcodebuild.log | head -n 25 | tee -a "$GITHUB_STEP_SUMMARY" | while IFS= read -r line; do
               echo "::error::$line"
             done
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit 65
           fi
 

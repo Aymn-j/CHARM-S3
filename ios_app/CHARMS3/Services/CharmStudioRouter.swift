@@ -1139,7 +1139,8 @@ final class CharmStudioRouter: @unchecked Sendable {
             base["playing"] = remotePlaying
             base["paused"] = false
             base["loaded"] = true
-            base["track_id"] = remoteTid.isEmpty ? (fallbackTid.isEmpty ? NSNull() : fallbackTid) : remoteTid
+            let activeTid = remoteTid.isEmpty ? fallbackTid : remoteTid
+            base["track_id"] = activeTid.isEmpty ? (NSNull() as Any) : (activeTid as Any)
             base["title"] = remoteTitle.isEmpty ? (fallbackTitle.isEmpty ? "ESP32 Speaker" : fallbackTitle) : remoteTitle
             base["artist"] = remoteArtist.isEmpty ? (fallbackArtist.isEmpty ? "ESP32 Speaker" : fallbackArtist) : remoteArtist
             base["elapsed_s"] = (espSpk?["elapsed_s"] as? Double) ?? 0.0
