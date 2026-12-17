@@ -27,6 +27,7 @@ import type {
   EditParams,
   HistogramData,
   HudStatus,
+  IntercomStatus,
   LectureItem,
   LectureStatus,
   MusicLibrary,
@@ -679,4 +680,17 @@ export const api = {
   puckBleConfig: (body: { mode?: number; owner?: string; rssi?: number }) =>
     req<StatusResp>("/api/ble", { method: "POST", body: JSON.stringify(body) }),
   puckBleScan: () => req<{ name: string; addr: string; rssi: number; owner: boolean }[]>("/api/ble/scan"),
+  intercomStart: () => req<{ intercom: IntercomStatus }>("/api/intercom/start", { method: "POST" }),
+  intercomStop: () => req<{ intercom: IntercomStatus }>("/api/intercom/stop", { method: "POST" }),
+  intercomTalk: (talking: boolean) =>
+    req<{ intercom: IntercomStatus }>("/api/intercom/talk", { method: "POST", body: JSON.stringify({ talking }) }),
+  intercomRing: () => req<{ intercom: IntercomStatus }>("/api/intercom/ring", { method: "POST" }),
+  intercomConfig: (body: { button_mode: boolean }) =>
+    req<{ intercom: IntercomStatus }>("/api/intercom/config", { method: "POST", body: JSON.stringify(body) }),
+  intercomMicStreamUrl: () => {
+    if (typeof window !== "undefined") {
+      return `${window.location.protocol}//${window.location.hostname}:82/mic_stream`;
+    }
+    return "http://192.168.4.1:82/mic_stream";
+  },
 };

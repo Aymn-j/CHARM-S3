@@ -46,6 +46,20 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
+    func postIntercomCallAlert() {
+        configure()
+        let content = UNMutableNotificationContent()
+        content.title = "CHARM-S3 Intercom Call"
+        content.body = "Someone pressed the call button — open CHARM-S3 to talk live!"
+        content.sound = .default
+        let req = UNNotificationRequest(
+            identifier: "charm_intercom_\(Int(Date().timeIntervalSince1970))",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
     func postIntruderAlert(reason: String, jpegData: Data) {
         configure()
         let content = UNMutableNotificationContent()

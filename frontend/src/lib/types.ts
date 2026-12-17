@@ -365,6 +365,19 @@ export interface RadioStation {
   created_at: number;
 }
 
+export interface IntercomStatus {
+  active: boolean;
+  client_connected?: boolean;
+  ringing: boolean;
+  ring_seq: number;
+  talking: boolean;
+  rx_level?: number;
+  tx_level?: number;
+  mic_level?: number;
+  button_mode: boolean;
+  stream_port?: number;
+}
+
 export interface StorageStats {
   captures_mb: number;
   lectures_mb: number;
@@ -399,6 +412,7 @@ export interface StatusResp {
   video?: VideoStatus;
   hud?: HudStatus;
   lecture?: LectureStatus;
+  intercom?: IntercomStatus;
   speaker?: SpeakerStatus;
   storage?: StorageStats;
   telemetry: Telemetry;

@@ -15,6 +15,7 @@ import {
   Mic,
   MonitorPlay,
   Moon,
+  PhoneCall,
   Scan,
   ShieldCheck,
   SlidersHorizontal,
@@ -68,6 +69,7 @@ interface ViewfinderTabProps {
   onRefreshStatus: () => Promise<void>;
   onRefreshPhotos: () => Promise<void>;
   onOpenDarkroomPhoto: (pid: string) => void;
+  onOpenIntercom?: () => void;
   onToggleDemo?: () => Promise<void>;
   latestPhotoId?: string | null;
   onError: (msg: string | null) => void;
@@ -108,6 +110,7 @@ export function ViewfinderTab({
   onRefreshStatus,
   onRefreshPhotos,
   onOpenDarkroomPhoto,
+  onOpenIntercom,
   onToggleDemo,
   latestPhotoId,
   onError,
@@ -338,6 +341,22 @@ export function ViewfinderTab({
                 >
                   <ShieldCheck size={15} />
                 </button>
+                {onOpenIntercom && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerHaptic("medium");
+                      onOpenIntercom();
+                    }}
+                    className={`apple-cam-hud-icon ${
+                      status?.intercom?.active || status?.intercom?.ringing ? "is-emerald animate-pulse" : ""
+                    }`}
+                    title="Two-Way Live Intercom"
+                  >
+                    <PhoneCall size={15} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1069,6 +1088,18 @@ export function ViewfinderTab({
                   <Mic size={13} />
                   {status?.lecture?.recording ? `Stop (${Math.floor(status.lecture.elapsed_s)}s)` : "Mic Lecture"}
                 </button>
+                {onOpenIntercom && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenIntercom()}
+                    title="Open Two-Way Live Wi-Fi Intercom with CHARM-S3"
+                    className={`nova-seg-btn px-2.5 h-8 text-xs rounded-full ${
+                      status?.intercom?.active || status?.intercom?.ringing ? "active-emerald animate-pulse" : ""
+                    }`}
+                  >
+                    <PhoneCall size={13} /> Intercom
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {

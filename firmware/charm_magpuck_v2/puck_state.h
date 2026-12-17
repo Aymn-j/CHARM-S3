@@ -90,6 +90,15 @@ struct PuckState {
   int8_t   bleDisarmRssi     = -68;  // Disarm Sentry when owner is closer than this
   int8_t   bleOwnerLastRssi  = -127;
   uint32_t bleOwnerLastSeenMs = 0;
+  // Two-Way Real-Time Intercom / Doorbell Telecom
+  volatile bool     intercomActive     = false;
+  volatile bool     intercomRinging    = false;
+  volatile uint32_t intercomRingSeq    = 0;
+  volatile uint32_t intercomRingMs     = 0;
+  volatile uint32_t intercomTxUntilMs  = 0;
+  volatile uint8_t  intercomMicLevel   = 0;
+  bool              intercomButtonMode = false; // true = 1-press button rings Intercom; double-tap ALWAYS rings!
+
   // System Health & Thermal Guard
   float    chipTempC         = 0.0f;
   bool     thermalThrottle   = false;
@@ -141,7 +150,16 @@ static void loadPuckPrefs() {
   g_puck.sentryCapMode     = g_prefs.getString("s_mode", "photo");
   g_puck.sentryChime       = g_prefs.getBool("s_chime", true);
   g_puck.sentryShowBoxes   = g_prefs.getBool("s_box", true);
+  g_puck.intercomButtonMode = g_prefs.getBool("ic_btn", false);
   g_prefs.end();
+}
+
+static void savePuckIntercomBtnPref(bool onePressCall) {
+  g_puck.intercomButtonMode = onePressCall;
+  if (g_prefs.begin("charm_v2", false)) {
+    g_prefs.putBool("ic_btn", onePressCall);
+    g_prefs.end();
+  }
 }
 
 static void savePuckWifiPrefs(const String &ssid, const String &pass) {

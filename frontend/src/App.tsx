@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, PhoneCall, PhoneOff } from "lucide-react";
 import { AudioTab } from "./components/AudioTab";
 import { DarkroomTab } from "./components/DarkroomTab";
+import { IntercomSheet } from "./components/IntercomSheet";
 import { NovaAmbientBackdrop, type NovaThemeKey } from "./components/NovaAmbientBackdrop";
 import type { VizMode } from "./components/NovaControlCenter";
 import { NovaFmpCard } from "./components/NovaFmpCard";
@@ -154,6 +155,7 @@ export default function App() {
   });
   const [karaokeOpen, setKaraokeOpen] = useState(false);
   const [karaokeSkinHint, setKaraokeSkinHint] = useState<"quran_noor" | null>(null);
+  const [intercomOpen, setIntercomOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -213,6 +215,7 @@ export default function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const upgradingIdsRef = useRef<Set<string>>(new Set());
   const prevSentryCountRef = useRef<number | null>(null);
+  const prevIntercomRingSeqRef = useRef<number | null>(null);
 
   const flashToast = useCallback((msg: string, darkroom = false) => {
     setToastState({ msg, darkroom });
@@ -257,6 +260,15 @@ export default function App() {
         flashToast(`Person Sentry captured entry (${incoming?.sentry?.last_reason ?? "detected"})`, true);
       }
       prevSentryCountRef.current = detCount;
+      const icRingSeq = Number(incoming?.intercom?.ring_seq ?? 0);
+      if (
+        prevIntercomRingSeqRef.current !== null &&
+        icRingSeq > prevIntercomRingSeqRef.current &&
+        incoming?.intercom?.ringing
+      ) {
+        playBrowserSentryChime();
+      }
+      prevIntercomRingSeqRef.current = icRingSeq;
       if (incoming.telemetry?.ir_pwm !== undefined) setIrPwm(incoming.telemetry.ir_pwm);
       return incoming;
     },
@@ -390,7 +402,9 @@ export default function App() {
     (status?.speaker?.playing && !status?.speaker?.paused) ||
     status?.lecture?.recording ||
     status?.timelapse?.active ||
-    status?.video?.active,
+    status?.video?.active ||
+    status?.intercom?.active ||
+    status?.intercom?.ringing,
   );
   // REST fallback polling ONLY active when WebSocket is disconnected
   useEffect(() => {
@@ -714,6 +728,46 @@ export default function App() {
           }}
         />
 
+        {/* Incoming ESP32 Intercom Call Dynamic Island Banner */}
+        {status?.intercom?.ringing && !intercomOpen && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] w-[min(94vw,400px)]">
+            <div className="nova-island-toast flex items-center justify-between gap-3 rounded-full border border-emerald-400/45 bg-[#091815]/92 backdrop-blur-2xl px-4 py-2.5 shadow-[0_14px_38px_rgba(16,185,129,0.38)]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/25 border border-emerald-300/60 text-emerald-200 animate-pulse">
+                  <PhoneCall size={16} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold text-white leading-tight truncate">CHARM-S3 Calling</p>
+                  <p className="text-[11px] text-emerald-200/80 truncate">Someone pressed the button</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("medium");
+                    setIntercomOpen(true);
+                  }}
+                  className="tg-touch-glass flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 text-xs font-bold text-slate-950 shadow-[0_4px_16px_rgba(16,185,129,0.5)] cursor-pointer"
+                >
+                  <PhoneCall size={13} /> Answer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("light");
+                    void api.intercomStop().then(() => refreshStatus()).catch(() => {});
+                  }}
+                  className="tg-touch-glass flex h-9 w-9 items-center justify-center rounded-full bg-rose-500/25 border border-rose-400/45 text-rose-200 cursor-pointer"
+                  aria-label="Decline call"
+                >
+                  <PhoneOff size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Floating Apple Liquid Glass Notifications (Dynamic Island top pill on iPhone, bottom-right on Desktop) */}
         {(errorMsg || toastState) && (
           <div
@@ -813,6 +867,10 @@ export default function App() {
                 setSelectedId(pid);
                 setTab("darkroom");
               }}
+              onOpenIntercom={() => {
+                triggerHaptic("medium");
+                setIntercomOpen(true);
+              }}
               onToggleDemo={async () => {
                 await api.demo(!demo);
                 await refreshStatus();
@@ -880,6 +938,10 @@ export default function App() {
                 setKaraokeSkinHint(null);
                 setKaraokeOpen(true);
               }}
+              onOpenIntercom={() => {
+                triggerHaptic("medium");
+                setIntercomOpen(true);
+              }}
               onRefreshStatus={async () => { await refreshStatus(); }}
               onError={setErrorMsg}
               onToast={flashToast}
@@ -911,6 +973,17 @@ export default function App() {
         streamActive={audioActive}
         onToast={flashToast}
         onError={setErrorMsg}
+      />
+
+      <IntercomSheet
+        open={intercomOpen}
+        status={status}
+        onClose={() => setIntercomOpen(false)}
+        onRefreshStatus={async () => {
+          await refreshStatus();
+        }}
+        onError={setErrorMsg}
+        onToast={flashToast}
       />
 
       {/* Web Mobile Floating Glass Dock (Hidden in Native iOS App where Apple's real iOS 26 Liquid Glass UITabBar takes over!) */}

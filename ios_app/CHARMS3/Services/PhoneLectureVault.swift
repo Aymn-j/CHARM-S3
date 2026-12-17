@@ -91,7 +91,7 @@ final class PhoneLectureVault: @unchecked Sendable {
     func startLocalRecording(title: String) -> Bool {
         let sess = AVAudioSession.sharedInstance()
         do {
-            try sess.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetooth])
+            try sess.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try sess.setActive(true)
         } catch {
             return false

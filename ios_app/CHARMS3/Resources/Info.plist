@@ -36,7 +36,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CHARM-S3 connects directly to your ESP32-S3 camera over local Wi-Fi (192.168.4.1 or charm.local) for live viewfinder, photo gallery, lectures, and radio control.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record 16 kHz voice lectures directly on your iPhone when your CHARM-S3 hardware mic is offline.</string>
+	<string>Use your iPhone microphone for real-time two-way Live Intercom calls to your CHARM-S3 speaker and 16 kHz voice notes.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Select cover artwork and photos to edit or sync with your CHARM-S3 studio.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

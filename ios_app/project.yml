@@ -49,7 +49,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
   CHARM-S3-Watch:
-    type: application.watchapp2
+    type: application
     platform: watchOS
     sources:
       - path: CHARMS3Watch

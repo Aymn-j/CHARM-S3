@@ -1,118 +1,85 @@
 # CHARM-S3 v1.4 — Master Architecture, Audit Ledger & Fresh-Chat Handoff
 
-> **Purpose:** Single source of truth for **CHARM-S3 v1.4**. Read this file first in any new conversation so you do **NOT** need to re-scan `v1.1`, `v1.2 UI revamp`, `v1.3`, or old logs. All facts, routes, pinouts, and verification numbers below were directly verified against the live codebase on **2026-12-16**.
+> **Purpose:** Single source of truth for **CHARM-S3 v1.4** (`Firmware v2.5` + `Native iOS 26 / watchOS 26 App` + `Laptop & Standalone Web Studio`). Read this file first in any new conversation so you do **NOT** need to re-scan `v1.1`, `v1.2 UI revamp`, `v1.3`, or old logs. All facts, routes, pinouts, and verification numbers below reflect the live verified codebase (**2026-12-18**).
 
 ---
 
 ## 1. User Profile, Product Direction & Working Rules
 
-- **User Goal:** Product-oriented, implementation-first embedded + full-stack + telecom/networking project (NOT academic fluff). Wants practical, daily-usable consumer hardware + polished Apple Liquid Glass UX that also doubles as a strong core ECE/product-engineering portfolio piece.
-- **Communication Style:** Concise, direct, technically accurate, plain English when explaining hardware/RF trade-offs, zero filler.
+- **User Goal:** Daily-usable, Apple-grade consumer hardware + full-stack + native iOS 26 & Apple Watch Ultra 3 product built around the DFRobot ESP32-S3 AI Camera (`DFR1154`).
+- **CRITICAL COMMUNICATION RULE (#6):** Never list software changes, file edits, or code internals to the user. Keep replies concise, exciting, and 100% plain English focused strictly on **what is ready and what to test**, plus `cmd`-formatted Git push snippets and `bat`-formatted browser links (`https://github.com/Aymn-j/CHARM-S3/actions`).
 - **Active Workspace Root:** `c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4`
   *(Do NOT edit `v1.1`, `v1.2 UI revamp`, or `v1.3` — only `v1.1\.venv\Scripts\python.exe` is reused as the Python virtual environment.)*
 - **OS / Shell Rules:** Windows 11 + **Windows PowerShell 5.1** (never use `&&`/`||` chaining; use `;` and `$LASTEXITCODE`).
-- **Host GPU Constraint:** NVIDIA RTX 3050 Laptop GPU (`1.0–1.5 GB` typical free VRAM, DirectML `DmlExecutionProvider`). Never load `DnCNN` and `RealESR` ONNX sessions simultaneously, and throttle background Canvas loops (`~28–34 ms`) so the laptop stays cool.
-- **Safety / RF Boundary:** Never design RF/BLE/Wi-Fi jammers or spoofing/deauth tools. For home network/RF engineering features, stick strictly to **legitimate passive observability, diagnostics, BLE GATT/HID, and bonded presence automation**.
+- **Arduino CLI Data Dir:** Always set `$env:ARDUINO_DIRECTORIES_DATA = "D:\Arduino15"` before running `arduino-cli`.
+- **Host GPU Constraint:** NVIDIA RTX 3050 Laptop GPU (`1.0–1.5 GB` typical free VRAM, DirectML `DmlExecutionProvider`). Never load `DnCNN` and `RealESR` ONNX sessions simultaneously.
+- **Safety / RF Boundary:** Never design RF/BLE/Wi-Fi jammers or spoofing/deauth tools.
 
 ---
 
 ## 2. Verified Hardware Baseline (`DFRobot DFR1154`)
 
-- **Board:** DFRobot ESP32-S3 AI Camera Module (`DFR1154`) — `ESP32-S3-WROOM-1`, OPI `8 MB` PSRAM, `2.4 GHz` Wi-Fi + **BLE 5.0** (data/GATT/HID only; no Classic Bluetooth A2DP).
+- **Board:** DFRobot ESP32-S3 AI Camera Module (`DFR1154`) — `ESP32-S3-WROOM-1`, OPI `8 MB` PSRAM, `16 MB` Flash (`app3M_fat9M_16MB` partition scheme), `2.4 GHz` Wi-Fi + **BLE 5.0**.
 - **Camera:** `OV3660` (`3.15 MP` up to `2048×1536` QXGA JPEG / UXGA YUV422) — Pins: `XCLK=5, Y9=4, Y8=6, Y7=7, Y6=14, Y5=17, Y4=21, Y3=18, Y2=16, VSYNC=1, HREF=2, PCLK=15, SIOD=8, SIOC=9`.
 - **Audio Output (Speaker):** `MAX98357A` Class-D I2S1 DAC (`24 kHz` mono PCM16) — Pins: `BCLK=45, LRCLK=46, DATA=42`.
 - **Audio Input (Mic):** `MSM261DGT003` Digital PDM I2S0 Mic (`16 kHz`) — Pins: `CLK=38, DATA=39`.
 - **Aux / Expansion:**
   - `940 nm` IR LED PWM: `GPIO 47`
   - Status LED: `GPIO 3`
-  - Onboard Shutter Button (`BOOT`): `GPIO 0`
-  - Gravity 4-Pin Expansion Port (`3.3V, GND, GPIO 43, GPIO 44` — digital/I2C only, no ADC; usable for `PCF8574` tactile pad, `EC11` rotary dial, `0.91"` SSD1306 OLED, or `RDA5807M` I2C FM tuner).
-  - MicroSD SPI (`GPIO 10/11/12/13`, up to `32 GB FAT32`) — planned for standalone pocket/wall-puck mode.
+  - Physical Multi-Function Button (`BOOT`): `GPIO 0` — Camera Snap (`1-press`) + **Two-Way Intercom Ring (`Double-Tap` anytime, or `1-press` when Doorbell Mode is ON)** + SOS / BLE HID mode.
+  - Gravity 4-Pin Expansion Port (`3.3V, GND, GPIO 43, GPIO 44`).
+  - MicroSD SPI (`GPIO 10/11/12/13`, up to `32 GB FAT32`) — auto-detected by `puckFS()` when inserted; falls back cleanly to internal FFat (`9 MB`) or iPhone Vault when absent.
 
 ---
 
-## 3. Verified Codebase Map (`v1.4/`)
+## 3. Verified Codebase Architecture (`v1.4/` — `magpuck_v2.5`)
 
-### A. Firmware (`firmware/charm_cam_v1_1/charm_cam_v1_1.ino` — `1,543` lines)
-- **Active Transport:** USB-CDC `921600` baud (`64 KB` RX buffer) using binary `CHRM` framing:
-  - `PKT_LIVE_JPEG (0x01)`, `PKT_HERO_JPEG (0x02)`, `PKT_BURST_JPEG (0x03)`, `PKT_AUDIO_PCM (0x04)`, `PKT_RAW_YUV422 (0x05)`, `PKT_STATUS_JSON (0x10)`, `PKT_EVENT_JSON (0x11)`, `PKT_AUDIO_CRED (0x12)`.
-- **Zero-Stutter Speaker Engine:** Core 0 `spkPlayerTask` (prio `6`), `256 KB` PSRAM ring, credit-based flow control (`PKT_AUDIO_CRED` every `35 ms`), accepts `SPKB` / `SPK64` / `SPKSTOP`.
-- **Not Yet in Firmware (Planned for Standalone Firmware v2.0):** `SPKVOL` hardware gain ramp, `WIFICFG` STA NVS persistence, dual-port `esp_http_server` (`80` control + `81` MJPEG), unified `CameraState` struct, `4:1` IMA ADPCM decode, `ESP32-audioI2S` standalone Internet/Quran radio, BLE Auto-Disarm Sentry + HID Shutter, and MicroSD pocket sync.
+### A. Standalone + Dual-Transport Firmware (`firmware/charm_magpuck_v2/`)
+- **Files:** `charm_magpuck_v2.ino`, `puck_state.h`, `puck_radio.h`, `puck_intercom.h`, `puck_ble.h`, `puck_web_ui.h` (auto-packed via `tools/pack_spa.py`).
+- **3 Dedicated Concurrent `esp_http_server` Ports (Zero Cross-Blocking):**
+  - **Port `80` (`g_ctrlHttpd`):** REST JSON API, embedded full React SPA (`gzip` PROGMEM), 3.15 MP QXGA hero capture, standalone radio/WAV streamer, Wi-Fi/BLE provisioning, and Intercom uplink (`POST /api/intercom/tx`).
+  - **Port `81` (`g_streamHttpd`):** Dedicated live MJPEG video stream (`GET /stream`) — stays alive simultaneously during Intercom calls!
+  - **Port `82` (`g_audioHttpd`):** Dedicated real-time 16 kHz mono WAV PDM mic stream (`GET /mic_stream`) with DC-block, speech AGC, soft limiter, and automatic half-duplex echo ducking (`intercomTxUntilMs`).
+- **Internal SRAM & Audio Reliability:** `Serial.setRxBufferSize(16384)` (~94 KB free internal SRAM), `16 KB` `puckRadio` task stack, ID3v2 cover-art skipper, Core 0 `spkPlayerTask` (prio `6`, `256 KB` PSRAM ring, dynamic `32 ms` low-latency prime during Intercom calls, `6144 B` smooth prime during music/radio).
+- **USB-CDC Laptop Compatibility:** Retains full `921600` baud binary `CHRM` framing (`PKT_LIVE_JPEG`, `PKT_HERO_JPEG`, `PKT_BURST_JPEG`, `PKT_AUDIO_PCM`, `PKT_RAW_YUV422`, `PKT_STATUS_JSON`, `PKT_EVENT_JSON`, `PKT_AUDIO_CRED`) whenever connected to laptop `:4010`.
 
-### B. Backend (`backend/app/` — `5` modules, `57` routes, SQLite WAL)
-| File | Lines | Responsibility |
-| :--- | :---: | :--- |
-| [config.py](file:///c:/Users/ayman/OneDrive/Documents/proj/ecg/CHARM-S3/charm%20camera/v1.4/backend/app/config.py) | `53` | Paths (`data/captures`, `data/lectures`, `data/music`, `frontend/dist`), `PORT=4010`, `LAN_MODE`, `ALLOWED_ORIGINS`, `MAX_MUSIC_UPLOAD_BYTES=100 MB`, persistent `AUTH_TOKEN` (`data/charm_token.txt`). |
-| [db.py](file:///c:/Users/ayman/OneDrive/Documents/proj/ecg/CHARM-S3/charm%20camera/v1.4/backend/app/db.py) | `509` | SQLite (`charm_gallery.db`) with `PRAGMA journal_mode=WAL`, 5 tables: `photos`, `lectures`, `music_tracks`, `music_playlists`, `music_prefs`. |
-| [serial_cam.py](file:///c:/Users/ayman/OneDrive/Documents/proj/ecg/CHARM-S3/charm%20camera/v1.4/backend/app/serial_cam.py) | `411` | `CameraHub` USB-CDC reader (`COM10`), binary `CHRM` parser, `s.read(1)` zero-stutter serial loop, credit-gated `send_speaker_pcm()`, hero/burst/bracket/raw-YUV capture triggers. *(Note: `WIFI_CAM_URL` transport abstraction not yet wired in `serial_cam.py`.)* |
-| [camera_isp.py](file:///c:/Users/ayman/OneDrive/Documents/proj/ecg/CHARM-S3/charm%20camera/v1.4/backend/app/camera_isp.py) | `2,848` | 1-slot lazy ONNX DirectML session manager (`_ACTIVE_ONNX`: `dncnn_color_fp16.onnx` vs manual `realesr-general-x4v3.onnx`), Stage A denoised master + Stage B unified `float32` Darkroom preview (`4`-entry LRU), `render_jpeg` with configurable `preview_max_w` & `preview_quality`, YuNet face detection, tactical modes (`NVG P43`, `Wildlife IR`, `FLIR Thermal`), audio EQ presets (`19` modes including `karaoke_cut`, `weeknd`, `voice_hd`, `night_soft`). |
-| [main.py](file:///c:/Users/ayman/OneDrive/Documents/proj/ecg/CHARM-S3/charm%20camera/v1.4/backend/app/main.py) | `3,430` | `57` routes: FastAPI lifespan shutdown, `lan_token_guard` (`X-Charm-Token` / cookie auth), `WS /ws/telemetry` (`15 Hz` live audio/status push + offloaded `asyncio.to_thread` histogram), adaptive `GET /api/stream?raw=&w=&q=&fps=`, Stage A/B Darkroom preview & apply, FLAC music import + LRCLIB synced lyrics + `.lrc` upload + offset `PATCH`, lecture recorder, Person Sentry, Video/Timelapse PyAV `libx264`+`aac` muxer. |
+### B. Native iOS 26 + Apple Watch Ultra 3 Companion App (`ios_app/`)
+- **CI / Build Pipeline:** `.github/workflows/build-ios-ipa.yml` on GitHub Actions **`macos-26` (`Xcode 26.6`, `iphoneos26.5`, `watchos26`)** using `XcodeGen` (`ios_app/project.yml`). Produces unsigned `CHARM-S3_Attempt_<N>.ipa` for Sideloadly.
+  - *Important XcodeGen Rule:* Modern single-target watchOS SwiftUI apps (`WKApplication = true`) MUST use **`type: application`** (`platform: watchOS`) in `project.yml` — never `application.watchapp2` (which causes duplicate WatchKitStub build outputs).
+- **iPhone App (`ios_app/CHARMS3/` — `16` Swift files):**
+  - **Native iOS 26 Liquid Glass `UITabBarController`** (`StudioWebView.swift`) hosting the embedded React Liquid Glass Studio over an in-process localhost router (`LocalStudioServer.swift` + `CharmStudioRouter.swift`).
+  - **Apple Hardware Engines:** `MetalDarkroomEngine.swift` (CoreImage), `VisionFaceDetector.swift` (Apple Vision live person/face Sentry), `NativeVideoRecorder.swift` (`AVAssetWriter` H.264 MP4), `PhonePhotoVault.swift`, `PhoneLectureVault.swift`, `PhoneMusicVault.swift` (auto-transcodes iPhone songs to canonical 24 kHz 16-bit mono WAV for glitch-free ESP32 playback + `MPNowPlayingInfoCenter`), `IntercomAudioEngine.swift` (`AVAudioEngine` `.voiceChat` hardware AEC two-way real-time voice), `SentryNotificationManager.swift` (buzzes iPhone + Apple Watch Ultra 3 on Sentry triggers AND physical ESP32 Intercom calls), `WatchBridgeManager.swift` (`WCSession`).
+- **Apple Watch Companion (`ios_app/CHARMS3Watch/` — `7` Swift files):**
+  - Responsive across **40 mm – 49 mm** (including **Apple Watch Ultra 3**), Double-Tap `handGestureShortcut(.primaryAction)`, Night Red tactical mode, full-screen 3000-nit Studio Fill Light overlay, Digital Crown Film Looks & Volume, animated EQ, and Quran streak pill. *(Note: free-Apple-ID Sideloadly strips embedded Watch binaries, while Watch notifications & Now Playing media controls still mirror automatically via iOS; paid Developer / Xcode direct install deploys the full Watch binary.)*
 
-### C. Frontend (`frontend/src/` — React 19 + TypeScript + Vite 7 + Tailwind v4)
-- **PWA / Mobile Ready:** `index.html` + `manifest.webmanifest` + PNG icons (`apple-touch-icon.png` `180×180`, `icon-192.png`, `icon-512.png`), Google Fonts `Amiri` (Arabic/Quran calligraphy) & `Playfair Display` (editorial serif).
-- **`App.tsx`:** Real-time WebSocket `/ws/telemetry` subscriber (zero HTTP polling while connected, automatic REST fallback if WS disconnects), `5` Liquid Glass themes (`liquid-glass`, `ember`, `midnight`, `aurora`, `forest`), `14` Canvas Audio Scopes (default `silk_ribbon`).
-- **`ViewfinderTab.tsx`:** Live adaptive MJPEG stream (`480px @ 14fps` on `<768px` mobile, `640px @ 30fps` on desktop, auto-paused when `document.hidden`), Optics / Video / Tactical panels, Person Sentry, Film Dial, real-time storage telemetry.
-- **`DarkroomTab.tsx`:** Lazy `320px` contact-sheet thumbnails (`loading="lazy"`), `720px` live `float32` slider previews with `AbortController` + revision guard, pixel-aligned Wipe Split (`?kind=raw_aligned`), Live Photo MP4/GIF/WebP exports, manual `Ultra 2×` super-res.
-- **`AudioTab.tsx` + `NovaMusicPanel.tsx` + `NovaFmpCard.tsx` + `NovaKaraokeStage.tsx`:**
-  - **14 Audio Signal Scopes:** `silk_ribbon` (`Liquid Silk`), `xo_crimson` (`XO Ember`), `chrome_rings` (`Chrome Rings`), `velvet_bars` (`Velvet Bars`), `harmonic`, `carrier`, `phase`, `spectrum`, `bars_mirror`, `spectrogram`, `lissajous`, `radial_orb`, `matrix_3d`, `dna_helix`.
-  - **4 Unobstructed `NOW PLAYING` Card Modes** (slim `.fmp-mode-rail` strictly **below** the artwork frame — never on top of the image!): `Cover`, `Vinyl`, `Lyrics` (staggered glide + RTL Arabic + breathing `• • •` interlude), `Aura` (`30 fps` orbital rings + silk wave).
-  - **8 Full-Screen Stage Modes** (duplicate chorus lines collapsed, clickable prev/next seek, auto Arabic/RTL `Amiri` calligraphy, breathing 3-orb interlude, Host-Mic pitch & take recorder, `.LRC` upload & sync offset):
-    1. `XO Velvet` (`apple_glow` — default): Split glowing cover + depth-of-field blurred-context spring word river.
-    2. `Viral Flash` (`viral_flash`): High-contrast Noir Black ↔ Cream Paper polarity flip with stacked uppercase `Playfair Display` serif, scanlines, and RGB chromatic edge fringe.
-    3. `Lyric Web` (`lyric_web`): Disassembled word constellation on live Canvas with glowing spider-web threads and a racing photon pulse.
-    4. `Noor · Verse` (`quran_noor`): Sacred Quran & poetry sanctuary — midnight-emerald/gold lantern glow, rotating 8-point rosette watermark, floating gold stardust, serene whole-verse bloom.
-    5. `Liquid Ink` (`liquid_ink`): 3D tilt-up word choreography over drifting bokeh orbs.
-    6. `Amber Vinyl` (`retro_vinyl`): Clean candlelight turntable (no VU meters) + floating gold dust + gliding book-serif lyrics.
-    7. `Neon Pulse` (`neon_karaoke`): Word-by-word elastic bounce karaoke wave.
-    8. `After Hours` (`ambient_night`): Late-night cinema subtitles with slow letter-spacing breathe-in.
+### C. Frontend Studio (`frontend/src/` — React 19 + TypeScript + Vite 7 + Tailwind v4)
+- **Unified Responsive Studio** deployed simultaneously to Laptop (`:4010`), Standalone ESP32 (`192.168.4.1`), and Native iOS 26 App (`Resources/WebApp/`).
+- **4 Core Tabs + Full-Screen Modals:**
+  1. **Camera (`ViewfinderTab.tsx`):** Full-height mobile Apple Camera UX with sliding Liquid Glass switches (`RAW | HDR+ | NVG`, `VIDEO | PHOTO`), quick-control strip (`EV / Timer / IR / Note`), floating HUD (`IR / Guard / Intercom / Tools`), tap-to-focus reticle, and Desktop Pro Studio deck.
+  2. **Darkroom (`DarkroomTab.tsx`):** Lazy contact sheet, live non-destructive `float32` / Metal sliders, wipe compare, presets, Live Photo / MP4 exports.
+  3. **Audio (`AudioTab.tsx` + `NovaMusicPanel.tsx` + `NovaFmpCard.tsx` + `NovaKaraokeStage.tsx`):** Sliding `Music | Voice Notes` & `iPhone | ESP32` output pills, 1-tap `Live Two-Way Intercom` launcher, single-row `FLAT + XO Glow + CC + HI-FI + RND` bar, 14 Canvas Audio Scopes, and redesigned portaled Full-Screen Lyric / Quran Stage (8 skins).
+  4. **Quran & Live Radio (`QuranRadioTab.tsx`):** Quranly-inspired habit & streak tracker, 1-click Surah 1–114 importer with synced Uthmani Arabic + English translation, and 24/7 Live Internet Radio tuner.
+  5. **Live Two-Way Intercom (`IntercomSheet.tsx` + Incoming Call Dynamic Island Banner):** Live camera mini-view + Apple Walkie-Talkie Hold-to-Talk glass core (with Hands-Free Lock), Ring ESP32 chime trigger, ESP32 physical button mode switch (`2× Tap Call` vs `1-Press Call`), and full Safari web-audio fallback.
+
+### D. Laptop Studio Backend (`backend/app/`)
+- `5` Python modules (`config.py`, `db.py`, `serial_cam.py`, `camera_isp.py`, `main.py`), SQLite WAL, `WS /ws/telemetry`, ONNX DirectML GPU acceleration (`dncnn_color_fp16` / `realesr-general-x4v3`), PyAV H.264+AAC muxer, LRCLIB & Quran.com v4 integration.
 
 ---
 
-## 4. Audit Results & Verified Fixes Applied (2026-12-16)
-
-| Check / Finding | Resolution | Status |
-| :--- | :--- | :---: |
-| Blocking `api_histogram()` call inside `async def ws_telemetry()` | Offloaded to `await asyncio.to_thread(api_histogram, None)` in `main.py` | **Fixed** |
-| Bright cream-paper `Viral Flash` (`ks-viral-paper`) could inherit dark text onto dark-glass Stage HUD | Added explicit `text-white` and higher glass contrast on `<header>` & `<footer>` in `NovaKaraokeStage.tsx` | **Fixed** |
-| Dead `.ks-cotodama-*` & `.ks-woofer*` CSS (`~60 lines`) left over after removing Speaker mode | Removed cleanly from `index.css` (bundle shrank `143.9 kB → 136.3 kB`) | **Fixed** |
-| Stale `"COTODAMA"` tooltips in `NovaFmpCard.tsx` & `NovaMusicPanel.tsx` | Updated to `"Open Full-Screen Lyric & Quran Stage"` | **Fixed** |
-| Python AST / bare-excepts / syntax check across all 5 backend files | `0` bare `except:`, `py_compile` exit `0` | **Verified** |
-| TypeScript strict check + Vite production build | `npx tsc --noEmit` (`0`), `npm run build` (`FE_EXIT=0`, `index-Dohg689d.js`, `index-vemadO5c.css`) | **Verified** |
-| Live smoke test on `http://127.0.0.1:4010` (`COM10` connected) | All `12` HTTP checks `200 OK` (`48` photos, `5` lectures, `41` tracks, `2` playlists) + `WS /ws/telemetry` verified live | **Verified** |
-
----
-
-## 5. Exact Build, Run & Verification Commands (PowerShell 5.1)
+## 4. Exact Build, Pack, Sync & Flash Commands (PowerShell 5.1)
 
 ```powershell
-# 1) Launch local Studio (or double-click START_CHARM_CAM.bat / START_CHARM_LAN.bat)
-Set-Location "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\backend"
-& "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.1\.venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 4010
-
-# 2) Compile-check backend Python
-& "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.1\.venv\Scripts\python.exe" -m py_compile "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\backend\app\main.py" "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\backend\app\camera_isp.py"
-
-# 3) Build frontend (FastAPI serves frontend/dist/ directly — no restart needed for frontend-only edits)
+# 1) Build Frontend -> Sync to iOS App -> Pack into ESP32 PROGMEM
 Set-Location "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\frontend"
+npx tsc --noEmit
 npm run build
+Copy-Item -Recurse -Force dist\* "..\ios_app\CHARMS3\Resources\WebApp\"
+& "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.1\.venv\Scripts\python.exe" "..\firmware\charm_magpuck_v2\pack_spa.py"
+
+# 2) Compile & Flash ESP32-S3 Firmware v2.5 (release :4010 USB first!)
+Invoke-RestMethod -Uri "http://127.0.0.1:4010/api/hardware/release" -Method Post -ContentType "application/json" -Body '{"on":true}'
+$env:ARDUINO_DIRECTORIES_DATA = "D:\Arduino15"
+arduino-cli compile --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,USBMode=hwcdc,CDCOnBoot=cdc "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\firmware\charm_magpuck_v2"
+arduino-cli upload -p COM10 --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,USBMode=hwcdc,CDCOnBoot=cdc "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\firmware\charm_magpuck_v2"
+Invoke-RestMethod -Uri "http://127.0.0.1:4010/api/hardware/release" -Method Post -ContentType "application/json" -Body '{"on":false}'
 ```
-
----
-
-## 6. Approved Next-Phase Product Roadmap (Prioritized)
-
-### Track A — Quranly-Inspired Quran Companion & Live Internet Radio (Software Only, Zero Reflash)
-Inspired by the **Quranly** app UX (violet/indigo habit cards + calm Mushaf verse view):
-1. **1-Click Surah Importer (`Quran.com v4` / `AlQuran.cloud`):** Pick Surah `1–114` + reciter (*Mishary Alafasy*, *Yasser Al-Dosari*, *Abdul Basit*, *Maher Al-Muaiqly*) → auto-downloads clean recitation + exact ayah-synced **Arabic Uthmani script + English translation** into a `"Quran"` playlist (and allows linking any user-uploaded Surah MP3 to synced ayahs).
-2. **Quranly Habit & Streak Card:** Daily verse/listening goal progress bar (e.g. `5/10 verses`), daily streak badge, total verses/minutes listened (`Today / Week / Month`), and quick shortcuts (*Surah Al-Kahf Friday*, *Surah Al-Mulk Night*).
-3. **Live Internet Radio Tuner:** 1-click streaming of 24/7 Makkah/Madinah Quran Radio & global FM/lo-fi streams piped directly through the existing zero-stutter `MAX98357A` speaker pipeline.
-
-### Track B — Standalone "CHARM MagPuck" Firmware v2.0 (Battery + Untethered Operation)
-1. **Dual-Transport Wi-Fi (`STA` + `SoftAP` fallback):** Native dual-port `esp_http_server` (`80` control + `81` MJPEG) + `WiFi.setSleep(false)` + `WIFI_POWER_11dBm` + RF-silence hero snapshot + `CameraState` struct + `CHARM_WIFI_URL` in `serial_cam.py`.
-2. **Standalone ESP32 Audio & Radio:** `ESP32-audioI2S` direct HTTP MP3/Quran Radio playback without laptop + MicroSD (`SPI 10/11/12/13`) offline playback/recording + `4:1` IMA ADPCM compressed audio + `SPKVOL` click-free hardware volume ramp.
-3. **BLE 5.0 Smart Product Features:**
-   - **Presence Auto-Disarm Sentry** (bonded iPhone IRK RSSI scan: auto-disarm when owner enters room, auto-arm when owner leaves).
-   - **BLE HID Camera Shutter & Media/Slide Remote** (`GPIO 0` triggers iPhone native camera/Spotify/PowerPoint with zero app).
-   - **Zero-Config BLE Wi-Fi Provisioning** + **SOS Long-Press (`GPIO 0` 3 s)** alarm/snapshot push via Telegram/`ntfy`.
-4. **Home Network-Engineer Passive Telemetry Lab (Legal/Observability):** Passive 2.4 GHz Wi-Fi channel/RSSI survey, BLE beacon proximity radar, and Tailscale/LAN latency & jitter HUD inside the Studio.
-5. **Magnetic Modular Shell:** Tiny 3D-printed puck with rear neodymium/MagSafe ring so one device snaps onto a wall/door plate (Sentry), desk stand (Quran/Music/Mic), or pocket clip (Retro Cam + SOS).

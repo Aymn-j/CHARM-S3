@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Cpu, Download, Laptop, Mic, Pause, Pencil, Play, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { Check, Cpu, Download, Laptop, Mic, Pause, Pencil, PhoneCall, Play, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
 
 function fmtSec(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -215,6 +215,7 @@ interface AudioTabProps {
   lyricsEnabled: boolean;
   onToggleLyrics: () => void;
   onOpenKaraoke: () => void;
+  onOpenIntercom?: () => void;
   onError: (msg: string | null) => void;
   onToast: (msg: string) => void;
 }
@@ -237,6 +238,7 @@ export function AudioTab({
   lyricsEnabled,
   onToggleLyrics,
   onOpenKaraoke,
+  onOpenIntercom,
   onError,
   onToast,
 }: AudioTabProps) {
@@ -358,6 +360,28 @@ export function AudioTab({
               </button>
             </div>
           </div>
+        )}
+
+        {onOpenIntercom && (
+          <button
+            type="button"
+            onClick={onOpenIntercom}
+            className={`tg-touch-glass w-full flex items-center justify-between gap-3 rounded-full border px-4 py-2 transition cursor-pointer ${
+              status?.intercom?.active || status?.intercom?.ringing
+                ? "bg-emerald-500/18 border-emerald-400/50 text-emerald-100"
+                : "bg-white/[0.05] border-white/12 border-t-white/24 text-white/90"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 text-[12.5px] font-semibold">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300">
+                <PhoneCall size={14} />
+              </span>
+              Live Two-Way Intercom
+            </span>
+            <span className="rounded-full bg-emerald-500/25 border border-emerald-400/45 px-3 py-1 text-[11px] font-bold text-emerald-200">
+              {status?.intercom?.active ? "Live" : "Talk"}
+            </span>
+          </button>
         )}
       </div>
 

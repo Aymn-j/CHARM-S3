@@ -51,6 +51,8 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var espLastArtist: String = ""
     private var espLastDurationS: Double = 0.0
     private var espPlayStartDate: Date = .distantPast
+    private var lastSeenIntercomRingSeq: Int = -1
+    private var suppressSelfRingUntil: Date = .distantPast
 
     // Native Video & Timelapse Recording State
     private var videoActive: Bool = false
@@ -100,7 +102,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         espPollTask = Task {
             while !Task.isCancelled {
                 await pollEspOnce()
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                try? await Task.sleep(nanoseconds: 950_000_000)
             }
         }
     }
@@ -120,7 +122,25 @@ final class CharmStudioRouter: @unchecked Sendable {
                 espConnected = true
                 lastEspSeenDate = Date()
                 espStatus = json
+                let icDict = json["intercom"] as? [String: Any]
+                let ringSeq = (icDict?["ring_seq"] as? Int) ?? 0
+                let isRinging = (icDict?["ringing"] as? Bool) ?? false
+                var fireCallAlert = false
+                if lastSeenIntercomRingSeq < 0 {
+                    lastSeenIntercomRingSeq = ringSeq
+                } else if ringSeq > lastSeenIntercomRingSeq && isRinging {
+                    lastSeenIntercomRingSeq = ringSeq
+                    if Date() > suppressSelfRingUntil {
+                        fireCallAlert = true
+                    }
+                }
                 lock.unlock()
+                if fireCallAlert {
+                    SentryNotificationManager.shared.postIntercomCallAlert()
+                    await MainActor.run {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    }
+                }
                 WatchBridgeManager.shared.pushStateThrottled()
                 return
             }
@@ -1005,7 +1025,61 @@ final class CharmStudioRouter: @unchecked Sendable {
             return .json(["station": NSNull(), "speaker": PhoneMusicVault.shared.speakerStatusJSON()])
         }
 
-        // Direct ESP32 Wi-Fi & BLE Control Center Proxies
+        // Direct ESP32 Wi-Fi & BLE Control Center Proxies + Two-Way Live Intercom
+        if path == "/api/intercom/start" && method == "POST" {
+            lock.lock(); let host = espHost; let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0; lock.unlock()
+            guard isConn else {
+                return .json(["detail": "Connect to CHARM-MAGPUCK Wi-Fi to start Live Intercom."], status: 503)
+            }
+            if let url = URL(string: "\(host)/api/intercom/start") {
+                var r = URLRequest(url: url, timeoutInterval: 4.0)
+                r.httpMethod = "POST"
+                _ = try? await URLSession.shared.data(for: r)
+            }
+            SentryNotificationManager.shared.requestPermissionIfNeeded()
+            _ = IntercomAudioEngine.shared.start(espHost: host)
+            return .json(["intercom": intercomStatusJSON()])
+        }
+        if path == "/api/intercom/stop" && method == "POST" {
+            IntercomAudioEngine.shared.stop()
+            lock.lock(); let host = espHost; lock.unlock()
+            if let url = URL(string: "\(host)/api/intercom/stop") {
+                var r = URLRequest(url: url, timeoutInterval: 3.0)
+                r.httpMethod = "POST"
+                _ = try? await URLSession.shared.data(for: r)
+            }
+            return .json(["intercom": intercomStatusJSON()])
+        }
+        if path == "/api/intercom/talk" && method == "POST" {
+            let talking = (jsonBody["talking"] as? Bool) ?? false
+            IntercomAudioEngine.shared.setTalking(talking)
+            return .json(["intercom": intercomStatusJSON()])
+        }
+        if path == "/api/intercom/ring" && method == "POST" {
+            lock.lock()
+            let host = espHost
+            suppressSelfRingUntil = Date().addingTimeInterval(4.5)
+            lock.unlock()
+            if let url = URL(string: "\(host)/api/intercom/ring") {
+                var r = URLRequest(url: url, timeoutInterval: 4.0)
+                r.httpMethod = "POST"
+                _ = try? await URLSession.shared.data(for: r)
+            }
+            return .json(["intercom": intercomStatusJSON()])
+        }
+        if path == "/api/intercom/config" && method == "POST" {
+            lock.lock(); let host = espHost; lock.unlock()
+            if let url = URL(string: "\(host)/api/intercom/config") {
+                var r = URLRequest(url: url, timeoutInterval: 4.0)
+                r.httpMethod = "POST"
+                r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                r.httpBody = req.body
+                _ = try? await URLSession.shared.data(for: r)
+            }
+            await pollEspOnce()
+            return .json(["intercom": intercomStatusJSON()])
+        }
+
         if path == "/api/wifi/scan" {
             if let nets = try? await api.scanWifi() {
                 let arr: [[String: Any]] = nets.map { ["ssid": $0.ssid, "rssi": $0.rssi, "ch": $0.ch] }
@@ -1105,6 +1179,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             "video": videoStatusJSON(),
             "timelapse": timelapseStatusJSON(),
             "lecture": lectureStatusJSON(),
+            "intercom": intercomStatusJSON(),
             "speaker": activeSpeakerStatusJSON(),
             "dark_cal": darkCalDict,
             "storage": storageDict
@@ -1217,6 +1292,28 @@ final class CharmStudioRouter: @unchecked Sendable {
         lock.unlock()
         if espRec, let esLec { return esLec }
         return PhoneLectureVault.shared.localStatusJSON()
+    }
+
+    private func intercomStatusJSON() -> [String: Any] {
+        let local = IntercomAudioEngine.shared.statusJSON()
+        lock.lock()
+        let esIc = espStatus["intercom"] as? [String: Any]
+        lock.unlock()
+        let localActive = (local["active"] as? Bool) ?? false
+        let localTalking = (local["talking"] as? Bool) ?? false
+        let localRx = (local["rx_level"] as? Int) ?? 0
+        let localTx = (local["tx_level"] as? Int) ?? 0
+        return [
+            "active": localActive || ((esIc?["active"] as? Bool) ?? false),
+            "client_connected": localActive,
+            "ringing": (esIc?["ringing"] as? Bool) ?? false,
+            "ring_seq": (esIc?["ring_seq"] as? Int) ?? 0,
+            "talking": localTalking,
+            "rx_level": localActive ? localRx : ((esIc?["mic_level"] as? Int) ?? 0),
+            "tx_level": localTx,
+            "button_mode": (esIc?["button_mode"] as? Bool) ?? false,
+            "stream_port": 82
+        ]
     }
 
     private func fetchQuranChaptersCached() async -> [[String: Any]] {

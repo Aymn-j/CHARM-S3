@@ -36,6 +36,7 @@
 #include "puck_radio.h"
 #include "puck_ble.h"
 #include "puck_lecture.h"
+#include "puck_intercom.h"
 #include "puck_web_ui.h"
 #include "puck_spa_assets.h"
 
@@ -142,7 +143,7 @@ I2SClass i2sMic(I2S_NUM_0);
 static httpd_handle_t g_ctrlHttpd   = nullptr;
 static httpd_handle_t g_streamHttpd = nullptr;
 
-static bool g_spkReady = false;
+bool g_spkReady = false;
 bool g_micReady = false;
 static bool g_wifiEnabled = false;
 static bool g_usbHostActive = false;
@@ -207,7 +208,7 @@ static volatile uint16_t g_spkUnderruns = 0;
 static volatile bool g_spkActive = false;
 static volatile bool g_spkPrimed = false;
 static volatile bool g_spkStopRequested = false;
-static volatile bool g_spkApplyHwVol = true; // True for standalone radio/SPKVOL; false for pre-scaled USB PCM
+volatile bool g_spkApplyHwVol = true; // True for standalone radio/SPKVOL; false for pre-scaled USB PCM
 static uint32_t g_lastCredMs = 0;
 static portMUX_TYPE g_spkSpin = portMUX_INITIALIZER_UNLOCKED;
 
@@ -395,7 +396,7 @@ static String buildTelemetryJson() {
   String j;
   j.reserve(1350);
   j += "{";
-  j += "\"fw\":\"magpuck_v2.4\",";
+  j += "\"fw\":\"magpuck_v2.5\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -480,7 +481,7 @@ static String buildFullStatusJson() {
   j.reserve(tel.length() + 1400);
   j += "{\"standalone\":true,\"connected\":true,\"port\":\"ESP32 Wi-Fi\",\"paused\":false,\"demo\":false,";
   j += "\"status_msg\":\"Standalone ESP32 (" + String(puckStorageName()) + ")\",";
-  j += "\"fw\":\"magpuck_v2.4\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
+  j += "\"fw\":\"magpuck_v2.5\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",\"fps\":" + String(g_cam.measuredFps, 1) + ",";
   j += "\"ir_pwm\":" + String(g_cam.irPwm) + ",\"exp\":" + String(g_cam.exposure) + ",";
   j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
@@ -555,6 +556,7 @@ static String buildFullStatusJson() {
   j += "]},";
   j += "\"hud\":{\"focus_peaking\":false,\"zebra\":false},";
   j += "\"lecture\":" + buildLectureStatusJson() + ",";
+  j += "\"intercom\":" + buildIntercomStatusJson() + ",";
   j += "\"timelapse\":{\"active\":false,\"compiling\":false,\"frames_captured\":0,\"max_frames\":600,\"elapsed_s\":0,\"interval_s\":2,\"out_fps\":12,\"last_photo_id\":null},";
   j += "\"video\":{\"active\":false,\"compiling\":false,\"frames_captured\":0,\"fps\":0,\"elapsed_s\":0,\"bytes\":0,\"rms_pct\":0,\"peak_pct\":0,\"peak_db\":-60,\"target_fps\":15,\"last_photo_id\":null},";
   j += "\"dark_cal\":{\"active\":false,\"width\":0,\"height\":0,\"frames\":0,\"hot_pixels\":0},";
@@ -614,7 +616,8 @@ static void spkPlayerTask(void *) {
     if (g_spkHead != g_spkTail) {
       avail = (g_spkHead >= g_spkTail) ? (g_spkHead - g_spkTail) : (SPK_RING_SZ - g_spkTail + g_spkHead);
     }
-    if (!g_spkPrimed && avail >= SPK_START_WATERMARK) {
+    size_t startWm = g_puck.intercomActive ? 1536 : SPK_START_WATERMARK;
+    if (!g_spkPrimed && avail >= startWm) {
       g_spkPrimed = true;
     }
     primed = g_spkPrimed;
@@ -1726,6 +1729,62 @@ static esp_err_t hStorageRemount(httpd_req_t *req) {
   return sendCorsJson(req, buildFullStatusJson());
 }
 
+// Two-Way Intercom Port 80 Control & Low-Latency Talk Uplink Handlers
+static esp_err_t hIntercomStart(httpd_req_t *req) {
+  (void)readReqBody(req);
+  stopStandaloneRadio();
+  g_puck.intercomActive = true;
+  g_puck.intercomRinging = false;
+  return sendCorsJson(req, "{\"intercom\":" + buildIntercomStatusJson() + "}");
+}
+
+static esp_err_t hIntercomStop(httpd_req_t *req) {
+  (void)readReqBody(req);
+  stopIntercomSession();
+  return sendCorsJson(req, "{\"intercom\":" + buildIntercomStatusJson() + "}");
+}
+
+static esp_err_t hIntercomRing(httpd_req_t *req) {
+  (void)readReqBody(req);
+  triggerIntercomRing();
+  return sendCorsJson(req, "{\"intercom\":" + buildIntercomStatusJson() + "}");
+}
+
+static esp_err_t hIntercomConfig(httpd_req_t *req) {
+  String body = readReqBody(req);
+  JsonDocument doc;
+  if (deserializeJson(doc, body) == DeserializationError::Ok && doc["button_mode"].is<bool>()) {
+    savePuckIntercomBtnPref(doc["button_mode"].as<bool>());
+  }
+  return sendCorsJson(req, "{\"intercom\":" + buildIntercomStatusJson() + "}");
+}
+
+static esp_err_t hIntercomTx(httpd_req_t *req) {
+  if (!g_spkReady) return sendCorsJson(req, "{\"err\":\"speaker_offline\"}", 503);
+  if (g_puck.radioPlaying) stopStandaloneRadio();
+  g_puck.intercomActive = true;
+  g_puck.intercomRinging = false;
+  g_puck.intercomTxUntilMs = millis() + 300UL;
+  g_spkApplyHwVol = true;
+
+  uint8_t buf[2048];
+  size_t rem = min((size_t)req->content_len, (size_t)16384);
+  uint8_t carry = 0;
+  bool hasCarry = false;
+  while (rem > 0) {
+    size_t off = hasCarry ? 1 : 0;
+    if (hasCarry) { buf[0] = carry; hasCarry = false; }
+    int got = httpd_req_recv(req, (char *)(buf + off), min(rem, sizeof(buf) - off));
+    if (got <= 0) break;
+    rem -= (size_t)got;
+    size_t tot = off + (size_t)got;
+    size_t even = tot & ~((size_t)1);
+    if (even >= 2) pushSpkEvenBytes(buf, even);
+    if (tot & 1) { carry = buf[even]; hasCarry = true; }
+  }
+  return sendCorsJson(req, "{\"ok\":true}");
+}
+
 // Port 81 Dedicated Non-Blocking Low-Latency MJPEG Stream Handler
 static esp_err_t hMjpegStream(httpd_req_t *req) {
   if (!g_cam.ready) {
@@ -1787,7 +1846,7 @@ static void startDualHttpServers() {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.ctrl_port = 32768;
-    cfg.max_uri_handlers = 56;
+    cfg.max_uri_handlers = 62;
     cfg.stack_size = 10240;
     cfg.core_id = 1;
     cfg.lru_purge_enable = true;
@@ -1847,6 +1906,11 @@ static void startDualHttpServers() {
         {"/api/sentry",           HTTP_POST,   hSentryPost,        nullptr},
         {"/api/sentry/clear",     HTTP_POST,   hSentryClear,       nullptr},
         {"/api/storage/remount",  HTTP_POST,   hStorageRemount,    nullptr},
+        {"/api/intercom/start",   HTTP_POST,   hIntercomStart,     nullptr},
+        {"/api/intercom/stop",    HTTP_POST,   hIntercomStop,      nullptr},
+        {"/api/intercom/ring",    HTTP_POST,   hIntercomRing,      nullptr},
+        {"/api/intercom/config",  HTTP_POST,   hIntercomConfig,    nullptr},
+        {"/api/intercom/tx",      HTTP_POST,   hIntercomTx,        nullptr},
       };
       for (const auto &u : uris) httpd_register_uri_handler(g_ctrlHttpd, &u);
     }
@@ -1864,9 +1928,11 @@ static void startDualHttpServers() {
       httpd_register_uri_handler(g_streamHttpd, &sUri);
     }
   }
+  startIntercomAudioServer();
 }
 
 static void stopDualHttpServers() {
+  stopIntercomAudioServer();
   if (g_streamHttpd) { httpd_stop(g_streamHttpd); g_streamHttpd = nullptr; }
   if (g_ctrlHttpd)   { httpd_stop(g_ctrlHttpd);   g_ctrlHttpd = nullptr; }
 }
@@ -2292,11 +2358,50 @@ static void pollStandaloneMotionSentry() {
 }
 
 // -----------------------------------------------------------------------------
-// Pocket Button (GPIO 0): Shutter / BLE iPhone Shutter / 3s SOS Beacon
+// Pocket Button (GPIO 0): 1-Press Call (Doorbell Mode) / Double-Tap Call / Shutter / 1s Voice Note / 3.5s SOS
 // -----------------------------------------------------------------------------
+static uint32_t g_btnPendingTapMs = 0;
+
+static void executeSingleTapAction() {
+  if (g_puck.intercomActive && !g_puck.intercomRinging) {
+    // Active call -> single tap ends call cleanly
+    stopIntercomSession();
+    playShutterClick(false);
+    return;
+  }
+  if (g_puck.intercomButtonMode) {
+    // One-Press Telecom/Doorbell Mode: single press rings iPhone & opens live 2-way voice!
+    digitalWrite(STATUS_LED_PIN, HIGH);
+    triggerIntercomRing();
+    delay(80);
+    digitalWrite(STATUS_LED_PIN, LOW);
+    return;
+  }
+  if (g_puck.bleMode == BLE_MODE_HID && g_puck.bleConnected) {
+    playShutterClick(false);
+    bleSendShutterClick();
+  } else if (g_usbHostActive) {
+    sendJsonPacket(PKT_EVENT_JSON, "{\"event\":\"btn_snap\"}");
+    acquireCameraExclusive();
+    performHeroCapture(0x80, false);
+    releaseCameraExclusive();
+  } else {
+    acquireCameraExclusive();
+    performHeroCapture(0x00, true, "IMG");
+    releaseCameraExclusive();
+  }
+}
+
 static void pollHardwareShutterButton() {
   bool cur = (digitalRead(SHUTTER_BTN_PIN) == HIGH);
   uint32_t now = millis();
+
+  // Fire deferred single-tap after 360 ms if no 2nd tap (double-tap) arrived
+  if (g_btnPendingTapMs > 0 && cur && (now - g_btnPendingTapMs >= 360UL)) {
+    g_btnPendingTapMs = 0;
+    executeSingleTapAction();
+  }
+
   if (g_btnPrev && !cur) {
     g_btnDownMs = now;
     g_btnMedFired = false;
@@ -2304,6 +2409,7 @@ static void pollHardwareShutterButton() {
   } else if (!g_btnPrev && !cur) {
     uint32_t held = now - g_btnDownMs;
     if (g_usbHostActive && !g_btnMedFired && held >= 550 && held < 2500) {
+      g_btnPendingTapMs = 0;
       g_btnMedFired = true;
       sendJsonPacket(PKT_EVENT_JSON, "{\"event\":\"btn_live\",\"count\":4}");
       delay(15);
@@ -2311,7 +2417,7 @@ static void pollHardwareShutterButton() {
       performPixelBurst(4, true);
       releaseCameraExclusive();
     } else if (!g_usbHostActive && !g_btnMedFired && held >= 1000 && held < 3000) {
-      // Standalone Medium Hold (1.0s): Toggle Pocket Voice Note recording!
+      g_btnPendingTapMs = 0;
       g_btnMedFired = true;
       if (g_puck.lecRecording) {
         (void)stopStandaloneLectureJson();
@@ -2326,6 +2432,7 @@ static void pollHardwareShutterButton() {
         }
       }
     } else if (!g_usbHostActive && !g_btnSosFired && held >= 3500) {
+      g_btnPendingTapMs = 0;
       g_btnSosFired = true;
       g_puck.lastSosMs = now;
       if (g_puck.lecRecording) (void)stopStandaloneLectureJson();
@@ -2337,20 +2444,20 @@ static void pollHardwareShutterButton() {
     }
   } else if (!g_btnPrev && cur) {
     uint32_t held = now - g_btnDownMs;
-    if (!g_btnMedFired && !g_btnSosFired && held >= 45) {
-      if (g_puck.bleMode == BLE_MODE_HID && g_puck.bleConnected) {
-        playShutterClick(false);
-        bleSendShutterClick();
-      } else if (g_usbHostActive) {
-        sendJsonPacket(PKT_EVENT_JSON, "{\"event\":\"btn_snap\"}");
-        acquireCameraExclusive();
-        performHeroCapture(0x80, false);
-        releaseCameraExclusive();
+    if (!g_btnMedFired && !g_btnSosFired && held >= 40) {
+      if (g_puck.intercomButtonMode) {
+        // Immediate 1-press call in Doorbell Mode (zero 360 ms wait!)
+        g_btnPendingTapMs = 0;
+        executeSingleTapAction();
+      } else if (g_btnPendingTapMs > 0 && (now - g_btnPendingTapMs < 360UL)) {
+        // Double-Tap in Camera Mode -> Ring Intercom Call immediately!
+        g_btnPendingTapMs = 0;
+        digitalWrite(STATUS_LED_PIN, HIGH);
+        triggerIntercomRing();
+        delay(80);
+        digitalWrite(STATUS_LED_PIN, LOW);
       } else {
-        // Standalone Pocket Camera snap -> saves 3.15MP directly to onboard FFat / SD!
-        acquireCameraExclusive();
-        performHeroCapture(0x00, true, "IMG");
-        releaseCameraExclusive();
+        g_btnPendingTapMs = now;
       }
     }
   }
