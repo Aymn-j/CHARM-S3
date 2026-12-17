@@ -604,31 +604,30 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return tracks.first(where: { ($0["id"] as? String) == tid })
     }
 
-    /// Returns ESP32-playable audio bytes + MIME (`audio/mpeg` for MP3, or auto-transcoded 24 kHz 16-bit mono `audio/wav` for M4A/FLAC/WAV/AAC!).
+    /// Returns ESP32-playable canonical 24 kHz 16-bit mono WAV bytes + MIME (`audio/wav`) for ANY iPhone
+    /// audio track (MP3, M4A, WhatsApp audio, FLAC, AAC, WAV, MP4).
+    /// Using canonical 24 kHz mono WAV strips embedded ID3v2 album art (eliminating MP3 cover-art clicks!)
+    /// and hits the ESP32-S3's zero-math 1:1 WAV fast path — identical to our rock-solid Voice Note pipeline!
     func espStreamData(tid: String) -> (Data, String)? {
         guard let srcURL = trackFileURL(tid: tid) else { return nil }
-        let ext = srcURL.pathExtension.lowercased()
-        if ext == "mp3" {
-            if let d = try? Data(contentsOf: srcURL) { return (d, "audio/mpeg") }
-            return nil
-        }
-        if ext == "wav" {
-            if let d = try? Data(contentsOf: srcURL) { return (d, "audio/wav") }
-            return nil
-        }
-        // Transcode M4A / FLAC / AAC / MP4 -> 24 kHz 16-bit mono WAV cached in tmp/ for instant ESP32 streaming!
-        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp_\(tid).wav")
-        if FileManager.default.fileExists(atPath: cacheURL.path), let cached = try? Data(contentsOf: cacheURL), cached.count > 100 {
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_\(tid).wav")
+        if FileManager.default.fileExists(atPath: cacheURL.path),
+           let cached = try? Data(contentsOf: cacheURL, options: .mappedIfSafe),
+           cached.count > 100 {
             return (cached, "audio/wav")
         }
         try? FileManager.default.removeItem(at: cacheURL)
         do {
             try transcodeToWav24k(srcURL: srcURL, dstURL: cacheURL)
-            if let d = try? Data(contentsOf: cacheURL), d.count > 100 {
+            if let d = try? Data(contentsOf: cacheURL, options: .mappedIfSafe), d.count > 100 {
                 return (d, "audio/wav")
             }
-        } catch {
-            return nil
+        } catch {}
+
+        // Safe fallback if file is already canonical WAV
+        if srcURL.pathExtension.lowercased() == "wav",
+           let d = try? Data(contentsOf: srcURL, options: .mappedIfSafe), d.count > 100 {
+            return (d, "audio/wav")
         }
         return nil
     }

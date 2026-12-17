@@ -119,6 +119,7 @@ export function ViewfinderTab({
   const [mobileShowHist, setMobileShowHist] = useState(false);
   const [modePillExpanded, setModePillExpanded] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
+  const [mobileEv, setMobileEv] = useState<number>(2);
   const [mobileCapMode, setMobileCapMode] = useState<CameraCaptureMode>("photo");
   const [focusTap, setFocusTap] = useState<{ x: number; y: number; key: number } | null>(null);
   const [panelMode, setPanelMode] = useState<"optics" | "video" | "tactical">("optics");
@@ -277,8 +278,8 @@ export function ViewfinderTab({
       {/* ════════════════════════════════════════════════════════════════════════
           MOBILE APPLE iOS 26 CAMERA VIEW (1-Screen Full-Bleed, Zero Scroll Clutter)
           ════════════════════════════════════════════════════════════════════════ */}
-      <div className="md:hidden flex flex-col gap-2.5 flex-1 min-h-0">
-        <div className="relative flex-1 min-h-[380px] rounded-[28px] overflow-hidden bg-[#04050a] border border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.65)] flex flex-col">
+      <div className="md:hidden flex flex-col flex-1 min-h-0">
+        <div className="relative h-[calc(100dvh-186px)] min-h-[500px] rounded-[30px] overflow-hidden bg-[#04050a] border border-white/14 border-t-white/28 shadow-[0_24px_60px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.18)] flex flex-col">
           {/* Full-Bleed Live Optical Viewport */}
           <div
             onClick={(e) => {
@@ -470,41 +471,52 @@ export function ViewfinderTab({
               </div>
             )}
 
-            {/* Apple-Style Quick Look/Optics Floating Pills right above the Shutter (.5 · 1x · 2 pattern) */}
-            {streamActive && (
-              <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 rounded-full bg-black/55 border border-white/14 backdrop-blur-xl p-1">
-                {(
-                  [
-                    ["raw", "RAW", rawViewfinder],
-                    ["hdr", "HDR+", !rawViewfinder && liveEdit.preset !== "nvg_p43"],
-                    ["nvg", "NVG", !rawViewfinder && liveEdit.preset === "nvg_p43"],
-                  ] as const
-                ).map(([k, lbl, active]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      triggerHaptic("selection");
-                      if (k === "raw") {
-                        setRawViewfinder(true);
-                      } else if (k === "nvg") {
-                        setRawViewfinder(false);
-                        void activateTacticalMode("nvg_p43");
-                      } else {
-                        setRawViewfinder(false);
-                        void activateTacticalMode("normal");
-                      }
+            {/* Apple-Style Sliding Liquid Glass Optics Pill (RAW | HDR+ | NVG) */}
+            {streamActive && (() => {
+              const opticIdx = rawViewfinder ? 0 : liveEdit.preset === "nvg_p43" ? 2 : 1;
+              return (
+                <div className="pointer-events-auto absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 ios26-sliding-seg grid-cols-3 w-[176px] p-[3px]">
+                  <span
+                    className="ios26-sliding-thumb"
+                    style={{
+                      width: "calc((100% - 6px) / 3)",
+                      transform: `translate3d(${opticIdx * 100}%, 0, 0)`,
                     }}
-                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold tracking-wide transition cursor-pointer ${
-                      active ? "bg-white/20 text-amber-300 shadow-inner" : "text-white/65"
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            )}
+                    aria-hidden="true"
+                  />
+                  {(
+                    [
+                      ["raw", "RAW", opticIdx === 0],
+                      ["hdr", "HDR+", opticIdx === 1],
+                      ["nvg", "NVG", opticIdx === 2],
+                    ] as const
+                  ).map(([k, lbl, active]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic("selection");
+                        if (k === "raw") {
+                          setRawViewfinder(true);
+                        } else if (k === "nvg") {
+                          setRawViewfinder(false);
+                          void activateTacticalMode("nvg_p43");
+                        } else {
+                          setRawViewfinder(false);
+                          void activateTacticalMode("normal");
+                        }
+                      }}
+                      className={`relative z-[2] h-7 rounded-full text-[10.5px] font-bold tracking-wide transition-colors duration-200 cursor-pointer ${
+                        active ? "text-amber-300" : "text-white/65"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Optional Pro Histogram (off by default on iPhone — toggleable in Tools Sheet) */}
@@ -514,8 +526,58 @@ export function ViewfinderTab({
             </div>
           )}
 
-          {/* Apple iOS 26 Shutter & Morphing Mode Deck */}
-          <div className="shrink-0 bg-black/85 backdrop-blur-2xl px-4 pt-3.5 pb-4 space-y-3.5 border-t border-white/[0.08]">
+          {/* Apple iOS 26 Shutter & Quick Controls Glass Deck */}
+          <div className="shrink-0 bg-gradient-to-b from-[#070a14]/92 to-[#04060d]/96 backdrop-blur-2xl px-4 pt-3 pb-4 space-y-3 border-t border-white/[0.10]">
+            {/* Sleek Pro Quick-Controls Strip (Fills the Camera Deck Purposefully!) */}
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextEv = mobileEv >= 2 ? -2 : mobileEv + 1;
+                  setMobileEv(nextEv);
+                  void onSendHwCmd(`EXP ${nextEv}`);
+                  triggerHaptic("selection");
+                }}
+                className={`ios26-glass-pill flex-1 justify-center h-8 px-2 text-[10.5px] font-semibold ${mobileEv !== 0 ? "is-active" : ""}`}
+              >
+                <SunMedium size={12} /> EV {mobileEv > 0 ? `+${mobileEv}` : mobileEv}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setTimerSec(timerSec === 0 ? 3 : timerSec === 3 ? 5 : 0);
+                }}
+                className={`ios26-glass-pill flex-1 justify-center h-8 px-2 text-[10.5px] font-semibold ${timerSec > 0 ? "is-active" : ""}`}
+              >
+                <Clock size={12} /> {timerSec > 0 ? `${timerSec}s` : "Timer"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextIr = irPwm === 0 ? 128 : irPwm < 220 ? 255 : 0;
+                  setIrPwm(nextIr);
+                  void onSendHwCmd(`IR ${nextIr}`);
+                  triggerHaptic("selection");
+                }}
+                className={`ios26-glass-pill flex-1 justify-center h-8 px-2 text-[10.5px] font-semibold ${irPwm > 0 ? "is-active" : ""}`}
+              >
+                <Moon size={12} /> {irPwm > 0 ? `IR ${Math.round((irPwm / 255) * 100)}%` : "IR Off"}
+              </button>
+              <button
+                type="button"
+                disabled={busyLecture}
+                onClick={() => {
+                  triggerHaptic("medium");
+                  void onToggleLectureMic();
+                }}
+                className={`ios26-glass-pill flex-1 justify-center h-8 px-2 text-[10.5px] font-semibold ${
+                  status?.lecture?.recording ? "border-rose-400/70 bg-rose-500/25 text-rose-100" : ""
+                }`}
+              >
+                <Mic size={12} /> {status?.lecture?.recording ? "Stop" : "Note"}
+              </button>
+            </div>
             {/* Center Concentric Shutter */}
             <div className="flex items-center justify-center">
               <button

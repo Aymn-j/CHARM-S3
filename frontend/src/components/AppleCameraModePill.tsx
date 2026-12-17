@@ -20,10 +20,11 @@ interface AppleCameraModePillProps {
 }
 
 /**
- * 120 Hz Apple iOS 26 Camera Morphing Mode Pill:
- * - Zero-transition 1:1 finger tracking while dragging (zero lag trail!),
- * - Instant snap on tap (`VIDEO` / `PHOTO`) or quick horizontal flick across
- *   `LAPSE · VIDEO · PHOTO · LIVE · HDR+ · BRACKET` with crisp Taptic detents.
+ * Fluid iOS 26 Liquid Glass Camera Mode Pill:
+ * - Resting state has a real spring-gliding Liquid Glass droplet thumb (`VIDEO` <-> `PHOTO`)
+ *   that physically slides with elastic refraction just like the native iOS 26 bottom tab bar!
+ * - Press or horizontal slide smoothly expands into the 120 Hz zero-lag rotary wheel
+ *   (`LAPSE · VIDEO · PHOTO · LIVE · HDR+ · BRACKET`) with tactile detent clicks.
  */
 export function AppleCameraModePill({
   mode,
@@ -82,7 +83,7 @@ export function AppleCameraModePill({
       setIsDragging(true);
       setLiveFloatIdx(curIdx);
       triggerHaptic("light");
-    }, 110);
+    }, 115);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -103,7 +104,6 @@ export function AppleCameraModePill({
     }
 
     if (expanded || movedRef.current) {
-      // Exact 1:1 finger tracking with soft rubber-band at edges
       const raw = startIdxRef.current - dx / ITEM_W;
       const maxIdx = ALL_MODES.length - 1;
       let clamped = raw;
@@ -134,11 +134,10 @@ export function AppleCameraModePill({
     if (expanded) {
       collapseTimerRef.current = window.setTimeout(() => {
         setExp(false);
-      }, 160);
+      }, 170);
     }
   };
 
-  // Resting compact 2-pill label
   const isVideoFamily = mode === "video" || mode === "timelapse";
   const leftMode: CameraCaptureMode = mode === "timelapse" ? "timelapse" : "video";
   const leftLabel = mode === "timelapse" ? "LAPSE" : "VIDEO";
@@ -157,6 +156,12 @@ export function AppleCameraModePill({
     >
       {!expanded ? (
         <div className="apple-mode-compact">
+          {/* Smooth Spring-Gliding Liquid Glass Droplet Indicator */}
+          <span
+            className="apple-mode-glass-thumb"
+            aria-hidden="true"
+            style={{ transform: `translate3d(${isVideoFamily ? "0%" : "100%"}, 0, 0)` }}
+          />
           <button
             type="button"
             disabled={disabled}

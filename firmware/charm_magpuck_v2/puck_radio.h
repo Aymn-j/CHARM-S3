@@ -291,6 +291,7 @@ static void radioClientTask(void *arg) {
       bool isWavStream = false;
       int wavCh = 1;
       int wavHz = 24000;
+      size_t id3SkipRemain = 0;
 
       while (!g_puck.radioStopReq && g_radioGen == myGen) {
         size_t availBytes = wrPos - rdPos;
@@ -315,10 +316,35 @@ static void radioClientTask(void *arg) {
           break;
         }
 
-        // Auto-detect uncompressed WAV (RIFF....WAVE) streams (iPhone lectures & M4A/FLAC transcodes!)
+        // Skip embedded ID3v2 album cover tags cleanly so minimp3 NEVER clicks on JPEG art bytes!
+        if (id3SkipRemain > 0) {
+          size_t drop = min(id3SkipRemain, availBytes);
+          rdPos += drop;
+          id3SkipRemain -= drop;
+          if (id3SkipRemain > 0) {
+            if (!stream->connected()) break;
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+          }
+          availBytes = wrPos - rdPos;
+        }
+
+        // Auto-detect uncompressed WAV (RIFF....WAVE) OR ID3v2-tagged MP3 streams
         if (!headerChecked && availBytes >= 44) {
           headerChecked = true;
           const uint8_t *hp = inBuf + rdPos;
+          if (memcmp(hp, "ID3", 3) == 0 && (hp[6] & 0x80) == 0 && (hp[7] & 0x80) == 0 &&
+              (hp[8] & 0x80) == 0 && (hp[9] & 0x80) == 0) {
+            uint32_t tagSz = ((uint32_t)hp[6] << 21) | ((uint32_t)hp[7] << 14) |
+                             ((uint32_t)hp[8] << 7) | (uint32_t)hp[9];
+            size_t totalSkip = (size_t)tagSz + 10 + ((hp[5] & 0x10) ? 10 : 0);
+            if (totalSkip < 2097152) {
+              size_t dropNow = min(totalSkip, availBytes);
+              rdPos += dropNow;
+              id3SkipRemain = totalSkip - dropNow;
+              continue;
+            }
+          }
           if (memcmp(hp, "RIFF", 4) == 0 && memcmp(hp + 8, "WAVE", 4) == 0) {
             isWavStream = true;
             size_t pos = 12;

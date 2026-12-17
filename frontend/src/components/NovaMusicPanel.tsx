@@ -1269,9 +1269,9 @@ export function NovaMusicPanel({
           </button>
         </div>
 
-        {/* Balanced Twin DSP + Live Telemetry Console Row (fills width cleanly) */}
-        <div className="nv-eq-row">
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap sm:flex-nowrap">
+        {/* Single-Row Liquid Controls Bar (FLAT + XO Glow + CC + HI-FI + RND — NEVER wraps into 2 rows!) */}
+        <div className="nv-eq-row flex-nowrap overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
             <div className="nv-eq-stepper" ref={eqPopoverRef}>
               <button
                 type="button"

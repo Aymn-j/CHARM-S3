@@ -293,34 +293,56 @@ export function AudioTab({
 
   return (
     <div className="flex flex-col gap-3 flex-1 min-h-0">
-      {/* Clean Mobile Apple Segmented Control: Music | Voice Notes + Output Switcher */}
+      {/* Clean Mobile Apple Sliding Liquid Glass Controls: Music | Voice Notes + Speaker Output */}
       <div className="md:hidden space-y-2.5 shrink-0">
-        <div className="nova-seg-group grid grid-cols-2 gap-1 p-1 rounded-2xl">
+        <div className="ios26-sliding-seg grid-cols-2 w-full p-1">
+          <span
+            className="ios26-sliding-thumb"
+            style={{
+              width: "calc(50% - 4px)",
+              transform: `translate3d(${mobileAudioTab === "music" ? "0%" : "100%"}, 0, 0)`,
+            }}
+            aria-hidden="true"
+          />
           <button
             type="button"
             onClick={() => setMobileAudioTab("music")}
-            className={`nova-seg-btn h-9 rounded-xl text-xs font-semibold ${mobileAudioTab === "music" ? "active" : ""}`}
+            className={`relative z-[2] h-9 rounded-full text-xs font-semibold transition-colors duration-200 cursor-pointer ${
+              mobileAudioTab === "music" ? "text-white" : "text-white/60"
+            }`}
           >
             Music
           </button>
           <button
             type="button"
             onClick={() => setMobileAudioTab("voice")}
-            className={`nova-seg-btn h-9 rounded-xl text-xs font-semibold ${mobileAudioTab === "voice" ? "active" : ""}`}
+            className={`relative z-[2] h-9 rounded-full text-xs font-semibold transition-colors duration-200 cursor-pointer ${
+              mobileAudioTab === "voice" ? "text-white" : "text-white/60"
+            }`}
           >
             Voice Notes {lectures.length > 0 ? `(${lectures.length})` : ""}
           </button>
         </div>
 
         {status?.ios_native && (
-          <div className="flex items-center justify-between gap-2 rounded-2xl bg-white/[0.05] border border-white/10 px-3.5 py-2">
+          <div className="flex items-center justify-between gap-2 rounded-full bg-white/[0.05] border border-white/12 border-t-white/24 px-4 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]">
             <span className="text-[12px] font-semibold text-white/75">Speaker Output</span>
-            <div className="nova-seg-group grid grid-cols-2 gap-0.5 w-[184px]">
+            <div className="ios26-sliding-seg grid-cols-2 w-[184px] p-[3px]">
+              <span
+                className={`ios26-sliding-thumb ${curOutput === "esp" ? "is-emerald" : ""}`}
+                style={{
+                  width: "calc(50% - 3px)",
+                  transform: `translate3d(${curOutput === "iphone" ? "0%" : "100%"}, 0, 0)`,
+                }}
+                aria-hidden="true"
+              />
               <button
                 type="button"
                 disabled={switchingOut}
                 onClick={() => void handleSwitchOutput("iphone")}
-                className={`nova-seg-btn h-7 text-[11px] rounded-lg ${curOutput === "iphone" ? "active" : ""}`}
+                className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold transition-colors duration-200 cursor-pointer ${
+                  curOutput === "iphone" ? "text-white" : "text-white/60"
+                }`}
               >
                 iPhone
               </button>
@@ -328,7 +350,9 @@ export function AudioTab({
                 type="button"
                 disabled={switchingOut}
                 onClick={() => void handleSwitchOutput("esp")}
-                className={`nova-seg-btn h-7 text-[11px] rounded-lg ${curOutput === "esp" ? "active-emerald" : ""}`}
+                className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold transition-colors duration-200 cursor-pointer ${
+                  curOutput === "esp" ? "text-emerald-200" : "text-white/60"
+                }`}
               >
                 ESP32 {status?.connected ? "" : "· Off"}
               </button>
@@ -438,9 +462,9 @@ export function AudioTab({
         </div>
       </div>
 
-      {/* Right: NOW PLAYING Stage + Saved Voice Notes */}
+      {/* Right: NOW PLAYING Stage (Desktop only — avoids duplicate card behind mobile bottom bar!) + Saved Voice Notes */}
       <div className="lg:col-span-7 grid grid-cols-1 xl:grid-cols-12 gap-4 lg:h-full min-h-0 items-stretch">
-        <div className={`${mobileAudioTab === "music" ? "flex" : "hidden md:flex"} xl:col-span-6 flex-col xl:h-full min-h-0 items-stretch`}>
+        <div className="hidden md:flex xl:col-span-6 flex-col xl:h-full min-h-0 items-stretch">
           {music.fmpView === "docked" ? (
             <NovaFmpCard
               music={music}

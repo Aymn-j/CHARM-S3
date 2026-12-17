@@ -287,9 +287,10 @@ actor CharmAPIClient {
         let (data, _) = try await requestData(
             path: "/api/radio/play",
             method: "POST",
-            jsonData: encodeDict(["url": url, "name": name, "track_id": trackId, "artist": artist])
+            jsonData: encodeDict(["url": url, "name": name, "track_id": trackId, "artist": artist]),
+            timeout: 12
         )
-        return try decodeJSON(CharmStatus.self, data: data)
+        return (try? decodeJSON(CharmStatus.self, data: data)) ?? CharmStatus()
     }
 
     func stopRadio() async throws -> CharmStatus {

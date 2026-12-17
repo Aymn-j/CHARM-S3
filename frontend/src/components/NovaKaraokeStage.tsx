@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Download,
   EyeOff,
@@ -912,10 +913,10 @@ export function NovaKaraokeStage({
     !isInterludeLine(syncView.cur) &&
     ((syncView.words.length > 0 && syncView.words.length <= 2) || (syncView.idx >= 0 && syncView.idx % 4 === 3));
 
-  return (
+  return createPortal(
     <div
       ref={stageRef}
-      className={`fixed inset-0 z-[130] flex flex-col overflow-hidden select-none transition-colors duration-300 ${
+      className={`fixed inset-0 z-[999] flex flex-col overflow-hidden select-none transition-colors duration-300 ${
         skin === "viral_flash"
           ? isViralPaper
             ? "ks-viral-paper"
@@ -1979,6 +1980,7 @@ export function NovaKaraokeStage({
           </div>
         </footer>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -49,7 +49,17 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         }
         self.viewControllers = vcs
         self.selectedIndex = 0
+        self.overrideUserInterfaceStyle = .dark
         self.tabBar.tintColor = UIColor(red: 0.376, green: 0.722, blue: 1.0, alpha: 1.0)
+        self.tabBar.unselectedItemTintColor = UIColor(white: 1.0, alpha: 0.62)
+
+        // Subtly richer, deeper shaded frosted glass tint on the native iOS 26 floating tab bar
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterialDark)
+        appearance.backgroundColor = UIColor(red: 0.025, green: 0.045, blue: 0.105, alpha: 0.62)
+        self.tabBar.standardAppearance = appearance
+        self.tabBar.scrollEdgeAppearance = appearance
 
         // Build single persistent WKWebView
         let cfg = WKWebViewConfiguration()
