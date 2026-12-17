@@ -1,0 +1,356 @@
+#pragma once
+/*
+ * CHARM MagPuck v2.0 — Standalone ESP32-S3 HTTPS MP3 Radio & Offline File Player
+ * Decodes live HTTPS MP3 streams (Makkah Live, Alafasy, Al-Dosari, Maher, SomaFM, etc.)
+ * and local FFat/MicroSD MP3 files via single-header minimp3 straight into the 256KB
+ * PSRAM speaker ring buffer (zero I2S driver conflict, 5.4s anti-stutter cushion!).
+ */
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include "puck_state.h"
+
+#define MINIMP3_ONLY_MP3
+#define MINIMP3_NO_SIMD
+#define MINIMP3_IMPLEMENTATION
+#include "minimp3.h"
+
+// Provided by charm_magpuck_v2.ino speaker engine
+extern void pushSpkEvenBytes(const uint8_t *buf, size_t evenLen);
+extern size_t getSpkRingAvailBytes();
+extern void clearSpkRing();
+
+struct RadioPreset {
+  const char *id;
+  const char *name;
+  const char *cat;
+  const char *sub;
+  const char *url;
+};
+
+static const RadioPreset kRadioPresets[] = {
+  {"makkah",   "Makkah Live Quran",     "quran", "24/7 Haramain Live",     "https://stream.radiojar.com/8s5u5tpdtwzuv"},
+  {"tarateel", "Calm Tarateel Radio",   "quran", "Serene Recitations",     "https://backup.qurango.net/radio/tarateel"},
+  {"alafasy",  "Mishary Alafasy 24/7",  "quran", "Murattal · Kuwait",      "https://backup.qurango.net/radio/mishary_alafasi"},
+  {"dosari",   "Yasser Al-Dosari 24/7", "quran", "Masjid al-Haram",        "https://backup.qurango.net/radio/yasser_aldosari"},
+  {"maher",    "Maher Al-Muaiqly 24/7", "quran", "Masjid al-Haram",        "https://backup.qurango.net/radio/maher"},
+  {"basit",    "Abdul Basit 24/7",      "quran", "Egyptian Mujawwad",      "https://backup.qurango.net/radio/abdulbasit_abdulsamad_mojawwad"},
+  {"qenglish", "Quran + English",       "quran", "Arabic & English",       "https://backup.qurango.net/radio/translation_quran_english_basit"},
+  {"groove",   "SomaFM Groove Salad",   "lofi",  "Ambient Downtempo",      "https://ice2.somafm.com/groovesalad-128-mp3"},
+  {"drone",    "SomaFM Drone Zone",     "lofi",  "Deep Focus Ambient",     "https://ice2.somafm.com/dronezone-128-mp3"},
+  {"paradise", "Radio Paradise FM",     "fm",    "Global Eclectic FM",     "https://stream.radioparadise.com/mp3-128"},
+};
+static const size_t kRadioPresetCount = sizeof(kRadioPresets) / sizeof(kRadioPresets[0]);
+
+static TaskHandle_t g_radioTaskHandle = nullptr;
+static volatile uint32_t g_radioGen = 0;
+
+// Fast lightweight 16-band visual envelope estimator for the Phone PWA canvas
+static void updatePuckLiveBars(const int16_t *mono, size_t n) {
+  if (!mono || n < 32) return;
+  // Simple multi-scale energy (low/mid/hi spectral slope via 1st & 2nd difference)
+  float eLow = 0.0f, eMid = 0.0f, eHi = 0.0f;
+  float lp = 0.0f;
+  int16_t prev = mono[0];
+  int16_t prev2 = mono[0];
+  size_t step = max((size_t)1, n / 128);
+  size_t cnt = 0;
+  for (size_t i = 2; i < n; i += step) {
+    float s = (float)mono[i] * (1.0f / 32768.0f);
+    lp = lp * 0.86f + s * 0.14f;
+    float d1 = (float)(mono[i] - prev) * (1.0f / 32768.0f);
+    float d2 = (float)(mono[i] - 2 * prev + prev2) * (1.0f / 32768.0f);
+    eLow += lp * lp;
+    eMid += d1 * d1;
+    eHi  += d2 * d2;
+    prev2 = prev;
+    prev = mono[i];
+    cnt++;
+  }
+  if (cnt == 0) return;
+  float rLow = sqrtf(eLow / cnt) * 4.2f;
+  float rMid = sqrtf(eMid / cnt) * 3.8f;
+  float rHi  = sqrtf(eHi / cnt)  * 2.8f;
+
+  static uint32_t ph = 0;
+  ph++;
+  for (int b = 0; b < 16; b++) {
+    float u = (float)b / 15.0f;
+    float wLow = max(0.0f, 1.0f - u * 1.8f);
+    float wMid = max(0.0f, 1.0f - fabsf(u - 0.45f) * 2.1f);
+    float wHi  = max(0.0f, (u - 0.35f) * 1.6f);
+    float ripple = 0.82f + 0.18f * sinf((float)ph * 0.65f + b * 0.85f);
+    float val = (rLow * wLow + rMid * wMid + rHi * wHi) * ripple;
+    uint8_t target = (uint8_t)constrain((int)(powf(constrain(val, 0.0f, 1.0f), 0.78f) * 100.0f), 0, 100);
+    uint8_t old = g_puck.liveBars[b];
+    g_puck.liveBars[b] = (target >= old) ? (uint8_t)((old + target * 2) / 3) : (uint8_t)((old * 3 + target) / 4);
+  }
+}
+
+// Resample decoded MP3 frame (stereo or mono, any Hz) -> 24000 Hz mono int16 and push to PSRAM ring
+static void pushDecodedMp3ToRing(
+    const int16_t *pcm, int samplesPerCh, int channels, int srcHz,
+    float &fracPos, int16_t &prevMono, int16_t *outBuf, size_t outCap) {
+  if (samplesPerCh <= 0 || srcHz < 8000 || channels < 1) return;
+  const float step = (float)srcHz / 24000.0f;
+  size_t outN = 0;
+
+  auto getMono = [&](int idx) -> int16_t {
+    if (idx < 0) return prevMono;
+    if (idx >= samplesPerCh) idx = samplesPerCh - 1;
+    if (channels == 1) return pcm[idx];
+    return (int16_t)(((int32_t)pcm[idx * 2] + (int32_t)pcm[idx * 2 + 1]) >> 1);
+  };
+
+  while (fracPos < (float)samplesPerCh && outN < outCap) {
+    int i0 = (int)floorf(fracPos);
+    float t = fracPos - (float)i0;
+    int16_t s0 = getMono(i0);
+    int16_t s1 = getMono(i0 + 1);
+    int32_t v = (int32_t)((1.0f - t) * (float)s0 + t * (float)s1);
+    outBuf[outN++] = (int16_t)constrain(v, -32768, 32767);
+    fracPos += step;
+  }
+  fracPos -= (float)samplesPerCh;
+  prevMono = getMono(samplesPerCh - 1);
+
+  if (outN > 0) {
+    updatePuckLiveBars(outBuf, outN);
+    // Backpressure: keep ~180KB (~3.75s) cushion in the 256KB ring without overflowing
+    while (getSpkRingAvailBytes() > 184320 && !g_puck.radioStopReq) {
+      vTaskDelay(pdMS_TO_TICKS(15));
+    }
+    if (!g_puck.radioStopReq) {
+      pushSpkEvenBytes((const uint8_t *)outBuf, outN * 2);
+    }
+  }
+}
+
+static void stopStandaloneRadio() {
+  g_puck.radioStopReq = true;
+  g_radioGen++;
+  g_puck.radioPlaying = false;
+  g_puck.radioBuffering = false;
+  g_puck.radioTrackId = "";
+  g_puck.radioArtist = "";
+  memset(g_puck.liveBars, 0, sizeof(g_puck.liveBars));
+  clearSpkRing();
+}
+
+static void radioClientTask(void *arg) {
+  uint32_t myGen = (uint32_t)(uintptr_t)arg;
+  String url = g_puck.radioUrl;
+
+  mp3dec_t *dec = (mp3dec_t *)ps_malloc(sizeof(mp3dec_t));
+  const size_t kInCap = 16384;
+  uint8_t *inBuf = (uint8_t *)ps_malloc(kInCap);
+  int16_t *pcmBuf = (int16_t *)ps_malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
+  int16_t *resampBuf = (int16_t *)ps_malloc(2400 * sizeof(int16_t));
+
+  if (!dec || !inBuf || !pcmBuf || !resampBuf) {
+    g_puck.radioError = "PSRAM alloc failed";
+    g_puck.radioPlaying = false;
+    g_puck.radioBuffering = false;
+    if (dec) free(dec);
+    if (inBuf) free(inBuf);
+    if (pcmBuf) free(pcmBuf);
+    if (resampBuf) free(resampBuf);
+    g_radioTaskHandle = nullptr;
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  mp3dec_init(dec);
+  float fracPos = 0.0f;
+  int16_t prevMono = 0;
+
+  // Mode A: Local Offline MP3 from FFat / MicroSD ("file:///audio/xxx.mp3")
+  if (url.startsWith("file://")) {
+    String path = url.substring(7);
+    fs::FS *fs = puckFS();
+    File f = fs ? fs->open(path, FILE_READ) : File();
+    if (!f) {
+      g_puck.radioError = "File not found";
+    } else {
+      g_puck.radioBuffering = false;
+      g_puck.radioStartMs = millis();
+      size_t filled = 0;
+      mp3dec_frame_info_t info = {};
+      while (!g_puck.radioStopReq && g_radioGen == myGen) {
+        if (filled < kInCap - 2048 && f.available()) {
+          size_t got = f.read(inBuf + filled, kInCap - filled);
+          filled += got;
+        }
+        if (filled < 64) break;
+        int samples = mp3dec_decode_frame(dec, inBuf, (int)filled, pcmBuf, &info);
+        if (info.frame_bytes > 0 && (size_t)info.frame_bytes <= filled) {
+          filled -= info.frame_bytes;
+          if (filled > 0) memmove(inBuf, inBuf + info.frame_bytes, filled);
+        } else if (filled > 1024) {
+          memmove(inBuf, inBuf + 256, filled - 256);
+          filled -= 256;
+        } else {
+          break;
+        }
+        if (samples > 0 && info.hz >= 8000) {
+          pushDecodedMp3ToRing(pcmBuf, samples, info.channels, info.hz, fracPos, prevMono, resampBuf, 2400);
+        } else {
+          vTaskDelay(pdMS_TO_TICKS(2));
+        }
+      }
+      f.close();
+    }
+  } else {
+    // Mode B: Live HTTPS / HTTP 24/7 Internet Radio (auto-reconnect up to 4 times)
+    int retries = 0;
+    while (!g_puck.radioStopReq && g_radioGen == myGen && retries <= 4) {
+      if (WiFi.status() != WL_CONNECTED) {
+        g_puck.radioError = "Connect MagPuck to Wi-Fi / Hotspot for online radio";
+        break;
+      }
+      g_puck.radioBuffering = true;
+      WiFiClientSecure tlsClient;
+      WiFiClient plainClient;
+      HTTPClient http;
+      http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+      http.setRedirectLimit(5);
+      http.setConnectTimeout(9000);
+      http.setTimeout(9000);
+      http.setUserAgent("CHARM-MagPuck/2.0");
+
+      bool isHttps = url.startsWith("https://");
+      bool began = false;
+      if (isHttps) {
+        tlsClient.setInsecure();
+        tlsClient.setTimeout(9);
+        began = http.begin(tlsClient, url);
+      } else {
+        plainClient.setTimeout(9);
+        began = http.begin(plainClient, url);
+      }
+
+      if (!began) {
+        g_puck.radioError = "Bad radio URL";
+        break;
+      }
+
+      int code = http.GET();
+      if (code != HTTP_CODE_OK) {
+        g_puck.radioError = "HTTP " + String(code);
+        http.end();
+        retries++;
+        vTaskDelay(pdMS_TO_TICKS(1200));
+        continue;
+      }
+
+      WiFiClient *stream = http.getStreamPtr();
+      g_puck.radioError = "";
+      g_puck.radioBuffering = false;
+      if (g_puck.radioStartMs == 0) g_puck.radioStartMs = millis();
+      retries = 0;
+      mp3dec_init(dec);
+      fracPos = 0.0f;
+      prevMono = 0;
+
+      size_t filled = 0;
+      uint32_t lastRxMs = millis();
+      mp3dec_frame_info_t info = {};
+
+      while (!g_puck.radioStopReq && g_radioGen == myGen) {
+        int avail = stream->available();
+        if (avail > 0 && filled < kInCap - 512) {
+          size_t want = min((size_t)avail, kInCap - filled);
+          int got = stream->readBytes(inBuf + filled, want);
+          if (got > 0) {
+            filled += (size_t)got;
+            lastRxMs = millis();
+          }
+        } else if (avail <= 0 && !stream->connected()) {
+          break;
+        } else if (millis() - lastRxMs > 10000) {
+          break;
+        }
+
+        if (filled >= 2048) {
+          int samples = mp3dec_decode_frame(dec, inBuf, (int)filled, pcmBuf, &info);
+          if (info.frame_bytes > 0 && (size_t)info.frame_bytes <= filled) {
+            filled -= info.frame_bytes;
+            if (filled > 0) memmove(inBuf, inBuf + info.frame_bytes, filled);
+          } else {
+            // Resync MP3 frame header
+            size_t drop = min(filled, (size_t)128);
+            filled -= drop;
+            if (filled > 0) memmove(inBuf, inBuf + drop, filled);
+          }
+          if (samples > 0 && info.hz >= 8000) {
+            pushDecodedMp3ToRing(pcmBuf, samples, info.channels, info.hz, fracPos, prevMono, resampBuf, 2400);
+          }
+        } else {
+          vTaskDelay(pdMS_TO_TICKS(6));
+        }
+      }
+      http.end();
+      if (!g_puck.radioStopReq && g_radioGen == myGen) {
+        retries++;
+        vTaskDelay(pdMS_TO_TICKS(800));
+      }
+    }
+  }
+
+  free(dec);
+  free(inBuf);
+  free(pcmBuf);
+  free(resampBuf);
+  if (g_radioGen == myGen) {
+    g_puck.radioPlaying = false;
+    g_puck.radioBuffering = false;
+    memset(g_puck.liveBars, 0, sizeof(g_puck.liveBars));
+  }
+  g_radioTaskHandle = nullptr;
+  vTaskDelete(nullptr);
+}
+
+static bool startStandaloneRadio(const String &url, const String &title,
+                                 const String &trackId = "", const String &artist = "") {
+  stopStandaloneRadio();
+  delay(40);
+  if (!url.startsWith("http://") && !url.startsWith("https://") && !url.startsWith("file://")) {
+    g_puck.radioError = "Invalid URL";
+    return false;
+  }
+  g_puck.radioStopReq = false;
+  g_puck.radioUrl = url;
+  g_puck.radioTitle = title.length() ? title : String("Live Radio");
+  g_puck.radioTrackId = trackId;
+  g_puck.radioArtist = artist;
+  g_puck.radioError = "";
+  g_puck.radioPlaying = true;
+  g_puck.radioBuffering = true;
+  g_puck.radioStartMs = 0;
+  uint32_t gen = ++g_radioGen;
+
+  BaseType_t ok = xTaskCreatePinnedToCore(
+      radioClientTask, "puckRadio", 12288, (void *)(uintptr_t)gen, 3, &g_radioTaskHandle, 1);
+  if (ok != pdPASS) {
+    g_puck.radioPlaying = false;
+    g_puck.radioBuffering = false;
+    g_puck.radioError = "Task create failed";
+    return false;
+  }
+  return true;
+}
+
+static String radioPresetsJson() {
+  String out = "[";
+  for (size_t i = 0; i < kRadioPresetCount; i++) {
+    if (i > 0) out += ",";
+    out += "{\"id\":\"" + String(kRadioPresets[i].id) +
+           "\",\"name\":\"" + String(kRadioPresets[i].name) +
+           "\",\"cat\":\"" + String(kRadioPresets[i].cat) +
+           "\",\"sub\":\"" + String(kRadioPresets[i].sub) +
+           "\",\"url\":\"" + String(kRadioPresets[i].url) + "\"}";
+  }
+  out += "]";
+  return out;
+}

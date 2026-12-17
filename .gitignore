@@ -1,0 +1,32 @@
+# Private user media, recordings, songs, photos & local DB (NEVER push to public GitHub!)
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.mp4
+
+# Dev environments & build caches
+frontend/node_modules/
+frontend/dist/
+backend/.venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+# Xcode / macOS / Windows artifacts
+ios_app/build/
+ios_app/Payload/
+ios_app/*.xcodeproj/
+ios_app/*.ipa
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.local

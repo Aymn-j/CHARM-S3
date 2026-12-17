@@ -1,0 +1,33 @@
+<svg width="64" height="64" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1b1822"/>
+      <stop offset="100%" stop-color="#09080d"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="6" y1="6" x2="34" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffa18a"/>
+      <stop offset="55%" stop-color="#ff6b4a"/>
+      <stop offset="100%" stop-color="#60b8ff"/>
+    </linearGradient>
+    <radialGradient id="core" cx="50%" cy="45%" r="50%">
+      <stop offset="0%" stop-color="#93c5fd"/>
+      <stop offset="50%" stop-color="#ff6b4a"/>
+      <stop offset="100%" stop-color="#120f1a"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="38" height="38" rx="10" fill="url(#bg)" stroke="#ffffff" stroke-opacity="0.22"/>
+  <circle cx="20" cy="20" r="14.5" stroke="#ffffff" stroke-opacity="0.14"/>
+  <circle cx="20" cy="20" r="12.2" stroke="url(#ring)" stroke-width="2.2"/>
+  <g stroke="#ffffff" stroke-opacity="0.38" stroke-width="0.95" stroke-linecap="round">
+    <line x1="20" y1="8.8" x2="25.2" y2="16.2"/>
+    <line x1="29.7" y1="14.4" x2="23.2" y2="22.8"/>
+    <line x1="29.7" y1="25.6" x2="17.8" y2="24.2"/>
+    <line x1="20" y1="31.2" x2="14.8" y2="23.8"/>
+    <line x1="10.3" y1="25.6" x2="16.8" y2="17.2"/>
+    <line x1="10.3" y1="14.4" x2="22.2" y2="15.8"/>
+  </g>
+  <circle cx="20" cy="20" r="5.3" fill="url(#core)" stroke="#ffffff" stroke-opacity="0.48" stroke-width="0.7"/>
+  <ellipse cx="18.2" cy="18.1" rx="1.6" ry="0.95" transform="rotate(-32 18.2 18.1)" fill="#ffffff" fill-opacity="0.9"/>
+  <circle cx="21.9" cy="21.8" r="0.85" fill="#67e8f9"/>
+  <circle cx="31.5" cy="8.5" r="1.8" fill="#ff6b4a"/>
+</svg>

@@ -1,0 +1,1973 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Download,
+  EyeOff,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Music,
+  Pause,
+  Play,
+  RefreshCw,
+  Repeat,
+  RotateCcw,
+  Search,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Square,
+  Upload,
+  X,
+} from "lucide-react";
+import { formatMusicTime, trackGradient, type NovaMusicController } from "../hooks/useNovaMusicController";
+import { api } from "../lib/api";
+import type { SpeakerEqMode, SpeakerStatus, TrackLyrics } from "../lib/types";
+import { DynamicSpeakerIcon } from "./NovaWidgets";
+
+export type KaraokeSkin =
+  | "apple_glow"
+  | "viral_flash"
+  | "lyric_web"
+  | "quran_noor"
+  | "liquid_ink"
+  | "retro_vinyl"
+  | "neon_karaoke"
+  | "ambient_night";
+
+const KARAOKE_SKINS: { key: KaraokeSkin; label: string; desc: string }[] = [
+  { key: "apple_glow", label: "XO Velvet", desc: "Split Cover + Spring Blur Lyrics" },
+  { key: "viral_flash", label: "Viral Flash", desc: "Noir ↔ Cream Paper Editorial Flip" },
+  { key: "lyric_web", label: "Lyric Web", desc: "Disassembled Word Spider-Web" },
+  { key: "quran_noor", label: "Noor · Verse", desc: "Sacred Gold & Arabic Calligraphy" },
+  { key: "liquid_ink", label: "Liquid Ink", desc: "3D Word Choreography + Bokeh" },
+  { key: "retro_vinyl", label: "Amber Vinyl", desc: "Candlelight Turntable + Serif" },
+  { key: "neon_karaoke", label: "Neon Pulse", desc: "Word-by-Word Elastic Wave" },
+  { key: "ambient_night", label: "After Hours", desc: "Cinema Subtitles + Ember" },
+];
+
+const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+const INTERLUDE_RE = /^[\s♪♫🎵🎶•·….\-—]+$/;
+
+function isArabicText(s: string | null | undefined): boolean {
+  return Boolean(s && ARABIC_RE.test(s));
+}
+
+function isInterludeLine(s: string | null | undefined): boolean {
+  return Boolean(s && INTERLUDE_RE.test(s));
+}
+
+const COMFORT_MODES: { key: SpeakerEqMode; label: string }[] = [
+  { key: "flat", label: "FLAT" },
+  { key: "karaoke_cut", label: "KARAOKE CUT" },
+  { key: "deep_bass", label: "BASS++" },
+  { key: "weeknd", label: "XO NIGHT" },
+  { key: "lofi_warm", label: "LO-FI" },
+  { key: "night_soft", label: "NIGHT SOFT" },
+  { key: "acoustic", label: "ACOUSTIC" },
+];
+
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+function detectPitchHz(buf: Float32Array, sr: number): number | null {
+  let rms = 0;
+  for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
+  rms = Math.sqrt(rms / buf.length);
+  if (rms < 0.015) return null;
+
+  const minLag = Math.floor(sr / 900);
+  const maxLag = Math.min(buf.length >> 1, Math.floor(sr / 75));
+  let bestLag = -1;
+  let bestCorr = 0;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let sum = 0;
+    let e1 = 0;
+    let e2 = 0;
+    for (let i = 0; i < buf.length - maxLag; i += 2) {
+      const a = buf[i];
+      const b = buf[i + lag];
+      sum += a * b;
+      e1 += a * a;
+      e2 += b * b;
+    }
+    const denom = Math.sqrt(e1 * e2) || 1;
+    const norm = sum / denom;
+    if (norm > bestCorr) {
+      bestCorr = norm;
+      bestLag = lag;
+    }
+  }
+  if (bestLag > 0 && bestCorr > 0.72) {
+    return sr / bestLag;
+  }
+  return null;
+}
+
+function hzToNote(hz: number | null): string | null {
+  if (!hz || hz < 60 || hz > 1200) return null;
+  const midi = Math.round(12 * Math.log2(hz / 440) + 69);
+  const name = NOTE_NAMES[((midi % 12) + 12) % 12];
+  const octave = Math.floor(midi / 12) - 1;
+  return `${name}${octave}`;
+}
+
+function AmbientMotesCanvas({
+  mode,
+  energy,
+  active,
+}: {
+  mode: "noor" | "bokeh" | "amber";
+  energy: number;
+  active: boolean;
+}) {
+  const cvRef = useRef<HTMLCanvasElement | null>(null);
+  const energyRef = useRef(energy);
+  energyRef.current = energy;
+
+  useEffect(() => {
+    if (!active) return;
+    let raf = 0;
+    let lastTs = 0;
+    const count = mode === "bokeh" ? 18 : 34;
+    const pts = Array.from({ length: count }, (_, i) => ({
+      x: ((i * 73.13) % 100) / 100,
+      y: ((i * 41.79) % 100) / 100,
+      r: mode === "bokeh" ? 28 + (i % 5) * 22 : 1.1 + (i % 4) * 0.9,
+      vy: (mode === "bokeh" ? 0.00018 : 0.00034) * (0.6 + (i % 5) * 0.22),
+      vx: ((i % 2 === 0 ? 1 : -1) * (0.00009 + (i % 3) * 0.00006)),
+      phase: i * 0.85,
+      tint: i % 3,
+    }));
+
+    const draw = (ts: number) => {
+      raf = requestAnimationFrame(draw);
+      if (document.hidden || ts - lastTs < 34) return;
+      lastTs = ts;
+      const cv = cvRef.current;
+      if (!cv) return;
+      const rect = cv.getBoundingClientRect();
+      const w = Math.max(320, Math.round(rect.width * 0.5));
+      const h = Math.max(200, Math.round(rect.height * 0.5));
+      if (cv.width !== w || cv.height !== h) {
+        cv.width = w;
+        cv.height = h;
+      }
+      const ctx = cv.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, w, h);
+      const e = energyRef.current;
+      const t = ts * 0.001;
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const p of pts) {
+        p.y -= p.vy * (1 + e * 1.4);
+        p.x += p.vx + Math.sin(t * 0.6 + p.phase) * 0.00012;
+        if (p.y < -0.08) {
+          p.y = 1.08;
+          p.x = (p.x + 0.37) % 1;
+        }
+        if (p.x < -0.05) p.x = 1.05;
+        if (p.x > 1.05) p.x = -0.05;
+        const px = p.x * w;
+        const py = p.y * h;
+        const twinkle = 0.45 + 0.55 * Math.sin(t * 1.5 + p.phase);
+        const rad = p.r * (1 + e * 0.28);
+
+        if (mode === "bokeh") {
+          const g = ctx.createRadialGradient(px, py, 0, px, py, rad);
+          const col =
+            p.tint === 0
+              ? `rgba(244, 63, 94, ${(0.11 * twinkle + e * 0.09).toFixed(3)})`
+              : p.tint === 1
+                ? `rgba(56, 189, 248, ${(0.09 * twinkle + e * 0.08).toFixed(3)})`
+                : `rgba(192, 132, 252, ${(0.10 * twinkle + e * 0.08).toFixed(3)})`;
+          g.addColorStop(0, col);
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const alpha = (mode === "noor" ? 0.52 : 0.40) * twinkle + e * 0.18;
+          const fill =
+            mode === "noor"
+              ? p.tint === 2
+                ? `rgba(110, 231, 183, ${alpha.toFixed(3)})`
+                : `rgba(253, 224, 71, ${alpha.toFixed(3)})`
+              : `rgba(251, 191, 36, ${alpha.toFixed(3)})`;
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [mode, active]);
+
+  return (
+    <canvas
+      ref={cvRef}
+      className="pointer-events-none absolute inset-0 w-full h-full opacity-85"
+      aria-hidden="true"
+    />
+  );
+}
+
+function LyricWebStage({
+  words,
+  fullText,
+  litFloat,
+  energy,
+  lineKey,
+  isPlaying,
+  nextText,
+  onSeekNext,
+}: {
+  words: string[];
+  fullText: string;
+  litFloat: number;
+  energy: number;
+  lineKey: string;
+  isPlaying: boolean;
+  nextText: string | null;
+  onSeekNext?: () => void;
+}) {
+  const cvRef = useRef<HTMLCanvasElement | null>(null);
+  const energyRef = useRef(energy);
+  const litRef = useRef(litFloat);
+  energyRef.current = energy;
+  litRef.current = litFloat;
+
+  const isAr = isArabicText(fullText);
+  const displayWords = useMemo(() => {
+    if (isAr) return [fullText];
+    return words.length ? words.slice(0, 14) : [fullText];
+  }, [words, fullText, isAr]);
+
+  // Deterministic organic disassembled web coordinates (0..1) per lyric line
+  const nodes = useMemo(() => {
+    let seed = 0;
+    for (let i = 0; i < lineKey.length; i++) seed = (seed * 31 + lineKey.charCodeAt(i)) >>> 0;
+    const n = displayWords.length;
+    if (n <= 1) {
+      return [{ word: displayWords[0] ?? "", x: 0.5, y: 0.48, size: "big" as const, phase: 0 }];
+    }
+    // Distribute left-to-right with organic vertical wave + spiral scatter so words never overlap
+    return displayWords.map((word, i) => {
+      const frac = n === 1 ? 0.5 : i / (n - 1);
+      const colSpan = 0.14 + frac * 0.72;
+      const hash = ((seed ^ ((i + 1) * 2654435761)) >>> 0) % 1000;
+      const band = i % 3;
+      const baseY = band === 0 ? 0.28 : band === 1 ? 0.52 : 0.72;
+      const jitterY = ((hash % 100) / 100 - 0.5) * 0.14;
+      const jitterX = (((hash / 10) % 100) / 100 - 0.5) * 0.06;
+      const x = Math.max(0.11, Math.min(0.89, colSpan + jitterX));
+      const y = Math.max(0.18, Math.min(0.80, baseY + jitterY));
+      const isKey = word.length >= 6 || i === n - 1 || i === 0;
+      return { word, x, y, size: isKey ? ("big" as const) : ("med" as const), phase: i * 1.15 };
+    });
+  }, [displayWords, lineKey]);
+
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+
+  useEffect(() => {
+    let raf = 0;
+    let lastTs = 0;
+    const draw = (ts: number) => {
+      raf = requestAnimationFrame(draw);
+      if (document.hidden || ts - lastTs < 30) return;
+      lastTs = ts;
+      const cv = cvRef.current;
+      if (!cv) return;
+      const rect = cv.getBoundingClientRect();
+      const w = Math.max(320, Math.round(rect.width));
+      const h = Math.max(200, Math.round(rect.height));
+      if (cv.width !== w || cv.height !== h) {
+        cv.width = w;
+        cv.height = h;
+      }
+      const ctx = cv.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, w, h);
+
+      const list = nodesRef.current;
+      const e = energyRef.current;
+      const lf = litRef.current;
+      const t = ts * 0.0014;
+
+      const pts = list.map((nd) => ({
+        x: nd.x * w + Math.sin(t + nd.phase) * (5 + e * 9),
+        y: nd.y * h + Math.cos(t * 0.85 + nd.phase) * (4 + e * 8),
+      }));
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+
+      // 1) Subtle anchor spider-web threads radiating from edge corners to outer words
+      const anchors = [
+        { x: 0, y: 0 },
+        { x: w, y: 0 },
+        { x: 0, y: h },
+        { x: w, y: h },
+        { x: w * 0.5, y: 0 },
+        { x: w * 0.5, y: h },
+      ];
+      ctx.lineWidth = 0.75;
+      for (const a of anchors) {
+        let nearest = pts[0];
+        let bestD = 1e12;
+        for (const p of pts) {
+          const d = (p.x - a.x) ** 2 + (p.y - a.y) ** 2;
+          if (d < bestD) {
+            bestD = d;
+            nearest = p;
+          }
+        }
+        if (nearest) {
+          const g = ctx.createLinearGradient(a.x, a.y, nearest.x, nearest.y);
+          g.addColorStop(0, "rgba(148, 163, 184, 0.02)");
+          g.addColorStop(1, "rgba(103, 232, 249, 0.22)");
+          ctx.strokeStyle = g;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(nearest.x, nearest.y);
+          ctx.stroke();
+        }
+      }
+
+      // 2) Cross-constellation gossamer filaments between nearby words
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 2; j < pts.length; j++) {
+          const dx = pts[i].x - pts[j].x;
+          const dy = pts[i].y - pts[j].y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < Math.min(w, h) * 0.62) {
+            const alpha = (1 - dist / (Math.min(w, h) * 0.62)) * (0.16 + e * 0.14);
+            ctx.strokeStyle = `rgba(192, 132, 252, ${alpha.toFixed(3)})`;
+            ctx.lineWidth = 0.85;
+            ctx.beginPath();
+            ctx.moveTo(pts[i].x, pts[i].y);
+            ctx.lineTo(pts[j].x, pts[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // 3) Sequential lyric silk spine connecting word[i] -> word[i+1] + glowing traveling pulse
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const litEdge = i < lf;
+        const g = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+        if (litEdge) {
+          g.addColorStop(0, "rgba(244, 114, 182, 0.72)");
+          g.addColorStop(1, "rgba(103, 232, 249, 0.82)");
+        } else {
+          g.addColorStop(0, "rgba(255, 255, 255, 0.14)");
+          g.addColorStop(1, "rgba(255, 255, 255, 0.10)");
+        }
+        ctx.strokeStyle = g;
+        ctx.lineWidth = litEdge ? 1.8 : 1.0;
+        ctx.beginPath();
+        // Slight organic curve on each spider-web thread
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5 + Math.sin(t * 1.4 + i) * 14;
+        ctx.moveTo(a.x, a.y);
+        ctx.quadraticCurveTo(mx, my, b.x, b.y);
+        ctx.stroke();
+
+        // Racing photon spark along the currently singing thread
+        if (lf >= i && lf < i + 1) {
+          const u = lf - i;
+          const inv = 1 - u;
+          const sx = inv * inv * a.x + 2 * inv * u * mx + u * u * b.x;
+          const sy = inv * inv * a.y + 2 * inv * u * my + u * u * b.y;
+          const rg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 14);
+          rg.addColorStop(0, "rgba(255,255,255,0.95)");
+          rg.addColorStop(0.4, "rgba(103,232,249,0.75)");
+          rg.addColorStop(1, "rgba(244,114,182,0)");
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // 4) Glowing anchor pins at each word node
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const active = i <= lf;
+        ctx.fillStyle = active ? "rgba(103, 232, 249, 0.85)" : "rgba(255, 255, 255, 0.25)";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, active ? 3.2 + e * 2.2 : 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const activeWordIdx = Math.min(nodes.length - 1, Math.floor(litFloat));
+
+  return (
+    <div className="relative w-full h-full min-h-[340px]">
+      <canvas ref={cvRef} className="pointer-events-none absolute inset-0 w-full h-full" aria-hidden="true" />
+      <div key={lineKey} className="relative w-full h-full">
+        {nodes.map((nd, i) => {
+          const isCur = i === activeWordIdx && isPlaying;
+          const isLit = i <= litFloat;
+          return (
+            <span
+              key={`${lineKey}-${i}-${nd.word}`}
+              dir="auto"
+              className={`ks-web-node select-none font-black tracking-tight ${
+                isAr
+                  ? "ks-arabic-script text-4xl sm:text-6xl text-white drop-shadow-[0_0_28px_rgba(103,232,249,0.6)]"
+                  : nd.size === "big"
+                    ? "text-2xl sm:text-4xl md:text-5xl"
+                    : "text-xl sm:text-3xl md:text-4xl"
+              }`}
+              style={{
+                left: `${(nd.x * 100).toFixed(2)}%`,
+                top: `${(nd.y * 100).toFixed(2)}%`,
+                animationDelay: `${Math.min(i * 55, 440)}ms`,
+                color: isCur ? "#ffffff" : isLit ? "rgba(224, 242, 254, 0.92)" : "rgba(255, 255, 255, 0.34)",
+                textShadow: isCur
+                  ? "0 0 28px rgba(103,232,249,0.95), 0 0 54px rgba(244,114,182,0.75)"
+                  : isLit
+                    ? "0 0 18px rgba(103,232,249,0.42)"
+                    : "none",
+                transform: `translate(-50%, -50%) scale(${isCur ? 1.15 : 1})`,
+              }}
+            >
+              {nd.word}
+            </span>
+          );
+        })}
+      </div>
+      {nextText && (
+        <button
+          type="button"
+          dir="auto"
+          onClick={onSeekNext}
+          className="absolute bottom-2 left-1/2 -translate-x-1/2 max-w-2xl truncate text-xs sm:text-sm font-mono tracking-wide text-white/38 hover:text-white/85 transition bg-transparent border-0 cursor-pointer"
+        >
+          NEXT → {nextText}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface NovaKaraokeStageProps {
+  open: boolean;
+  onClose: () => void;
+  preferredSkin?: KaraokeSkin | null;
+  music: NovaMusicController;
+  speaker: SpeakerStatus | undefined;
+  streamActive: boolean;
+  onToast: (msg: string) => void;
+  onError: (msg: string | null) => void;
+}
+
+export function NovaKaraokeStage({
+  open,
+  onClose,
+  preferredSkin = null,
+  music,
+  speaker,
+  streamActive,
+  onToast,
+  onError,
+}: NovaKaraokeStageProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const lrcFileRef = useRef<HTMLInputElement | null>(null);
+  const lyricsCacheRef = useRef<Map<string, TrackLyrics>>(new Map());
+  const lastPollRef = useRef<{ tid: string | null; elapsed: number; ts: number }>({
+    tid: null,
+    elapsed: 0,
+    ts: performance.now(),
+  });
+
+  const [skin, setSkin] = useState<KaraokeSkin>(() => {
+    try {
+      const s = localStorage.getItem("charm_karaoke_skin");
+      if (s === "cotodama" || s === "kinetic_poster") return "liquid_ink";
+      if (s && KARAOKE_SKINS.some((k) => k.key === s)) return s as KaraokeSkin;
+    } catch {
+      /* ignore */
+    }
+    return "apple_glow";
+  });
+  const [ambientClean, setAmbientClean] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [lyricsData, setLyricsData] = useState<TrackLyrics | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [smoothElapsed, setSmoothElapsed] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [nowClock, setNowClock] = useState(() => new Date());
+
+  // Host-Mic Karaoke Singing Engine state
+  const [micArmed, setMicArmed] = useState(false);
+  const [micRecording, setMicRecording] = useState(false);
+  const [micVu, setMicVu] = useState(0);
+  const [micNote, setMicNote] = useState<string | null>(null);
+  const [micTakeUrl, setMicTakeUrl] = useState<string | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const micRafRef = useRef<number>(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recChunksRef = useRef<BlobPart[]>([]);
+
+  const lastVolRef = useRef(80);
+  if (music.volume > 0) lastVolRef.current = music.volume;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("charm_karaoke_skin", skin);
+    } catch {
+      /* ignore */
+    }
+  }, [skin]);
+
+  const isPlaying = Boolean(speaker?.playing && !speaker?.paused);
+  const dur = speaker?.duration_s ?? 0;
+  const elapsed = speaker?.elapsed_s ?? 0;
+  const pct = dur > 0 ? Math.min(100, (smoothElapsed / dur) * 100) : 0;
+  const title = speaker?.loaded ? speaker.title : music.currentTrack?.name ?? "No track loaded";
+  const artist = speaker?.loaded ? speaker.artist ?? "—" : music.currentTrack?.artist ?? "—";
+  const activeTid = speaker?.loaded ? speaker.track_id : music.currentTrack?.id;
+  const hasCover = Boolean(speaker?.loaded ? (speaker.has_cover ?? music.currentTrack?.has_cover) : music.currentTrack?.has_cover);
+  const coverUrl = activeTid && hasCover ? api.musicCoverUrl(activeTid, music.coverVer) : null;
+  const gradient = trackGradient(title);
+
+  const bands = speaker?.bars && speaker.bars.length === 16 ? speaker.bars : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const lowEnergy = isPlaying ? (bands[0] + bands[1] + bands[2] + bands[3]) / 400 : 0;
+  const midEnergy = isPlaying ? (bands[4] + bands[5] + bands[6] + bands[7]) / 400 : 0;
+
+  useEffect(() => {
+    lastPollRef.current = { tid: activeTid ?? null, elapsed, ts: performance.now() };
+    setSmoothElapsed(elapsed);
+  }, [activeTid, elapsed]);
+
+  useEffect(() => {
+    if (!open || !isPlaying) return;
+    const id = window.setInterval(() => {
+      const snap = lastPollRef.current;
+      const dt = Math.min(0.9, Math.max(0, (performance.now() - snap.ts) / 1000));
+      setSmoothElapsed(snap.elapsed + dt);
+    }, 60);
+    return () => window.clearInterval(id);
+  }, [open, isPlaying]);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = window.setInterval(() => setNowClock(new Date()), 15000);
+    return () => window.clearInterval(id);
+  }, [open]);
+
+  const loadLyricsForTrack = useCallback(async (tid: string, opts?: { refresh?: boolean; q?: string }) => {
+    if (!opts?.refresh && !opts?.q) {
+      const cached = lyricsCacheRef.current.get(tid);
+      if (cached) {
+        setLyricsData(cached);
+        return;
+      }
+    }
+    setLyricsLoading(true);
+    try {
+      const res = await api.musicLyrics(tid, opts);
+      lyricsCacheRef.current.set(tid, res);
+      setLyricsData(res);
+    } catch {
+      setLyricsData(null);
+    } finally {
+      setLyricsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && preferredSkin) {
+      setSkin(preferredSkin);
+    }
+  }, [open, preferredSkin]);
+
+  useEffect(() => {
+    lyricsCacheRef.current.clear();
+  }, [music.coverVer]);
+
+  useEffect(() => {
+    if (!open || !activeTid) return;
+    setSearchOpen(false);
+    setSearchQuery("");
+    void loadLyricsForTrack(activeTid);
+  }, [open, activeTid, music.coverVer, loadLyricsForTrack]);
+
+  // Esc key & Fullscreen sync
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else if (ambientClean) {
+          setAmbientClean(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("fullscreenchange", onFsChange);
+    };
+  }, [open, ambientClean, onClose]);
+
+  const stopMicHardware = useCallback(() => {
+    if (micRafRef.current) {
+      cancelAnimationFrame(micRafRef.current);
+      micRafRef.current = 0;
+    }
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    recorderRef.current = null;
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      micStreamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setMicArmed(false);
+    setMicRecording(false);
+    setMicVu(0);
+    setMicNote(null);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      stopMicHardware();
+    }
+    return () => {
+      stopMicHardware();
+    };
+  }, [open, stopMicHardware]);
+
+  useEffect(() => {
+    return () => {
+      if (micTakeUrl) URL.revokeObjectURL(micTakeUrl);
+    };
+  }, [micTakeUrl]);
+
+  const toggleMicArm = async () => {
+    if (micArmed) {
+      stopMicHardware();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      onError("Microphone capture requires HTTPS or localhost in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      micStreamRef.current = stream;
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      src.connect(analyser);
+      const timeBuf = new Float32Array(analyser.fftSize);
+      setMicArmed(true);
+
+      let frameTick = 0;
+      const meterLoop = () => {
+        if (!micStreamRef.current) return;
+        micRafRef.current = requestAnimationFrame(meterLoop);
+        frameTick++;
+        if (frameTick % 2 !== 0) return;
+        analyser.getFloatTimeDomainData(timeBuf);
+        let sumSq = 0;
+        for (let i = 0; i < timeBuf.length; i++) sumSq += timeBuf[i] * timeBuf[i];
+        const rms = Math.sqrt(sumSq / timeBuf.length);
+        setMicVu(Math.min(100, Math.round(rms * 360)));
+        if (frameTick % 6 === 0) {
+          const hz = detectPitchHz(timeBuf, ctx.sampleRate);
+          setMicNote(hzToNote(hz));
+        }
+      };
+      meterLoop();
+    } catch (e: unknown) {
+      onError(e instanceof Error ? `Mic permission error: ${e.message}` : "Could not open host microphone");
+    }
+  };
+
+  const toggleMicRecord = () => {
+    if (!micStreamRef.current) return;
+    if (micRecording && recorderRef.current) {
+      recorderRef.current.stop();
+      setMicRecording(false);
+      return;
+    }
+    try {
+      recChunksRef.current = [];
+      const rec = new MediaRecorder(micStreamRef.current);
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(recChunksRef.current, { type: rec.mimeType || "audio/webm" });
+        if (blob.size > 256) {
+          const nextUrl = URL.createObjectURL(blob);
+          setMicTakeUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return nextUrl;
+          });
+          onToast("Vocal Karaoke take ready — play back or download below.");
+        }
+      };
+      recorderRef.current = rec;
+      rec.start(250);
+      setMicRecording(true);
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : "Could not start mic recorder");
+    }
+  };
+
+  const adjustOffset = async (deltaOrReset: number, reset = false) => {
+    if (!activeTid) return;
+    const curOff = lyricsData?.offset_s ?? 0;
+    const nextOff = reset ? 0 : Math.round((curOff + deltaOrReset) * 100) / 100;
+    try {
+      const updated = await api.musicLyricsOffset(activeTid, nextOff);
+      lyricsCacheRef.current.set(activeTid, updated);
+      setLyricsData(updated);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleUploadLrc = async (file: File) => {
+    if (!activeTid) return;
+    try {
+      const updated = await api.musicUploadLyrics(activeTid, file);
+      lyricsCacheRef.current.set(activeTid, updated);
+      setLyricsData(updated);
+      onToast(`Loaded custom lyrics (${updated.lines.length} lines).`);
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : "Could not parse .lrc file");
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    if (!stageRef.current) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await stageRef.current.requestFullscreen();
+      }
+    } catch {
+      /* ignore browser block */
+    }
+  };
+
+  // Synchronized line index + deduplicated context + word-by-word sweep calculation
+  const syncView = useMemo(() => {
+    const lines = lyricsData?.lines ?? [];
+    type LItem = { t: number; text: string; translation?: string; verse_key?: string };
+    const empty = {
+      idx: -1,
+      repeatCount: 1,
+      prev2: null as LItem | null,
+      prev1: null as LItem | null,
+      cur: null as string | null,
+      curTranslation: null as string | null,
+      curVerseKey: null as string | null,
+      next1: null as LItem | null,
+      next2: null as LItem | null,
+      linePct: 0,
+      words: [] as string[],
+      litFloat: 0,
+    };
+    if (!lyricsData?.found || lines.length === 0) {
+      return empty;
+    }
+    if (!lyricsData.synced) {
+      const c = lines[0]?.text ?? null;
+      const distinctAfter = lines.filter((ln, j) => j > 0 && ln.text.trim().toLowerCase() !== (c ?? "").trim().toLowerCase());
+      return {
+        idx: 0,
+        repeatCount: 1,
+        prev2: null,
+        prev1: null,
+        cur: c,
+        curTranslation: lines[0]?.translation ?? null,
+        curVerseKey: lines[0]?.verse_key ?? null,
+        next1: distinctAfter[0] ?? null,
+        next2: distinctAfter[1] ?? null,
+        linePct: 100,
+        words: (c ?? "").split(/\s+/).filter(Boolean),
+        litFloat: 999,
+      };
+    }
+    const offset = Number(lyricsData.offset_s ?? 0);
+    const tNow = smoothElapsed + 0.25 + offset;
+    let idx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].t <= tNow) idx = i;
+      else break;
+    }
+    if (idx < 0) {
+      const c = "♪  " + (lines[0]?.text ?? "Intro");
+      return {
+        idx: -1,
+        repeatCount: 1,
+        prev2: null,
+        prev1: null,
+        cur: c,
+        curTranslation: lines[0]?.translation ?? null,
+        curVerseKey: lines[0]?.verse_key ?? null,
+        next1: lines[1] ?? null,
+        next2: lines[2] ?? null,
+        linePct: 0,
+        words: c.split(/\s+/).filter(Boolean),
+        litFloat: 0,
+      };
+    }
+    const curText = lines[idx].text;
+    const curTranslation = lines[idx].translation ?? null;
+    const curVerseKey = lines[idx].verse_key ?? null;
+    const curNorm = curText.trim().toLowerCase();
+    // Collapse back-to-back identical lines in context so the same lyric never appears stacked twice
+    let repeatCount = 1;
+    for (let j = idx - 1; j >= 0 && lines[j].text.trim().toLowerCase() === curNorm; j--) {
+      repeatCount++;
+    }
+    const prevUnique: LItem[] = [];
+    for (let j = idx - 1; j >= 0 && prevUnique.length < 2; j--) {
+      const norm = lines[j].text.trim().toLowerCase();
+      if (!norm || norm === curNorm) continue;
+      if (prevUnique.length > 0 && prevUnique[prevUnique.length - 1].text.trim().toLowerCase() === norm) continue;
+      prevUnique.push(lines[j]);
+    }
+    const nextUnique: LItem[] = [];
+    for (let j = idx + 1; j < lines.length && nextUnique.length < 2; j++) {
+      const norm = lines[j].text.trim().toLowerCase();
+      if (!norm || norm === curNorm) continue;
+      if (nextUnique.length > 0 && nextUnique[nextUnique.length - 1].text.trim().toLowerCase() === norm) continue;
+      nextUnique.push(lines[j]);
+    }
+
+    const curT = lines[idx].t;
+    const nxtT = lines[idx + 1]?.t ?? Math.max(curT + 3.8, dur);
+    const span = Math.max(0.6, nxtT - curT);
+    const linePct = Math.max(0, Math.min(100, ((tNow - curT) / span) * 100));
+    const words = curText.split(/\s+/).filter(Boolean);
+    const litFloat = (linePct / 100) * Math.max(1, words.length);
+    return {
+      idx,
+      repeatCount,
+      prev2: prevUnique[1] ?? null,
+      prev1: prevUnique[0] ?? null,
+      cur: curText,
+      curTranslation,
+      curVerseKey,
+      next1: nextUnique[0] ?? null,
+      next2: nextUnique[1] ?? null,
+      linePct,
+      words,
+      litFloat,
+    };
+  }, [lyricsData, smoothElapsed, dur]);
+
+  if (!open) return null;
+
+  const isViralPaper =
+    skin === "viral_flash" &&
+    !isInterludeLine(syncView.cur) &&
+    ((syncView.words.length > 0 && syncView.words.length <= 2) || (syncView.idx >= 0 && syncView.idx % 4 === 3));
+
+  return (
+    <div
+      ref={stageRef}
+      className={`fixed inset-0 z-[130] flex flex-col overflow-hidden select-none transition-colors duration-300 ${
+        skin === "viral_flash"
+          ? isViralPaper
+            ? "ks-viral-paper"
+            : "ks-viral-noir"
+          : skin === "ambient_night"
+            ? "bg-[#040306] text-white"
+            : skin === "retro_vinyl"
+              ? "bg-[#110a06] text-white"
+              : skin === "quran_noor"
+                ? "bg-[#050d0c] text-white"
+                : skin === "lyric_web"
+                  ? "bg-[#05060c] text-white"
+                  : "bg-[#07080e] text-white"
+      }`}
+    >
+      {/* Dynamic Skin Backdrops */}
+      {coverUrl && (skin === "apple_glow" || skin === "neon_karaoke" || skin === "liquid_ink") && (
+        <div
+          className="pointer-events-none absolute inset-0 scale-115 bg-cover bg-center transition-all duration-1000"
+          style={{
+            backgroundImage: `url("${coverUrl}")`,
+            filter:
+              skin === "apple_glow"
+                ? "blur(74px) saturate(195%) brightness(0.36)"
+                : skin === "neon_karaoke"
+                  ? "blur(76px) saturate(220%) brightness(0.26)"
+                  : "blur(88px) saturate(175%) brightness(0.24)",
+          }}
+          aria-hidden="true"
+        />
+      )}
+      {!coverUrl && skin !== "ambient_night" && skin !== "quran_noor" && skin !== "viral_flash" && skin !== "lyric_web" && (
+        <div className="pointer-events-none absolute inset-0 opacity-45" style={{ background: gradient }} aria-hidden="true" />
+      )}
+      {skin === "lyric_web" && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(circle at 50% 48%, rgba(56, 189, 248, ${(0.09 + lowEnergy * 0.16).toFixed(2)}) 0%, rgba(168, 85, 247, ${(0.06 + midEnergy * 0.12).toFixed(2)}) 45%, rgba(4, 5, 11, 0.98) 85%)`,
+          }}
+          aria-hidden="true"
+        />
+      )}
+      {skin === "neon_karaoke" && (
+        <div
+          className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+          style={{
+            background: `radial-gradient(circle at 50% 52%, rgba(56, 189, 248, ${(0.12 + lowEnergy * 0.34).toFixed(2)}) 0%, rgba(232, 121, 249, ${(0.08 + midEnergy * 0.24).toFixed(2)}) 42%, transparent 74%)`,
+          }}
+          aria-hidden="true"
+        />
+      )}
+      {skin === "quran_noor" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 50% 42%, rgba(245, 196, 81, ${(0.14 + midEnergy * 0.14).toFixed(2)}) 0%, rgba(16, 85, 72, 0.24) 44%, rgba(4, 11, 12, 0.96) 85%)`,
+            }}
+            aria-hidden="true"
+          />
+          {/* Subtle 8-Point Sacred Geometric Star Watermark */}
+          <svg
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[540px] h-[540px] opacity-[0.045] ks-noor-spin"
+            viewBox="0 0 200 200"
+            fill="none"
+            stroke="#fbbf24"
+            strokeWidth="0.7"
+            aria-hidden="true"
+          >
+            <rect x="42" y="42" width="116" height="116" />
+            <rect x="42" y="42" width="116" height="116" transform="rotate(45 100 100)" />
+            <circle cx="100" cy="100" r="82" />
+            <circle cx="100" cy="100" r="58" />
+          </svg>
+          <AmbientMotesCanvas mode="noor" energy={midEnergy} active={open} />
+        </>
+      )}
+      {skin === "liquid_ink" && (
+        <AmbientMotesCanvas mode="bokeh" energy={lowEnergy} active={open} />
+      )}
+      {skin === "retro_vinyl" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                "radial-gradient(circle at 26% 50%, rgba(245, 158, 11, 0.20) 0%, transparent 52%), radial-gradient(circle at 78% 45%, rgba(217, 119, 6, 0.10) 0%, transparent 58%)",
+            }}
+            aria-hidden="true"
+          />
+          <AmbientMotesCanvas mode="amber" energy={lowEnergy} active={open} />
+        </>
+      )}
+
+      {/* Hidden LRC File Picker */}
+      <input
+        ref={lrcFileRef}
+        type="file"
+        accept=".lrc,.txt"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void handleUploadLrc(f);
+        }}
+        style={{ display: "none" }}
+      />
+
+      {/* Ambient Clean Reveal Corner Pill */}
+      {ambientClean && (
+        <div className="absolute top-4 right-4 z-30 flex items-center gap-2 opacity-25 hover:opacity-100 transition-opacity">
+          <button
+            type="button"
+            onClick={() => setAmbientClean(false)}
+            className="rounded-full border border-white/25 bg-black/65 backdrop-blur-xl px-3 py-1.5 text-[11px] font-mono text-white cursor-pointer"
+          >
+            Show Stage Controls
+          </button>
+        </div>
+      )}
+
+      {/* Top Glass HUD Bar */}
+      {!ambientClean && (
+        <header className="relative z-20 flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-3 border-b border-white/[0.08] bg-black/45 backdrop-blur-2xl text-white">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="h-10 w-10 rounded-xl overflow-hidden border border-white/20 flex items-center justify-center shrink-0 shadow-lg"
+              style={{ background: !coverUrl ? gradient : undefined }}
+            >
+              {coverUrl ? <img src={coverUrl} alt="" className="h-full w-full object-cover" /> : <Music size={16} className="text-white/70" />}
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white truncate max-w-[260px] sm:max-w-[380px]">{title}</div>
+              <div className="text-[11px] font-mono text-white/55 truncate">
+                {artist} · {lyricsData?.synced ? `${lyricsData.lines.length} synced lines` : lyricsData?.found ? "Plain lyrics" : "No lyrics yet"}
+                {lyricsData?.offset_s ? ` · Offset ${lyricsData.offset_s > 0 ? "+" : ""}${lyricsData.offset_s}s` : ""}
+              </div>
+            </div>
+          </div>
+
+          {/* 6 Skin Switcher Pills */}
+          <div className="flex items-center gap-1 flex-wrap">
+            {KARAOKE_SKINS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => setSkin(s.key)}
+                title={s.desc}
+                className={`rounded-full px-2.5 py-1 text-[10.5px] font-mono font-semibold border transition cursor-pointer ${
+                  skin === s.key
+                    ? "border-sky-300/60 bg-sky-400/20 text-white shadow-[0_0_12px_rgba(56,189,248,0.28)]"
+                    : "border-white/12 bg-white/[0.05] text-white/65 hover:text-white hover:bg-white/[0.1]"
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Stage Utility Actions */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAmbientClean(true)}
+              title="Clean Background Display Mode (hide HUD for desk/TV speaker vibe)"
+              className="nova-btn h-8 px-2.5 text-[11px] rounded-full"
+            >
+              <EyeOff size={13} /> Clean
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
+              className="nova-btn h-8 px-2.5 text-[11px] rounded-full"
+            >
+              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close Karaoke Stage (Esc)"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/10 text-white/80 hover:bg-rose-500/30 hover:text-white cursor-pointer"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Center Choreographed Lyric / Quran Verse Stage */}
+      <main className="relative z-10 flex-1 min-h-0 flex items-center justify-center px-4 sm:px-10 py-4 overflow-hidden">
+        {skin === "viral_flash" ? (
+          /* Viral Flash — High-Contrast Noir <-> Cream Paper Editorial Serif Flip (Instagram / TikTok Kinetic Edit) */
+          <div className="w-full max-w-5xl flex flex-col items-center justify-center text-center px-4 space-y-6">
+            {isInterludeLine(syncView.cur) ? (
+              <div className="ks-interlude-dots py-8">
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              (() => {
+                const rawLine = syncView.cur ?? title;
+                const isAr = isArabicText(rawLine);
+                const ws = rawLine.split(/\s+/).filter(Boolean);
+                // Group into dramatic 1-3 stacked theatrical lines (e.g., "AND WHEN" / "THE" / "SEASONS" or solo "CHANGE")
+                const rows: string[] = [];
+                if (isAr || ws.length <= 2) {
+                  rows.push(rawLine);
+                } else if (ws.length <= 5) {
+                  rows.push(ws.slice(0, 2).join(" "));
+                  if (ws.length >= 4) {
+                    rows.push(ws.slice(2, ws.length - 1).join(" "));
+                    rows.push(ws[ws.length - 1]);
+                  } else {
+                    rows.push(ws.slice(2).join(" "));
+                  }
+                } else {
+                  const third = Math.ceil(ws.length / 3);
+                  rows.push(ws.slice(0, third).join(" "));
+                  rows.push(ws.slice(third, third * 2).join(" "));
+                  rows.push(ws.slice(third * 2).join(" "));
+                }
+                return (
+                  <div
+                    key={`${syncView.idx}-${rawLine}`}
+                    dir="auto"
+                    className={`ks-viral-punch flex flex-col items-center gap-1 sm:gap-2 ${
+                      isAr
+                        ? "ks-arabic-script text-5xl sm:text-7xl font-bold leading-[1.7]"
+                        : `ks-viral-font uppercase font-black tracking-[-0.02em] leading-[0.94] ${
+                            ws.length <= 2
+                              ? "text-6xl sm:text-8xl md:text-[118px]"
+                              : "text-4xl sm:text-7xl md:text-[84px]"
+                          }`
+                    } ${isViralPaper ? "ks-viral-chroma-dark text-[#0b0b0c]" : "ks-viral-chroma-light text-[#f7f5f0]"}`}
+                  >
+                    {rows.map((r, ri) => (
+                      <span
+                        key={ri}
+                        style={{
+                          transform:
+                            !isAr && rows.length >= 2
+                              ? `scaleX(${(1.03 - Math.abs(ri - (rows.length - 1) / 2) * 0.03).toFixed(3)})`
+                              : undefined,
+                        }}
+                      >
+                        {r}
+                      </span>
+                    ))}
+                  </div>
+                );
+              })()
+            )}
+
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className={`text-xs sm:text-sm font-mono tracking-[0.2em] uppercase transition bg-transparent border-0 cursor-pointer max-w-2xl truncate ${
+                  isViralPaper
+                    ? "text-black/35 hover:text-black/75"
+                    : "text-white/28 hover:text-white/70"
+                }`}
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "lyric_web" ? (
+          /* Lyric Web — Disassembled Word Constellation & Spider-Web Canvas */
+          <LyricWebStage
+            words={syncView.words}
+            fullText={syncView.cur ?? title}
+            litFloat={syncView.litFloat}
+            energy={lowEnergy + midEnergy * 0.6}
+            lineKey={`${syncView.idx}-${syncView.cur ?? title}`}
+            isPlaying={isPlaying}
+            nextText={syncView.next1?.text ?? null}
+            onSeekNext={syncView.next1 ? () => syncView.next1 && void music.seekTo(syncView.next1.t) : undefined}
+          />
+        ) : skin === "quran_noor" ? (
+          /* Noor · Verse — Sacred Quran / Arabic Calligraphy & Serene Poetry Sanctuary */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-3">
+            <div className="inline-flex items-center gap-2.5 rounded-full border border-amber-300/20 bg-amber-400/[0.06] px-4 py-1 text-[11px] font-mono tracking-[0.22em] uppercase text-amber-200/75">
+              <span className="text-amber-300/90">❖</span>
+              <span className="truncate max-w-[280px]">
+                {title}
+                {syncView.curVerseKey ? ` · ${syncView.curVerseKey}` : ""}
+              </span>
+              <span className="text-amber-300/90">❖</span>
+            </div>
+
+            {lyricsLoading && !lyricsData ? (
+              <div className="text-xl text-amber-100/55 animate-pulse font-serif">Preparing verses…</div>
+            ) : (
+              <>
+                {syncView.prev1 && (
+                  <button
+                    type="button"
+                    dir="auto"
+                    onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                    className={`ks-ctx-near max-w-3xl text-amber-100/38 hover:text-amber-100/80 bg-transparent border-0 cursor-pointer ${
+                      isArabicText(syncView.prev1.text)
+                        ? "ks-arabic-script text-2xl sm:text-3xl leading-[1.8]"
+                        : "font-serif text-lg sm:text-xl"
+                    }`}
+                  >
+                    {syncView.prev1.text}
+                  </button>
+                )}
+
+                {isInterludeLine(syncView.cur) ? (
+                  <div className="ks-interlude-dots ks-interlude-dots--gold py-6" aria-label="Recitation pause">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                ) : (
+                  <div className="space-y-3 max-w-4xl">
+                    <div
+                      key={`${syncView.idx}-${syncView.cur}`}
+                      dir="auto"
+                      className={`ks-verse-bloom text-amber-50 drop-shadow-[0_0_36px_rgba(251,191,36,0.34)] ${
+                        isArabicText(syncView.cur ?? title)
+                          ? "ks-arabic-script text-4xl sm:text-5xl md:text-[58px] font-bold leading-[1.85] py-1"
+                          : "font-serif text-3xl sm:text-5xl font-semibold leading-[1.35] tracking-tight"
+                      }`}
+                    >
+                      {syncView.cur ?? title}
+                    </div>
+                    {syncView.curTranslation && (
+                      <p className="mx-auto max-w-3xl text-sm sm:text-lg font-serif text-amber-100/80 leading-relaxed">
+                        {syncView.curTranslation}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 opacity-45" aria-hidden="true">
+                  <span className="h-[1px] w-16 bg-gradient-to-r from-transparent to-amber-300/80" />
+                  <span className="text-amber-300 text-xs">✦</span>
+                  <span className="h-[1px] w-16 bg-gradient-to-l from-transparent to-amber-300/80" />
+                </div>
+
+                {syncView.next1 && (
+                  <button
+                    type="button"
+                    dir="auto"
+                    onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                    className={`ks-ctx-near max-w-3xl text-amber-100/48 hover:text-amber-50 bg-transparent border-0 cursor-pointer ${
+                      isArabicText(syncView.next1.text)
+                        ? "ks-arabic-script text-2xl sm:text-3xl leading-[1.8]"
+                        : "font-serif text-lg sm:text-2xl"
+                    }`}
+                  >
+                    {syncView.next1.text}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        ) : skin === "retro_vinyl" ? (
+          /* Amber Vinyl — Clean Candlelight Turntable (Zero VU Meters!) + Blurred-Depth Serif River */
+          <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
+            <div className="md:col-span-5 flex flex-col items-center gap-4">
+              <div className={`relative w-64 h-64 sm:w-80 sm:h-80 flex items-center justify-center ${isPlaying ? "is-playing" : ""}`}>
+                <div
+                  className="pointer-events-none absolute -inset-4 rounded-full opacity-55 transition-transform duration-300"
+                  style={{
+                    background: "radial-gradient(circle, rgba(245,158,11,0.22) 0%, transparent 68%)",
+                    transform: `scale(${(1 + lowEnergy * 0.08).toFixed(3)})`,
+                  }}
+                />
+                <div className="fmp-vinyl-disc ks-vinyl-big">
+                  <div className="fmp-vinyl-inner ks-vinyl-inner-big" style={{ background: coverUrl ? "#111" : gradient }}>
+                    {coverUrl && <img src={coverUrl} alt="" className="fmp-vinyl-img" />}
+                    <div className="fmp-vinyl-center-dot" />
+                  </div>
+                </div>
+                <div className="fmp-vinyl-arm" style={{ right: -12, top: -6 }}>
+                  <svg width="132" height="198" viewBox="0 0 120 180" style={{ overflow: "visible" }}>
+                    <defs>
+                      <linearGradient id="ksSilverArm" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor="#ffffff" />
+                        <stop offset="35%" stopColor="#c4c4cc" />
+                        <stop offset="75%" stopColor="#71717a" />
+                        <stop offset="100%" stopColor="#27272a" />
+                      </linearGradient>
+                    </defs>
+                    <rect x="76" y="6" width="14" height="10" rx="2" fill="url(#ksSilverArm)" stroke="#18181b" strokeWidth="0.6" />
+                    <circle cx="83" cy="30" r="14" fill="url(#ksSilverArm)" stroke="#18181b" strokeWidth="1" />
+                    <circle cx="83" cy="30" r="7" fill="#18181b" />
+                    <path d="M 83 30 C 83 62, 50 68, 58 102 C 63 124, 44 142, 34 149" fill="none" stroke="url(#ksSilverArm)" strokeWidth="3.6" strokeLinecap="round" />
+                    <path d="M 34 149 L 26 163 L 17 158 L 25 144 Z" fill="#1e1e22" stroke="#52525b" strokeWidth="0.9" />
+                    <line x1="20" y1="157" x2="22" y2="153" stroke="#f59e0b" strokeWidth="1.2" />
+                  </svg>
+                </div>
+              </div>
+              <div className="text-center">
+                <div className="font-serif text-base font-semibold text-amber-50/90">{title}</div>
+                <div className="font-mono text-[11px] text-amber-200/45">{artist}</div>
+              </div>
+            </div>
+
+            <div className="md:col-span-7 space-y-5 text-center md:text-left px-2">
+              {syncView.prev1 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                  className={`ks-ctx-near block w-full text-amber-200/40 hover:text-amber-100/85 bg-transparent border-0 cursor-pointer text-center md:text-left ${
+                    isArabicText(syncView.prev1.text) ? "ks-arabic-script text-2xl leading-[1.7]" : "font-serif text-lg sm:text-xl"
+                  }`}
+                >
+                  {syncView.prev1.text}
+                </button>
+              )}
+              {isInterludeLine(syncView.cur) ? (
+                <div className="ks-interlude-dots ks-interlude-dots--gold justify-center md:justify-start py-4">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              ) : (
+                <div
+                  key={`${syncView.idx}-${syncView.cur}`}
+                  dir="auto"
+                  className={`ks-editorial-in text-amber-50 drop-shadow-[0_6px_28px_rgba(251,146,60,0.42)] ${
+                    isArabicText(syncView.cur ?? title)
+                      ? "ks-arabic-script text-4xl sm:text-5xl font-bold leading-[1.85]"
+                      : "font-serif text-3xl sm:text-5xl font-bold leading-tight"
+                  }`}
+                >
+                  {isArabicText(syncView.cur ?? title)
+                    ? syncView.cur ?? title
+                    : (syncView.words.length ? syncView.words : [title]).map((w, wi) => (
+                        <span
+                          key={`${wi}-${w}`}
+                          className="ks-word-glide inline-block mr-[0.26em]"
+                          style={{ animationDelay: `${Math.min(wi * 45, 360)}ms` }}
+                        >
+                          {w}
+                        </span>
+                      ))}
+                </div>
+              )}
+              {syncView.next1 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                  className={`ks-ctx-near block w-full text-amber-200/52 hover:text-amber-50 bg-transparent border-0 cursor-pointer text-center md:text-left ${
+                    isArabicText(syncView.next1.text) ? "ks-arabic-script text-2xl leading-[1.7]" : "font-serif text-lg sm:text-2xl"
+                  }`}
+                >
+                  {syncView.next1.text}
+                </button>
+              )}
+              {syncView.next2 && (
+                <p
+                  dir="auto"
+                  className={`ks-ctx-far text-amber-200/28 ${
+                    isArabicText(syncView.next2.text) ? "ks-arabic-script text-xl" : "font-serif text-sm sm:text-base"
+                  }`}
+                >
+                  {syncView.next2.text}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : skin === "ambient_night" ? (
+          /* After Hours — A24 Late-Night Cinema Subtitles with Slow Letter-Space Breathe */
+          <div className="w-full max-w-4xl text-center space-y-8 px-4">
+            <div className="inline-flex items-center gap-3 rounded-full border border-rose-400/20 bg-rose-500/[0.08] px-4 py-1 font-mono text-[11px] tracking-[0.26em] uppercase text-rose-200/65">
+              <span>{nowClock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+              <span className="opacity-35">·</span>
+              <span className="truncate max-w-[260px]">{title}</span>
+            </div>
+
+            {isInterludeLine(syncView.cur) ? (
+              <div className="ks-interlude-dots py-5">
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              <div
+                key={`${syncView.idx}-${syncView.cur}`}
+                dir="auto"
+                className={`ks-cinema-breathe text-white/95 drop-shadow-[0_0_32px_rgba(251,113,133,0.28)] ${
+                  isArabicText(syncView.cur ?? title)
+                    ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.9]"
+                    : "text-3xl sm:text-5xl font-light leading-snug"
+                }`}
+              >
+                {syncView.cur ?? title}
+              </div>
+            )}
+
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className={`ks-ctx-near text-rose-100/32 hover:text-rose-100/75 bg-transparent border-0 cursor-pointer ${
+                  isArabicText(syncView.next1.text) ? "ks-arabic-script text-2xl" : "text-base sm:text-xl font-light"
+                }`}
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+            <div className="mx-auto w-60 h-[2px] rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-rose-500/80 via-fuchsia-400/80 to-amber-300/80 transition-all duration-200"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        ) : skin === "apple_glow" ? (
+          /* XO Velvet — User's Favorite Split Layout + Spring Blur-to-Focus Word Choreography */
+          <div className="w-full max-w-6xl grid grid-cols-1 md:grid-cols-12 gap-8 lg:gap-12 items-center">
+            <div className="md:col-span-5 flex flex-col items-center gap-4">
+              <div
+                className="relative w-56 h-56 sm:w-72 sm:h-72 rounded-3xl overflow-hidden border border-white/25 shadow-[0_32px_90px_rgba(0,0,0,0.82)] transition-transform duration-300"
+                style={{
+                  transform: `scale(${(1 + lowEnergy * 0.04).toFixed(3)})`,
+                  background: !coverUrl ? gradient : undefined,
+                }}
+              >
+                {coverUrl ? (
+                  <img src={coverUrl} alt={title} className="h-full w-full object-cover" />
+                ) : (
+                  <div className="h-full w-full flex items-center justify-center">
+                    <Music size={56} className="text-white/55" />
+                  </div>
+                )}
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    boxShadow: `inset 0 0 46px rgba(244, 63, 94, ${(0.16 + lowEnergy * 0.34).toFixed(2)})`,
+                  }}
+                />
+              </div>
+              <div className="text-center">
+                <div className="text-lg font-bold text-white tracking-tight">{title}</div>
+                <div className="text-xs font-mono text-white/55">{artist}</div>
+              </div>
+            </div>
+
+            <div className="md:col-span-7 flex flex-col justify-center space-y-5 text-center md:text-left px-2">
+              {syncView.prev2 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.prev2 && void music.seekTo(syncView.prev2.t)}
+                  className={`ks-ctx-far text-white/24 hover:text-white/70 text-center md:text-left bg-transparent border-0 cursor-pointer truncate ${
+                    isArabicText(syncView.prev2.text) ? "ks-arabic-script text-xl" : "text-sm sm:text-base"
+                  }`}
+                >
+                  {syncView.prev2.text}
+                </button>
+              )}
+              {syncView.prev1 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                  className={`ks-ctx-near font-medium text-white/40 hover:text-white/85 text-center md:text-left bg-transparent border-0 cursor-pointer ${
+                    isArabicText(syncView.prev1.text) ? "ks-arabic-script text-2xl sm:text-3xl leading-[1.7]" : "text-lg sm:text-2xl"
+                  }`}
+                >
+                  {syncView.prev1.text}
+                </button>
+              )}
+
+              {lyricsLoading && !lyricsData ? (
+                <div className="text-xl text-white/50 animate-pulse font-mono">Syncing live lyrics…</div>
+              ) : isInterludeLine(syncView.cur) ? (
+                <div className="ks-interlude-dots justify-center md:justify-start py-4" aria-label="Instrumental interlude">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              ) : (
+                <div
+                  key={`${syncView.idx}-${syncView.cur}`}
+                  dir="auto"
+                  className={`text-white drop-shadow-[0_6px_34px_rgba(244,114,182,0.40)] ${
+                    isArabicText(syncView.cur ?? title)
+                      ? "ks-verse-bloom ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85]"
+                      : "text-3xl sm:text-5xl font-black tracking-tight leading-[1.12] flex flex-wrap justify-center md:justify-start gap-x-3 gap-y-1"
+                  }`}
+                >
+                  {isArabicText(syncView.cur ?? title)
+                    ? syncView.cur ?? title
+                    : (syncView.words.length ? syncView.words : [title]).map((w, wi) => (
+                        <span
+                          key={`${wi}-${w}`}
+                          className="ks-word-glide"
+                          style={{ animationDelay: `${Math.min(wi * 40, 340)}ms` }}
+                        >
+                          {w}
+                        </span>
+                      ))}
+                  {syncView.repeatCount > 1 && (
+                    <span className="self-center rounded-full border border-white/20 bg-white/10 px-2 py-0.5 text-xs font-mono font-bold text-rose-200">
+                      ×{syncView.repeatCount}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {syncView.next1 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                  className={`ks-ctx-near font-semibold text-white/52 hover:text-white text-center md:text-left bg-transparent border-0 cursor-pointer ${
+                    isArabicText(syncView.next1.text) ? "ks-arabic-script text-2xl sm:text-3xl leading-[1.7]" : "text-xl sm:text-3xl"
+                  }`}
+                >
+                  {syncView.next1.text}
+                </button>
+              )}
+              {syncView.next2 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.next2 && void music.seekTo(syncView.next2.t)}
+                  className={`ks-ctx-far text-white/26 hover:text-white/68 text-center md:text-left bg-transparent border-0 cursor-pointer truncate ${
+                    isArabicText(syncView.next2.text) ? "ks-arabic-script text-xl" : "text-sm sm:text-lg"
+                  }`}
+                >
+                  {syncView.next2.text}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : skin === "liquid_ink" ? (
+          /* Liquid Ink — 3D Perspective Elastic Word Choreography over Floating Bokeh */
+          <div className="w-full max-w-5xl flex flex-col items-center text-center space-y-6 px-3">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className={`ks-ctx-near max-w-3xl text-white/34 hover:text-white/75 bg-transparent border-0 cursor-pointer ${
+                  isArabicText(syncView.prev1.text) ? "ks-arabic-script text-2xl" : "text-lg sm:text-2xl font-medium"
+                }`}
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+
+            {isInterludeLine(syncView.cur) ? (
+              <div className="ks-interlude-dots py-6">
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              <div
+                key={`${syncView.idx}-${syncView.cur}`}
+                dir="auto"
+                style={{ perspective: "800px" }}
+                className={`max-w-5xl ${
+                  isArabicText(syncView.cur ?? title)
+                    ? "ks-verse-bloom ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.9] bg-gradient-to-r from-white via-rose-100 to-sky-100 bg-clip-text text-transparent"
+                    : "text-4xl sm:text-6xl md:text-7xl font-black tracking-tighter leading-[1.06] flex flex-wrap justify-center gap-x-4 gap-y-2"
+                }`}
+              >
+                {isArabicText(syncView.cur ?? title)
+                  ? syncView.cur ?? title
+                  : (syncView.words.length ? syncView.words : [title]).map((w, wi) => {
+                      const focal = wi === syncView.words.length - 1 || wi % 4 === 2;
+                      return (
+                        <span
+                          key={`${wi}-${w}`}
+                          className={`ks-word-ink ${
+                            focal
+                              ? "bg-gradient-to-r from-rose-300 via-fuchsia-200 to-sky-300 bg-clip-text text-transparent italic"
+                              : "text-white drop-shadow-[0_8px_30px_rgba(255,255,255,0.22)]"
+                          }`}
+                          style={{ animationDelay: `${Math.min(wi * 52, 420)}ms` }}
+                        >
+                          {w}
+                        </span>
+                      );
+                    })}
+              </div>
+            )}
+
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className={`ks-ctx-near max-w-3xl text-white/48 hover:text-white bg-transparent border-0 cursor-pointer ${
+                  isArabicText(syncView.next1.text) ? "ks-arabic-script text-2xl" : "text-xl sm:text-3xl font-semibold"
+                }`}
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+
+            {/* Sleek Minimal Floating Track Badge */}
+            <div className="pt-3 flex items-center gap-2.5 rounded-full border border-white/12 bg-white/[0.05] backdrop-blur-xl px-3.5 py-1.5">
+              {coverUrl && <img src={coverUrl} alt="" className="h-5 w-5 rounded-full object-cover" />}
+              <span className="text-[11px] font-semibold text-white/80 max-w-[180px] truncate">{title}</span>
+              <span className="text-[10px] font-mono text-white/40 max-w-[140px] truncate">{artist}</span>
+            </div>
+          </div>
+        ) : (
+          /* Neon Pulse — Elastic Word-by-Word Karaoke Wave */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-2">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className={`ks-ctx-near text-white/36 hover:text-white/75 max-w-3xl bg-transparent border-0 cursor-pointer ${
+                  isArabicText(syncView.prev1.text) ? "ks-arabic-script text-2xl" : "text-lg sm:text-2xl font-medium"
+                }`}
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+
+            {isInterludeLine(syncView.cur) ? (
+              <div className="ks-interlude-dots py-5">
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : isArabicText(syncView.cur ?? title) ? (
+              <div
+                key={`${syncView.idx}-${syncView.cur}`}
+                dir="rtl"
+                className="ks-verse-bloom ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85] text-white drop-shadow-[0_0_28px_rgba(103,232,249,0.55)]"
+              >
+                {syncView.cur ?? title}
+              </div>
+            ) : (
+              <div
+                key={`${syncView.idx}-${syncView.cur}`}
+                className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-2 max-w-4xl text-3xl sm:text-5xl md:text-6xl font-black tracking-tight leading-[1.15]"
+              >
+                {(syncView.words.length ? syncView.words : [title]).map((w, wi) => {
+                  const activeIdx = Math.min(syncView.words.length - 1, Math.floor(syncView.litFloat));
+                  const cls =
+                    wi === activeIdx && isPlaying
+                      ? "ks-word-active"
+                      : wi <= syncView.litFloat
+                        ? "ks-word-lit"
+                        : "ks-word-dim";
+                  return (
+                    <span key={`${wi}-${w}`} className={cls}>
+                      {w}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className={`ks-ctx-near text-white/52 hover:text-white max-w-3xl bg-transparent border-0 cursor-pointer ${
+                  isArabicText(syncView.next1.text) ? "ks-arabic-script text-2xl" : "text-xl sm:text-3xl font-semibold"
+                }`}
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+            {syncView.next2 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next2 && void music.seekTo(syncView.next2.t)}
+                className={`ks-ctx-far text-white/24 hover:text-white/60 max-w-2xl truncate bg-transparent border-0 cursor-pointer ${
+                  isArabicText(syncView.next2.text) ? "ks-arabic-script text-xl" : "text-sm sm:text-lg"
+                }`}
+              >
+                {syncView.next2.text}
+              </button>
+            )}
+
+            {/* Laser Wing Spectrum Ribbon */}
+            <div className="flex items-center justify-center gap-1.5 h-8 pt-2" aria-hidden="true">
+              {bands.map((b, bi) => (
+                <span
+                  key={bi}
+                  className="w-1.5 rounded-full bg-gradient-to-t from-sky-400 via-cyan-300 to-fuchsia-400 transition-all duration-75 shadow-[0_0_10px_rgba(56,189,248,0.55)]"
+                  style={{ height: `${isPlaying ? Math.max(16, b) : 16}%` }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Dock: Host-Mic Singing HUD + Lyric Sync Tools + Comfort EQ + Transport */}
+      {!ambientClean && (
+        <footer className="relative z-20 border-t border-white/[0.08] bg-black/55 backdrop-blur-2xl px-4 sm:px-6 py-3 space-y-2.5 text-white">
+          {/* Row 1: Host-Mic Singing Engine + Lyrics Sync & LRCLIB Tools */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Live Host Mic Karaoke Studio */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => void toggleMicArm()}
+                className={`nova-btn h-8 px-3 text-[11px] rounded-full ${
+                  micArmed ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-100" : ""
+                }`}
+                title="Enable laptop/phone microphone with acoustic echo cancellation to monitor your singing pitch & record takes"
+              >
+                {micArmed ? <Mic size={13} /> : <MicOff size={13} />}
+                {micArmed ? "Mic Live" : "Sing Mic"}
+              </button>
+
+              {micArmed && (
+                <>
+                  <div className="flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1">
+                    <div className="w-20 h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-rose-400 transition-all duration-75"
+                        style={{ width: `${micVu}%` }}
+                      />
+                    </div>
+                    <span className="font-mono text-[10.5px] font-bold text-sky-200 min-w-[28px] text-center">
+                      {micNote ?? "—"}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={toggleMicRecord}
+                    className={`nova-btn h-8 px-3 text-[11px] rounded-full ${
+                      micRecording ? "border-rose-400/70 bg-rose-500/30 text-rose-100 animate-pulse" : ""
+                    }`}
+                  >
+                    {micRecording ? <Square size={11} /> : <Sparkles size={12} />}
+                    {micRecording ? "Stop Take" : "Rec Vocal"}
+                  </button>
+                </>
+              )}
+
+              {micTakeUrl && (
+                <div className="flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/12 px-2.5 py-0.5">
+                  <audio controls src={micTakeUrl} className="h-6 w-40" />
+                  <a
+                    href={micTakeUrl}
+                    download={`karaoke_${title.replace(/[^a-z0-9]+/gi, "_").slice(0, 32)}.webm`}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-mono text-sky-200 hover:text-white"
+                    title="Download vocal take"
+                  >
+                    <Download size={12} /> Save
+                  </a>
+                </div>
+              )}
+            </div>
+
+            {/* Lyric Sync Offset + LRCLIB Search + Upload .LRC */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {activeTid && (
+                <>
+                  <div className="inline-flex items-center rounded-full border border-white/12 bg-white/[0.05] text-[10.5px] font-mono overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => void adjustOffset(-0.5)}
+                      className="px-2 py-1 hover:bg-white/10 cursor-pointer"
+                      title="Delay/advance lyrics -0.5s"
+                    >
+                      -0.5s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void adjustOffset(0, true)}
+                      className="px-2 py-1 border-x border-white/10 text-sky-200 hover:bg-white/10 cursor-pointer"
+                      title="Reset lyric sync offset to 0s"
+                    >
+                      <RotateCcw size={10} className="inline mr-1" />
+                      {(lyricsData?.offset_s ?? 0) === 0
+                        ? "Sync 0s"
+                        : `${(lyricsData?.offset_s ?? 0) > 0 ? "+" : ""}${lyricsData?.offset_s}s`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void adjustOffset(0.5)}
+                      className="px-2 py-1 hover:bg-white/10 cursor-pointer"
+                      title="Shift lyrics +0.5s"
+                    >
+                      +0.5s
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen((o) => !o)}
+                    className="nova-btn h-7 px-2.5 text-[10.5px] rounded-full"
+                    title="Re-search LRCLIB if song title/intro missed"
+                  >
+                    <Search size={11} /> Search Lyrics
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => lrcFileRef.current?.click()}
+                    className="nova-btn h-7 px-2.5 text-[10.5px] rounded-full"
+                    title="Upload custom .lrc or .txt lyrics"
+                  >
+                    <Upload size={11} /> .LRC
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {searchOpen && activeTid && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void loadLyricsForTrack(activeTid, { refresh: true, q: searchQuery || title });
+                setSearchOpen(false);
+              }}
+              className="flex items-center gap-2 max-w-md ml-auto"
+            >
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={`Search LRCLIB (e.g. ${title})`}
+                className="flex-1 rounded-full border border-sky-400/40 bg-black/55 px-3 py-1 text-xs text-white focus:outline-none"
+              />
+              <button type="submit" className="nova-btn h-7 px-3 text-[11px] rounded-full">
+                <RefreshCw size={11} /> Match
+              </button>
+            </form>
+          )}
+
+          {/* Row 2: Scrubber + Transport + Comfort EQ Pills + Volume */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Transport + Scrubber */}
+            <div className="flex items-center gap-3 flex-1 min-w-[260px]">
+              <button
+                type="button"
+                onClick={music.toggleShuffle}
+                className={`p-1.5 rounded-full cursor-pointer ${music.shuffleOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
+                title="Shuffle"
+              >
+                <Shuffle size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={music.playPrev}
+                disabled={music.activeTracks.length === 0}
+                className="p-1.5 rounded-full text-white/75 hover:text-white cursor-pointer disabled:opacity-35"
+                title="Previous"
+              >
+                <SkipBack size={16} />
+              </button>
+              <button
+                type="button"
+                disabled={!streamActive || music.busy}
+                onClick={() => void music.togglePlayPause()}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black shadow-lg hover:scale-105 active:scale-95 transition cursor-pointer disabled:opacity-40"
+                title={isPlaying ? "Pause" : "Play"}
+              >
+                {isPlaying ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />}
+              </button>
+              <button
+                type="button"
+                onClick={music.playNext}
+                disabled={music.activeTracks.length === 0}
+                className="p-1.5 rounded-full text-white/75 hover:text-white cursor-pointer disabled:opacity-35"
+                title="Next"
+              >
+                <SkipForward size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={music.toggleRepeat}
+                className={`p-1.5 rounded-full cursor-pointer ${music.repeatOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
+                title="Repeat"
+              >
+                <Repeat size={14} />
+              </button>
+
+              <div className="flex items-center gap-2 flex-1 min-w-[120px]">
+                <span className="font-mono text-[10.5px] text-white/60 num">{formatMusicTime(smoothElapsed)}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={0.2}
+                  disabled={!speaker?.loaded || dur <= 0}
+                  value={pct}
+                  onChange={(e) => {
+                    if (dur > 0) music.seekTo((Number(e.target.value) / 100) * dur);
+                  }}
+                  className="flex-1 accent-sky-400 cursor-pointer"
+                />
+                <span className="font-mono text-[10.5px] text-white/60 num">{formatMusicTime(dur)}</span>
+              </div>
+            </div>
+
+            {/* Comfort Listening / Karaoke Cut EQ Pills */}
+            <div className="flex items-center gap-1 flex-wrap">
+              {COMFORT_MODES.map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => music.changeEq(m.key)}
+                  className={`rounded-full px-2 py-1 text-[9.5px] font-mono font-bold border transition cursor-pointer ${
+                    music.eqMode === m.key
+                      ? "border-[var(--accent)] bg-[rgba(var(--accent-rgb),0.22)] text-white"
+                      : "border-white/10 bg-white/[0.04] text-white/55 hover:text-white"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Volume Capsule */}
+            <div className="flex items-center gap-2 w-36 shrink-0">
+              <button
+                type="button"
+                onClick={() => music.changeVolume(music.volume === 0 ? lastVolRef.current || 80 : 0)}
+                className="text-white/70 hover:text-white cursor-pointer"
+                title={music.volume === 0 ? "Unmute" : "Mute"}
+              >
+                <DynamicSpeakerIcon volume={music.volume} muted={music.volume === 0} size={15} />
+              </button>
+              <div className="fmp-panel-vol-wrap">
+                <div className="fmp-panel-vol-fill" style={{ width: `${music.volume}%` }} />
+                <input
+                  type="range"
+                  className="fmp-panel-vol-slider"
+                  min={0}
+                  max={100}
+                  value={music.volume}
+                  onChange={(e) => music.changeVolume(Number(e.target.value))}
+                />
+              </div>
+            </div>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,70 @@
+name: Build CHARM-S3 iOS IPA (Sideloadly)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Locate iOS project & generate CHARM-S3.xcodeproj
+        id: locate
+        run: |
+          if [ -f "project.yml" ]; then
+            IOS_DIR="."
+          elif [ -f "ios_app/project.yml" ]; then
+            IOS_DIR="ios_app"
+          else
+            FOUND=$(find . -maxdepth 5 -name "project.yml" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "ERROR: project.yml not found!"
+              exit 1
+            fi
+            IOS_DIR=$(dirname "$FOUND")
+          fi
+          echo "ios_dir=$IOS_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using iOS project dir: $IOS_DIR"
+          cd "$IOS_DIR"
+          xcodegen generate
+
+      - name: Build unsigned Release iOS app on Apple Silicon
+        run: |
+          cd "${{ steps.locate.outputs.ios_dir }}"
+          xcodebuild \
+            -project CHARM-S3.xcodeproj \
+            -scheme CHARM-S3 \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package CHARM-S3.ipa for Sideloadly
+        run: |
+          cd "${{ steps.locate.outputs.ios_dir }}"
+          APP_PATH="build/Build/Products/Release-iphoneos/CHARM-S3.app"
+          test -d "$APP_PATH"
+          rm -rf Payload CHARM-S3.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry CHARM-S3.ipa Payload
+          ls -lh CHARM-S3.ipa
+
+      - name: Upload CHARM-S3.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CHARM-S3-iOS-IPA
+          path: ${{ steps.locate.outputs.ios_dir }}/CHARM-S3.ipa
+          retention-days: 30
