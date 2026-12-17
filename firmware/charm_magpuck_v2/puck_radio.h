@@ -429,9 +429,10 @@ static bool startStandaloneRadio(const String &url, const String &title,
   g_puck.radioStartMs = 0;
   uint32_t gen = ++g_radioGen;
 
-  // 8 KB stack (down from 12 KB now that TLS client is heap-allocated only for HTTPS)
+  // 16 KB stack: minimp3's L3_decode + HTTPClient needs ~9-11 KB peak stack;
+  // 8 KB overflowed the stack canary on MP3 streams (causing reboot static + boot chime)!
   BaseType_t ok = xTaskCreatePinnedToCore(
-      radioClientTask, "puckRadio", 8192, (void *)(uintptr_t)gen, 3, &g_radioTaskHandle, 1);
+      radioClientTask, "puckRadio", 16384, (void *)(uintptr_t)gen, 3, &g_radioTaskHandle, 1);
   if (ok != pdPASS) {
     g_puck.radioPlaying = false;
     g_puck.radioBuffering = false;

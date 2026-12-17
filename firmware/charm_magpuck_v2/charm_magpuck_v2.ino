@@ -395,7 +395,7 @@ static String buildTelemetryJson() {
   String j;
   j.reserve(1350);
   j += "{";
-  j += "\"fw\":\"magpuck_v2.3\",";
+  j += "\"fw\":\"magpuck_v2.4\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -480,7 +480,7 @@ static String buildFullStatusJson() {
   j.reserve(tel.length() + 1400);
   j += "{\"standalone\":true,\"connected\":true,\"port\":\"ESP32 Wi-Fi\",\"paused\":false,\"demo\":false,";
   j += "\"status_msg\":\"Standalone ESP32 (" + String(puckStorageName()) + ")\",";
-  j += "\"fw\":\"magpuck_v2.3\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
+  j += "\"fw\":\"magpuck_v2.4\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",\"fps\":" + String(g_cam.measuredFps, 1) + ",";
   j += "\"ir_pwm\":" + String(g_cam.irPwm) + ",\"exp\":" + String(g_cam.exposure) + ",";
   j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
@@ -2361,8 +2361,10 @@ static void pollHardwareShutterButton() {
 // Arduino Entrypoints
 // -----------------------------------------------------------------------------
 void setup() {
-  Serial.setRxBufferSize(65536);
-  Serial.setTxBufferSize(8192);
+  // 16 KB USB RX buffer (down from 64 KB) frees +48 KB of precious internal SRAM
+  // so minimp3, TLS radio, Wi-Fi AP+STA, and BLE all have massive stack & heap headroom!
+  Serial.setRxBufferSize(16384);
+  Serial.setTxBufferSize(4096);
   Serial.begin(921600);
   delay(250);
 

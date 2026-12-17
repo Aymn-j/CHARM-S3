@@ -49,6 +49,8 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var espLastTrackId: String = ""
     private var espLastTitle: String = ""
     private var espLastArtist: String = ""
+    private var espLastDurationS: Double = 0.0
+    private var espPlayStartDate: Date = .distantPast
 
     // Native Video & Timelapse Recording State
     private var videoActive: Bool = false
@@ -119,6 +121,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                 lastEspSeenDate = Date()
                 espStatus = json
                 lock.unlock()
+                WatchBridgeManager.shared.pushStateThrottled()
                 return
             }
         } catch {}
@@ -128,6 +131,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             espConnected = false
         }
         lock.unlock()
+        WatchBridgeManager.shared.pushStateThrottled()
     }
 
     private func startMjpegIntake() {
@@ -236,6 +240,8 @@ final class CharmStudioRouter: @unchecked Sendable {
                 sentryEvents.insert(ev, at: 0)
                 if sentryEvents.count > 12 { sentryEvents = Array(sentryEvents.prefix(12)) }
                 lock.unlock()
+                SentryNotificationManager.shared.postIntruderAlert(reason: reason, jpegData: snapJpeg)
+                WatchBridgeManager.shared.pushStateNow()
             }
         }
     }
@@ -533,7 +539,9 @@ final class CharmStudioRouter: @unchecked Sendable {
             let en = sentryEnabled; let sv = sentrySensitivity; let zv = sentryZone
             let cd = sentryCooldownS; let ch = sentryChime; let sb = sentryShowBoxes
             lock.unlock()
+            if en { SentryNotificationManager.shared.requestPermissionIfNeeded() }
             _ = try? await api.updateSentry(enabled: en, sensitivity: sv, zone: zv, cooldownS: cd, chime: ch, showBoxes: sb)
+            WatchBridgeManager.shared.pushStateNow()
             return .json(["sentry": sentryStatusJSON()])
         }
         if path == "/api/sentry/clear" && method == "POST" {
@@ -598,16 +606,22 @@ final class CharmStudioRouter: @unchecked Sendable {
                         }
                         PhoneMusicVault.shared.stopAll()
                         CharmLocalHTTPServer.shared.ensureLanAudioRelayReady()
+                        let lecList = PhoneLectureVault.shared.listLectures()
+                        let lecMeta = lecList.first(where: { ($0["id"] as? String) == lid })
+                        let lecTitle = (lecMeta?["title"] as? String) ?? lid
+                        let lecDur = (lecMeta?["duration_s"] as? Double) ?? 0.0
                         let enc = lid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? lid
                         let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/lecture/\(enc)"
                         _ = try? await api.setVolume(vol)
                         do {
-                            _ = try await api.playRadio(url: streamUrl, name: lid, trackId: lid, artist: "Voice Note")
+                            _ = try await api.playRadio(url: streamUrl, name: lecTitle, trackId: lid, artist: "Voice Note")
                             lock.lock()
                             espSpeakerStreaming = true
                             espLastTrackId = lid
-                            espLastTitle = lid
+                            espLastTitle = lecTitle
                             espLastArtist = "Voice Note"
+                            espLastDurationS = lecDur
+                            espPlayStartDate = Date()
                             lock.unlock()
                             return .json(["speaker": activeSpeakerStatusJSON()])
                         } catch {
@@ -707,6 +721,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                 let meta = PhoneMusicVault.shared.trackMeta(tid: tid)
                 let title = (meta?["name"] as? String) ?? tid
                 let artist = (meta?["artist"] as? String) ?? "iPhone Library"
+                let durS = (meta?["duration_s"] as? Double) ?? 0.0
                 let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
                 let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)"
                 if let v = vol { _ = try? await api.setVolume(v) }
@@ -717,6 +732,8 @@ final class CharmStudioRouter: @unchecked Sendable {
                     espLastTrackId = tid
                     espLastTitle = title
                     espLastArtist = artist
+                    espLastDurationS = durS
+                    espPlayStartDate = Date()
                     lock.unlock()
                     return .json(["speaker": activeSpeakerStatusJSON()])
                 } catch {
@@ -1125,17 +1142,30 @@ final class CharmStudioRouter: @unchecked Sendable {
     private func activeSpeakerStatusJSON() -> [String: Any] {
         var base = PhoneMusicVault.shared.speakerStatusJSON()
         lock.lock()
-        let espOn = espSpeakerStreaming && (espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0)
         let espSpk = espStatus["speaker"] as? [String: Any]
+        let sinceStart = Date().timeIntervalSince(espPlayStartDate)
+        // Auto-clear espSpeakerStreaming cleanly once ESP32 confirms stream finished after startup buffer
+        if espSpeakerStreaming && sinceStart > 3.5 {
+            if let rp = espSpk?["playing"] as? Bool, !rp {
+                espSpeakerStreaming = false
+            } else if espLastDurationS > 1.0 && sinceStart > espLastDurationS + 3.0 {
+                espSpeakerStreaming = false
+            }
+        }
+        let espOn = espSpeakerStreaming && (espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0)
         let fallbackTid = espLastTrackId
         let fallbackTitle = espLastTitle
         let fallbackArtist = espLastArtist
+        let fallbackDur = espLastDurationS
         lock.unlock()
         if espOn {
-            let remotePlaying = (espSpk?["playing"] as? Bool) ?? true
+            let remotePlaying = sinceStart < 3.5 ? true : ((espSpk?["playing"] as? Bool) ?? true)
             let remoteTid = (espSpk?["track_id"] as? String) ?? ""
             let remoteTitle = (espSpk?["title"] as? String) ?? ""
             let remoteArtist = (espSpk?["artist"] as? String) ?? ""
+            let remoteEl = (espSpk?["elapsed_s"] as? Double) ?? 0.0
+            let smoothEl = remoteEl > 0.2 ? remoteEl : max(0.0, sinceStart)
+            let clampedEl = fallbackDur > 0.5 ? min(fallbackDur, smoothEl) : smoothEl
             base["playing"] = remotePlaying
             base["paused"] = false
             base["loaded"] = true
@@ -1143,7 +1173,8 @@ final class CharmStudioRouter: @unchecked Sendable {
             base["track_id"] = activeTid.isEmpty ? (NSNull() as Any) : (activeTid as Any)
             base["title"] = remoteTitle.isEmpty ? (fallbackTitle.isEmpty ? "ESP32 Speaker" : fallbackTitle) : remoteTitle
             base["artist"] = remoteArtist.isEmpty ? (fallbackArtist.isEmpty ? "ESP32 Speaker" : fallbackArtist) : remoteArtist
-            base["elapsed_s"] = (espSpk?["elapsed_s"] as? Double) ?? 0.0
+            base["elapsed_s"] = (clampedEl * 10.0).rounded() / 10.0
+            base["duration_s"] = (fallbackDur * 10.0).rounded() / 10.0
             if let bars = espSpk?["bars"] as? [Int], bars.count == 16 {
                 base["bars"] = bars
             }
@@ -1283,5 +1314,216 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
         }()
         return .bytes(data, contentType: mime)
+    }
+
+    // MARK: - Apple Watch Companion State Snapshot, Live Thumbnail & Command RPC
+    /// Strictly PropertyList-safe snapshot pushed over `WCSession.updateApplicationContext`.
+    func watchStateSnapshot() -> [String: Any] {
+        let spk = activeSpeakerStatusJSON()
+        let lec = lectureStatusJSON()
+        lock.lock()
+        let conn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0
+        let isDemo = demoOn
+        let preset = (liveEdit["preset"] as? String) ?? "pixel_hdr"
+        let vidOn = videoActive
+        let sArmed = sentryEnabled
+        let sDet = sentryDetections
+        let sReason = (sentryEvents.first?["reason"] as? String) ?? ""
+        let tel = espStatus["telemetry"] as? [String: Any]
+        let irPwm = (tel?["ir_pwm"] as? Int) ?? (espStatus["ir_pwm"] as? Int) ?? 0
+        let chimeOn = (tel?["chime"] as? Bool) ?? (espStatus["chime"] as? Bool) ?? true
+        let tempC = (tel?["chip_temp_c"] as? Double) ?? 0.0
+        let host = espHost
+        lock.unlock()
+
+        let habits = PhoneMusicVault.shared.habitsStatsJSON()
+        let qStreak = (habits["streak_days"] as? Int) ?? 0
+        let qToday = habits["today"] as? [String: Any]
+        let qTodayPct = (qToday?["pct"] as? Int) ?? 0
+
+        return [
+            "connected": conn,
+            "demo": isDemo,
+            "preset": preset,
+            "video_active": vidOn,
+            "lecture_recording": (lec["recording"] as? Bool) ?? false,
+            "sentry_armed": sArmed,
+            "sentry_detections": sDet,
+            "sentry_last_reason": sReason,
+            "spk_playing": (spk["playing"] as? Bool) ?? false,
+            "spk_title": (spk["title"] as? String) ?? "",
+            "spk_target": (spk["output_target"] as? String) ?? "iphone",
+            "spk_volume": (spk["volume"] as? Int) ?? 78,
+            "ir_pwm": irPwm,
+            "chime": chimeOn,
+            "chip_temp_c": (tempC * 10.0).rounded() / 10.0,
+            "photos_count": PhonePhotoVault.shared.listPhotos().count,
+            "quran_streak": qStreak,
+            "quran_today_pct": qTodayPct,
+            "esp_host": host,
+            "ts": Int(Date().timeIntervalSince1970)
+        ]
+    }
+
+    /// Downscales the latest graded viewfinder frame to ~5 KB JPEG (`180x135`) for ultra-fast Watch preview.
+    func latestWatchThumbnailJPEG() -> Data? {
+        lock.lock()
+        let srcData = latestRenderedJpeg ?? latestRawJpeg
+        let isDemo = demoOn
+        let curEdit = liveEdit
+        lock.unlock()
+
+        let srcImage: UIImage?
+        if let d = srcData, let img = UIImage(data: d) {
+            srcImage = img
+        } else if isDemo {
+            let demo = PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate * 1.4)
+            srcImage = PhonePhotoVault.shared.renderImage(demo, edit: curEdit)
+        } else {
+            return nil
+        }
+
+        guard let img = srcImage else { return nil }
+        let targetSize = CGSize(width: 180, height: 135)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let small = renderer.image { _ in
+            img.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return small.jpegData(compressionQuality: 0.42)
+    }
+
+    private func invokeLocalJSON(method: String = "POST", path: String, body: [String: Any] = [:]) async -> LocalHTTPResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+        let req = LocalHTTPRequest(
+            method: method,
+            path: path,
+            query: [:],
+            headers: ["content-type": "application/json"],
+            body: data
+        )
+        return await handle(req)
+    }
+
+    func handleWatchCommand(_ msg: [String: Any]) async -> [String: Any] {
+        let cmd = (msg["cmd"] as? String) ?? "status"
+        var ok = true
+        var extraMsg = ""
+
+        switch cmd {
+        case "thumb_req":
+            var snap = watchStateSnapshot()
+            if let t = latestWatchThumbnailJPEG() {
+                snap["thumb"] = t
+            }
+            return snap
+
+        case "snap":
+            let resp = await invokeLocalJSON(path: "/api/capture", body: ["mode": "photo"])
+            ok = (200..<300).contains(resp.status)
+
+        case "video_toggle":
+            lock.lock(); let active = videoActive; lock.unlock()
+            let resp = await invokeLocalJSON(path: active ? "/api/video/stop" : "/api/video/start", body: ["fps": 15])
+            ok = (200..<300).contains(resp.status)
+
+        case "preset_set":
+            if let p = msg["preset"] as? String, !p.isEmpty {
+                _ = await invokeLocalJSON(path: "/api/live-edit", body: ["preset": p])
+            }
+
+        case "sentry_toggle":
+            let want = (msg["enabled"] as? Bool) ?? !sentryEnabled
+            _ = await invokeLocalJSON(path: "/api/sentry", body: ["enabled": want])
+
+        case "sentry_alarm":
+            try? await api.sendHardwareCommand("CHIME 1")
+            _ = PhoneMusicVault.shared.playDemoChime(volume: 95)
+
+        case "speaker_toggle":
+            lock.lock(); let espOn = espSpeakerStreaming; lock.unlock()
+            if espOn {
+                _ = await invokeLocalJSON(path: "/api/speaker/stop")
+            } else {
+                let spk = PhoneMusicVault.shared.speakerStatusJSON()
+                let isLoaded = (spk["loaded"] as? Bool) ?? false
+                if isLoaded {
+                    _ = await invokeLocalJSON(path: "/api/speaker/pause")
+                } else {
+                    let lib = PhoneMusicVault.shared.libraryJSON()
+                    if let tracks = lib["tracks"] as? [[String: Any]], let first = tracks.first, let tid = first["id"] as? String {
+                        let target = PhoneMusicVault.shared.currentOutputTarget()
+                        let resp = await invokeLocalJSON(path: "/api/music/play", body: ["track_id": tid, "target": target])
+                        ok = (200..<300).contains(resp.status)
+                    } else {
+                        ok = false
+                        extraMsg = "Add a song or pick Quran"
+                    }
+                }
+            }
+
+        case "speaker_stop":
+            _ = await invokeLocalJSON(path: "/api/speaker/stop")
+
+        case "speaker_next":
+            let delta = (msg["delta"] as? Int) ?? 1
+            let lib = PhoneMusicVault.shared.libraryJSON()
+            let tracks = (lib["tracks"] as? [[String: Any]]) ?? []
+            if !tracks.isEmpty {
+                let curSpk = activeSpeakerStatusJSON()
+                let curId = (curSpk["track_id"] as? String) ?? ""
+                let curIdx = tracks.firstIndex(where: { ($0["id"] as? String) == curId }) ?? -1
+                let nextIdx = (curIdx + delta + tracks.count) % tracks.count
+                if let nextId = tracks[nextIdx]["id"] as? String {
+                    let target = PhoneMusicVault.shared.currentOutputTarget()
+                    let resp = await invokeLocalJSON(path: "/api/music/play", body: ["track_id": nextId, "target": target])
+                    ok = (200..<300).contains(resp.status)
+                }
+            } else {
+                ok = false
+            }
+
+        case "speaker_volume":
+            if let v = msg["volume"] as? Int {
+                _ = await invokeLocalJSON(path: "/api/speaker/volume", body: ["volume": max(0, min(100, v))])
+            }
+
+        case "speaker_output":
+            if let t = msg["target"] as? String {
+                _ = await invokeLocalJSON(path: "/api/speaker/output", body: ["target": t])
+            }
+
+        case "quick_quran":
+            if let surah = msg["surah"] as? Int {
+                _ = await invokeLocalJSON(path: "/api/quran/import", body: ["surah": surah, "reciter": "alafasy"])
+            } else if let radio = msg["radio"] as? String, radio == "makkah" {
+                _ = await invokeLocalJSON(path: "/api/radio/play", body: ["station_id": "makkah_live", "name": "Makkah Live"])
+            }
+
+        case "lecture_toggle":
+            let lec = lectureStatusJSON()
+            let rec = (lec["recording"] as? Bool) ?? false
+            let resp = await invokeLocalJSON(
+                path: rec ? "/api/lecture/stop" : "/api/lecture/start",
+                body: rec ? [:] : ["title": "Watch Note"]
+            )
+            ok = (200..<300).contains(resp.status)
+
+        case "ir_cycle":
+            if let pwm = msg["pwm"] as? Int {
+                try? await api.sendHardwareCommand("IR \(max(0, min(255, pwm)))")
+            }
+
+        case "chime_toggle":
+            let want = (msg["enabled"] as? Bool) ?? true
+            try? await api.sendHardwareCommand("CHIME \(want ? 1 : 0)")
+
+        default:
+            break
+        }
+
+        var out = watchStateSnapshot()
+        out["ok"] = ok
+        if !extraMsg.isEmpty { out["msg"] = extraMsg }
+        return out
     }
 }

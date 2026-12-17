@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import MediaPlayer
 import UIKit
@@ -632,44 +633,75 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return nil
     }
 
-    /// Transcodes any iOS-readable audio (M4A, AAC, FLAC, MP4, CAF, WAV) to a guaranteed canonical
-    /// 44-byte RIFF/WAVE 24 kHz 16-bit mono PCM file that the ESP32-S3 plays directly with zero headers quirks.
+    /// Transcodes any iOS-readable audio (M4A, AAC, FLAC, MP4, CAF, WAV, WhatsApp audio) to a guaranteed
+    /// canonical 44-byte RIFF/WAVE 24 kHz 16-bit mono PCM file that the ESP32-S3 plays directly.
     private func transcodeToWav24k(srcURL: URL, dstURL: URL) throws {
-        let inFile = try AVAudioFile(forReading: srcURL)
-        guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: inFile.processingFormat, to: outFmt) else {
-            return
-        }
-        let cap: AVAudioFrameCount = 8192
-        guard let inBuf = AVAudioPCMBuffer(pcmFormat: inFile.processingFormat, frameCapacity: cap),
-              let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return }
-
         var pcmBytes = Data()
-        var eof = false
-        while !eof {
-            outBuf.frameLength = 0
-            var err: NSError?
-            let status = converter.convert(to: outBuf, error: &err) { _, outStatus in
-                do {
-                    inBuf.frameLength = 0
-                    try inFile.read(into: inBuf)
-                    if inBuf.frameLength == 0 {
+        if let inFile = try? AVAudioFile(forReading: srcURL),
+           let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true),
+           let converter = AVAudioConverter(from: inFile.processingFormat, to: outFmt),
+           let inBuf = AVAudioPCMBuffer(pcmFormat: inFile.processingFormat, frameCapacity: 8192),
+           let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: 8192) {
+            var eof = false
+            while !eof {
+                outBuf.frameLength = 0
+                var err: NSError?
+                let status = converter.convert(to: outBuf, error: &err) { _, outStatus in
+                    do {
+                        inBuf.frameLength = 0
+                        try inFile.read(into: inBuf)
+                        if inBuf.frameLength == 0 {
+                            eof = true
+                            outStatus.pointee = .endOfStream
+                            return nil
+                        }
+                        outStatus.pointee = .haveData
+                        return inBuf
+                    } catch {
                         eof = true
                         outStatus.pointee = .endOfStream
                         return nil
                     }
-                    outStatus.pointee = .haveData
-                    return inBuf
-                } catch {
-                    eof = true
-                    outStatus.pointee = .endOfStream
-                    return nil
+                }
+                if outBuf.frameLength > 0, let ch0 = outBuf.int16ChannelData?[0] {
+                    pcmBytes.append(Data(bytes: ch0, count: Int(outBuf.frameLength) * 2))
+                }
+                if status == .endOfStream || status == .error { break }
+            }
+        }
+
+        // Fallback via AVAssetReader for tricky M4A / MP4 / WhatsApp containers
+        if pcmBytes.isEmpty {
+            let asset = AVURLAsset(url: srcURL)
+            if let track = asset.tracks(withMediaType: .audio).first,
+               let reader = try? AVAssetReader(asset: asset) {
+                let settings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: 24000,
+                    AVNumberOfChannelsKey: 1,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false
+                ]
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+                if reader.canAdd(output) {
+                    reader.add(output)
+                    reader.startReading()
+                    while reader.status == .reading, let sbuf = output.copyNextSampleBuffer() {
+                        if let block = CMSampleBufferGetDataBuffer(sbuf) {
+                            let len = CMBlockBufferGetDataLength(block)
+                            if len > 0 {
+                                var chunk = Data(count: len)
+                                _ = chunk.withUnsafeMutableBytes { ptr in
+                                    CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: ptr.baseAddress!)
+                                }
+                                pcmBytes.append(chunk)
+                            }
+                        }
+                    }
                 }
             }
-            if outBuf.frameLength > 0, let ch0 = outBuf.int16ChannelData?[0] {
-                pcmBytes.append(Data(bytes: ch0, count: Int(outBuf.frameLength) * 2))
-            }
-            if status == .endOfStream || status == .error { break }
         }
         guard !pcmBytes.isEmpty else { return }
 

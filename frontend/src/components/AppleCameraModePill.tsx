@@ -20,11 +20,10 @@ interface AppleCameraModePillProps {
 }
 
 /**
- * Exact Apple iOS 26 Camera Morphing Mode Pill:
- * - Resting state: ultra-clean compact 2-item capsule (`VIDEO | PHOTO`, or active photo sub-mode).
- * - Long-press or horizontal slide: smoothly expands full-width with side fades into the
- *   full rotary mode wheel (`LAPSE · VIDEO · PHOTO · LIVE · HDR+ · BRACKET`) with 1:1 finger
- *   scrubbing & crisp Apple Taptic detent clicks, then springs smoothly back on release.
+ * 120 Hz Apple iOS 26 Camera Morphing Mode Pill:
+ * - Zero-transition 1:1 finger tracking while dragging (zero lag trail!),
+ * - Instant snap on tap (`VIDEO` / `PHOTO`) or quick horizontal flick across
+ *   `LAPSE · VIDEO · PHOTO · LIVE · HDR+ · BRACKET` with crisp Taptic detents.
  */
 export function AppleCameraModePill({
   mode,
@@ -33,89 +32,120 @@ export function AppleCameraModePill({
   onExpandedChange,
 }: AppleCameraModePillProps) {
   const [expanded, setExpanded] = useState(false);
-  const [dragOffsetPx, setDragOffsetPx] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [liveFloatIdx, setLiveFloatIdx] = useState<number | null>(null);
+
   const holdTimerRef = useRef<number | null>(null);
+  const collapseTimerRef = useRef<number | null>(null);
   const startXRef = useRef(0);
   const startIdxRef = useRef(2);
   const movedRef = useRef(false);
-  const activeIdxRef = useRef(ALL_MODES.findIndex((m) => m.key === mode));
+  const pointerActiveRef = useRef(false);
+  const activeIdxRef = useRef(Math.max(0, ALL_MODES.findIndex((m) => m.key === mode)));
 
   const curIdx = Math.max(0, ALL_MODES.findIndex((m) => m.key === mode));
-  activeIdxRef.current = curIdx;
+  if (!isDragging) {
+    activeIdxRef.current = curIdx;
+  }
 
-  const ITEM_W = 84;
+  const ITEM_W = 82;
 
   const setExp = (next: boolean) => {
     setExpanded(next);
     onExpandedChange?.(next);
   };
 
-  const clearHold = () => {
+  const clearTimers = () => {
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
+    }
+    if (collapseTimerRef.current !== null) {
+      window.clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
     }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled) return;
+    clearTimers();
     e.currentTarget.setPointerCapture(e.pointerId);
+    pointerActiveRef.current = true;
     startXRef.current = e.clientX;
     startIdxRef.current = curIdx;
+    activeIdxRef.current = curIdx;
     movedRef.current = false;
-    setDragOffsetPx(0);
 
-    clearHold();
     holdTimerRef.current = window.setTimeout(() => {
+      if (!pointerActiveRef.current) return;
       setExp(true);
-      triggerHaptic("medium");
-    }, 170);
+      setIsDragging(true);
+      setLiveFloatIdx(curIdx);
+      triggerHaptic("light");
+    }, 110);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
+    if (disabled || !pointerActiveRef.current) return;
     const dx = e.clientX - startXRef.current;
-    if (!movedRef.current && Math.abs(dx) > 8) {
+
+    if (!movedRef.current && Math.abs(dx) > 5) {
       movedRef.current = true;
-      clearHold();
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
       if (!expanded) {
         setExp(true);
         triggerHaptic("light");
       }
+      setIsDragging(true);
     }
+
     if (expanded || movedRef.current) {
-      // Natural Apple wheel drag: drag finger left -> advance right through modes
-      const rawSteps = -dx / ITEM_W;
-      const targetIdx = Math.max(0, Math.min(ALL_MODES.length - 1, Math.round(startIdxRef.current + rawSteps)));
-      const clampedDx = (startIdxRef.current - targetIdx) * ITEM_W + (dx - (startIdxRef.current - targetIdx) * -ITEM_W) * 0.25;
-      setDragOffsetPx(Math.max(-40, Math.min(40, clampedDx)));
-      if (targetIdx !== activeIdxRef.current) {
-        activeIdxRef.current = targetIdx;
-        onChange(ALL_MODES[targetIdx].key);
+      // Exact 1:1 finger tracking with soft rubber-band at edges
+      const raw = startIdxRef.current - dx / ITEM_W;
+      const maxIdx = ALL_MODES.length - 1;
+      let clamped = raw;
+      if (raw < 0) clamped = raw * 0.28;
+      else if (raw > maxIdx) clamped = maxIdx + (raw - maxIdx) * 0.28;
+      setLiveFloatIdx(clamped);
+
+      const snapped = Math.max(0, Math.min(maxIdx, Math.round(raw)));
+      if (snapped !== activeIdxRef.current) {
+        activeIdxRef.current = snapped;
+        onChange(ALL_MODES[snapped].key);
         triggerHaptic("selection");
       }
     }
   };
 
   const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    clearHold();
+    if (!pointerActiveRef.current) return;
+    pointerActiveRef.current = false;
+    clearTimers();
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       /* ignore */
     }
-    setDragOffsetPx(0);
+    setIsDragging(false);
+    setLiveFloatIdx(null);
     if (expanded) {
-      window.setTimeout(() => setExp(false), 120);
+      collapseTimerRef.current = window.setTimeout(() => {
+        setExp(false);
+      }, 160);
     }
   };
 
-  // Compact 2-pill label when resting: left is VIDEO (or LAPSE if active), right is PHOTO (or active photo mode)
+  // Resting compact 2-pill label
   const isVideoFamily = mode === "video" || mode === "timelapse";
   const leftMode: CameraCaptureMode = mode === "timelapse" ? "timelapse" : "video";
   const leftLabel = mode === "timelapse" ? "LAPSE" : "VIDEO";
   const rightMode: CameraCaptureMode = isVideoFamily ? "photo" : mode;
   const rightLabel = isVideoFamily ? "PHOTO" : (ALL_MODES.find((m) => m.key === mode)?.label ?? "PHOTO");
+
+  const displayIdx = liveFloatIdx !== null ? liveFloatIdx : curIdx;
 
   return (
     <div
@@ -160,25 +190,32 @@ export function AppleCameraModePill({
         <div className="apple-mode-wheel" aria-label="Camera modes">
           <div className="apple-mode-center-lens" aria-hidden="true" />
           <div
-            className="apple-mode-strip"
+            className={`apple-mode-strip ${isDragging ? "is-dragging" : ""}`}
             style={{
-              transform: `translate3d(calc(50% - ${curIdx * ITEM_W + ITEM_W / 2}px + ${dragOffsetPx}px), 0, 0)`,
+              transform: `translate3d(calc(50% - ${displayIdx * ITEM_W + ITEM_W / 2}px), 0, 0)`,
             }}
           >
-            {ALL_MODES.map((m, i) => (
-              <button
-                key={m.key}
-                type="button"
-                style={{ width: `${ITEM_W}px` }}
-                onClick={() => {
-                  triggerHaptic("selection");
-                  onChange(m.key);
-                }}
-                className={`apple-mode-wheel-item ${i === curIdx ? "is-active" : ""}`}
-              >
-                {m.label}
-              </button>
-            ))}
+            {ALL_MODES.map((m, i) => {
+              const dist = Math.abs(i - displayIdx);
+              const isCur = Math.round(displayIdx) === i;
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  style={{
+                    width: `${ITEM_W}px`,
+                    opacity: Math.max(0.32, 1 - dist * 0.28),
+                  }}
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    onChange(m.key);
+                  }}
+                  className={`apple-mode-wheel-item ${isCur ? "is-active" : ""}`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

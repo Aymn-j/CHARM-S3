@@ -1,6 +1,6 @@
 # CHARM-S3 Apple Watch Companion App — Extensive Architecture & Implementation Blueprint
 
-> **Status:** Planned (Deferred until iPhone iOS 26 build & ESP32-S3 v2.3 are field-tested)  
+> **Status:** Implemented (Phase 1 + Phase 2 + Direct Wi-Fi Fallback live in `ios_app/CHARMS3Watch/`, embedded inside the single `CHARM-S3.ipa`)  
 > **Target Platform:** `watchOS 11+` / `watchOS 26` (Liquid Glass SwiftUI, Apple Watch Series 6+ / SE 2+ / Ultra)  
 > **Distribution:** **Single `.ipa` bundle** — embedded inside `CHARM-S3.ipa` (`Payload/CHARM-S3.app/Watch/CHARM-S3-Watch.app`). No separate Watch install needed!
 

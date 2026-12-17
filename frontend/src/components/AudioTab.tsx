@@ -35,10 +35,33 @@ function LectureGlassPlayer({
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(durationHint || 0);
   const [dragging, setDragging] = useState(false);
+  const [smoothEspCur, setSmoothEspCur] = useState(0);
+  const espSnapRef = useRef<{ base: number; ts: number }>({ base: 0, ts: performance.now() });
 
   useEffect(() => {
     setDur(durationHint || 0);
   }, [durationHint]);
+
+  useEffect(() => {
+    if (!espPlayingThis) {
+      setSmoothEspCur(0);
+      return;
+    }
+    espSnapRef.current = { base: espElapsed, ts: performance.now() };
+    setSmoothEspCur(espElapsed);
+  }, [espPlayingThis, espElapsed]);
+
+  useEffect(() => {
+    if (!espPlayingThis) return;
+    const id = window.setInterval(() => {
+      const snap = espSnapRef.current;
+      const dt = Math.max(0, (performance.now() - snap.ts) / 1000);
+      const maxD = espDuration > 0 ? espDuration : dur;
+      const next = snap.base + dt;
+      setSmoothEspCur(maxD > 0 ? Math.min(maxD, next) : next);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [espPlayingThis, espDuration, dur]);
 
   useEffect(() => {
     if (outTarget === "esp" && playing && audioRef.current) {
@@ -47,7 +70,7 @@ function LectureGlassPlayer({
   }, [outTarget, playing]);
 
   const isActivePlaying = outTarget === "esp" ? espPlayingThis : playing;
-  const shownCur = outTarget === "esp" && espPlayingThis ? espElapsed : cur;
+  const shownCur = outTarget === "esp" && espPlayingThis ? smoothEspCur : cur;
   const shownDur = outTarget === "esp" && espPlayingThis && espDuration > 0 ? espDuration : dur;
 
   const togglePlay = () => {
@@ -226,6 +249,12 @@ export function AudioTab({
   const [switchingOut, setSwitchingOut] = useState(false);
 
   const curOutput: "iphone" | "esp" = status?.speaker?.output_target === "esp" ? "esp" : "iphone";
+  useEffect(() => {
+    if (status?.ios_native) {
+      setLectureOut(curOutput === "esp" ? "esp" : "device");
+    }
+  }, [curOutput, status?.ios_native]);
+
   const handleSwitchOutput = async (next: "iphone" | "esp") => {
     if (next === "esp" && !status?.connected) {
       onError("Connect to CHARM-MAGPUCK Wi-Fi to play on the ESP32 speaker.");

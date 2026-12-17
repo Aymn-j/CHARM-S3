@@ -929,7 +929,7 @@ export function QuranRadioTab({
           {/* Reciter Pills */}
           <div className="space-y-1.5">
             <span className="nova-label mb-0">Reciter</span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-nowrap overflow-x-auto no-scrollbar gap-1.5 -mx-1 px-1">
               {(catalog?.reciters ?? []).map((r) => (
                 <button
                   key={r.key}
@@ -938,7 +938,7 @@ export function QuranRadioTab({
                     setSelectedReciter(r.key);
                     void api.quranUpdateGoal({ preferred_reciter: r.key }).catch(() => {});
                   }}
-                  className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                  className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
                     selectedReciter === r.key
                       ? "border-emerald-300/55 bg-emerald-400/18 text-emerald-50 shadow-[0_0_12px_rgba(52,211,153,0.18)]"
                       : "border-white/12 bg-white/[0.04] text-white/70 hover:text-white hover:bg-white/10"
@@ -1429,7 +1429,7 @@ export function QuranRadioTab({
                   })()}
                   <span className="text-[11px] font-mono text-white/80 w-9 text-right tabular-nums">{music.volume}%</span>
                 </div>
-                <div className="flex items-center gap-1 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar -mx-1 px-1">
                   {RADIO_EQ_QUICK.map((eq) => {
                     const activeEq = (speaker?.eq_mode ?? music.eqMode) === eq.key;
                     return (
@@ -1437,10 +1437,10 @@ export function QuranRadioTab({
                         key={eq.key}
                         type="button"
                         onClick={() => music.changeEq(eq.key)}
-                        className={`rounded-full border px-2.5 py-0.5 text-[10px] font-mono font-semibold transition cursor-pointer ${
+                        className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-[10.5px] font-semibold transition cursor-pointer ${
                           activeEq
                             ? "border-sky-300/55 bg-sky-400/20 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.2)]"
-                            : "border-white/10 bg-white/[0.04] text-white/55 hover:text-white hover:bg-white/10"
+                            : "border-white/10 bg-white/[0.05] text-white/60 hover:text-white hover:bg-white/10"
                         }`}
                         title={`Live DSP EQ: ${eq.label}`}
                       >
@@ -1475,8 +1475,8 @@ export function QuranRadioTab({
             </div>
 
             {/* Category Filter + Add Custom Stream Button */}
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
+            <div className="shrink-0 flex items-center justify-between gap-2">
+              <div className="flex flex-nowrap overflow-x-auto no-scrollbar items-center gap-1.5 min-w-0 flex-1">
                 {(
                   [
                     { key: "all", label: "All" },
@@ -1490,7 +1490,7 @@ export function QuranRadioTab({
                     key={cat.key}
                     type="button"
                     onClick={() => setRadioFilter(cat.key)}
-                    className={`rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition cursor-pointer ${
+                    className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-[10.5px] font-semibold transition cursor-pointer ${
                       radioFilter === cat.key
                         ? "border-emerald-300/50 bg-emerald-400/20 text-emerald-100"
                         : "border-white/10 bg-white/[0.04] text-white/65 hover:text-white"

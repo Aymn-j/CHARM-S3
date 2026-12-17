@@ -7,6 +7,8 @@ struct CHARMS3App: App {
     init() {
         CharmLocalHTTPServer.shared.start()
         CharmStudioRouter.shared.startBackgroundEngines()
+        SentryNotificationManager.shared.configure()
+        WatchBridgeManager.shared.start()
     }
 
     var body: some Scene {

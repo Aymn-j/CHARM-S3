@@ -12,10 +12,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Xcode 26 / iOS 26 Liquid Glass SDK
+      - name: Verify Xcode 26 / iOS 26 + watchOS 26 SDKs
         run: |
           xcodebuild -version
-          xcodebuild -showsdks | grep iphoneos || true
+          xcodebuild -showsdks | grep -E "iphoneos|watchos" || true
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -40,7 +40,7 @@ jobs:
           cd "$IOS_DIR"
           xcodegen generate
 
-      - name: Build unsigned Release iOS app on Apple Silicon
+      - name: Build unsigned Release iOS + Apple Watch app on Apple Silicon
         run: |
           set -o pipefail
           cd "${{ steps.locate.outputs.ios_dir }}"
@@ -48,7 +48,6 @@ jobs:
             -project CHARM-S3.xcodeproj \
             -scheme CHARM-S3 \
             -configuration Release \
-            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
@@ -65,13 +64,19 @@ jobs:
             exit 65
           fi
 
-      - name: Package CHARM-S3 Attempt IPA for Sideloadly
+      - name: Package CHARM-S3 Attempt IPA (iPhone + Watch) for Sideloadly
         run: |
           cd "${{ steps.locate.outputs.ios_dir }}"
           APP_PATH="build/Build/Products/Release-iphoneos/CHARM-S3.app"
           test -d "$APP_PATH"
           test -f "$APP_PATH/WebApp/index.html"
           ls -lh "$APP_PATH/WebApp" "$APP_PATH/WebApp/assets"
+          if [ -d "$APP_PATH/Watch" ]; then
+            echo "Embedded Apple Watch app found:"
+            ls -lh "$APP_PATH/Watch"
+          else
+            echo "::warning::Embedded Watch directory not found inside CHARM-S3.app!"
+          fi
           IPA_NAME="CHARM-S3_Attempt_${{ github.run_number }}.ipa"
           rm -rf Payload *.ipa
           mkdir -p Payload
