@@ -37,8 +37,9 @@ jobs:
 
       - name: Build unsigned Release iOS app on Apple Silicon
         run: |
+          set -o pipefail
           cd "${{ steps.locate.outputs.ios_dir }}"
-          xcodebuild \
+          if ! xcodebuild \
             -project CHARM-S3.xcodeproj \
             -scheme CHARM-S3 \
             -configuration Release \
@@ -49,7 +50,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | tee xcodebuild.log; then
+            grep -E "error:" xcodebuild.log | head -n 25 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 65
+          fi
 
       - name: Package CHARM-S3.ipa for Sideloadly
         run: |

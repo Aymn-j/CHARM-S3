@@ -217,7 +217,8 @@ actor CharmAPIClient {
     func uploadMusicMP3(fileName: String, mp3Data: Data) async throws -> [MusicTrackItem] {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
         let rawStem = (fileName as NSString).deletingPathExtension
-        let cleaned = String(rawStem.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }).prefix(40)
+        let chars: [Character] = rawStem.unicodeScalars.map { allowed.contains($0) ? Character($0) : Character("_") }
+        let cleaned = String(chars.prefix(40))
         let safe = (cleaned.isEmpty ? "track_\(Int(Date().timeIntervalSince1970) % 10000)" : String(cleaned)) + ".mp3"
         let enc = safe.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? safe
         guard let url = URL(string: "\(baseURLString)/api/music/upload?name=\(enc)") else {

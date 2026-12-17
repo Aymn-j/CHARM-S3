@@ -90,7 +90,11 @@ actor NativeVideoRecorder {
         let totalFrames = frameCount
         let duration = max(0.2, CACurrentMediaTime() - startHostTime)
         inp.markAsFinished()
-        await wtr.finishWriting()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            wtr.finishWriting {
+                cont.resume()
+            }
+        }
         writer = nil
         input = nil
         adaptor = nil

@@ -7,22 +7,9 @@ struct LiquidGlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 22
     var tint: Color? = nil
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            if let tint {
-                content
-                    .glassEffect(.regular.tint(tint), in: .rect(cornerRadius: cornerRadius))
-            } else {
-                content
-                    .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-            }
-        } else {
-            fallbackGlass(content)
-        }
-        #else
         fallbackGlass(content)
-        #endif
     }
 
     @ViewBuilder
