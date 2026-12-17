@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import UIKit
 
 /// Native iPhone Music Library, Playlists, Album Artwork, Live Radio, 16-Band Spectrum,
@@ -71,6 +72,92 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         super.init()
         try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
         loadAll()
+        setupRemoteTransportControls()
+    }
+
+    private func setupRemoteTransportControls() {
+        let rc = MPRemoteCommandCenter.shared()
+        rc.playCommand.isEnabled = true
+        rc.playCommand.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            self.resumeFromRemote()
+            return .success
+        }
+        rc.pauseCommand.isEnabled = true
+        rc.pauseCommand.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            self.pauseFromRemote()
+            return .success
+        }
+        rc.togglePlayPauseCommand.isEnabled = true
+        rc.togglePlayPauseCommand.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            self.togglePause()
+            return .success
+        }
+        rc.changePlaybackPositionCommand.isEnabled = true
+        rc.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let self, let ev = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self.seek(to: ev.positionTime)
+            return .success
+        }
+    }
+
+    private func resumeFromRemote() {
+        lock.lock()
+        if let fp = filePlayer, !fp.isPlaying { fp.play(); isPaused = false; isPlaying = true }
+        else if let sp = streamPlayer, isPaused { sp.play(); isPaused = false; isPlaying = true }
+        lock.unlock()
+        updateNowPlayingInfo()
+    }
+
+    private func pauseFromRemote() {
+        lock.lock()
+        if let fp = filePlayer, fp.isPlaying { fp.pause(); isPaused = true; isPlaying = false }
+        else if let sp = streamPlayer, !isPaused { sp.pause(); isPaused = true; isPlaying = false }
+        lock.unlock()
+        updateNowPlayingInfo()
+    }
+
+    private func updateNowPlayingInfo() {
+        lock.lock()
+        let loaded = isLoaded
+        let playing = isPlaying && !isPaused
+        let title = currentTitle.isEmpty ? "CHARM-S3 Studio" : currentTitle
+        let artist = currentArtist.isEmpty ? "CHARM-S3" : currentArtist
+        let radio = isRadio
+        let tid = currentTrackId
+        var elapsed = 0.0
+        var duration = 0.0
+        if let fp = filePlayer {
+            elapsed = fp.currentTime
+            duration = fp.duration
+        } else if let sp = streamPlayer {
+            let ct = sp.currentTime()
+            if ct.isNumeric && ct.seconds.isFinite { elapsed = ct.seconds }
+        }
+        lock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            if !loaded {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                return
+            }
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: title,
+                MPMediaItemPropertyArtist: artist,
+                MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+                MPNowPlayingInfoPropertyIsLiveStream: radio
+            ]
+            if duration > 0.5 {
+                info[MPMediaItemPropertyPlaybackDuration] = duration
+            }
+            if let tid, let imgData = self?.coverData(tid: tid), let img = UIImage(data: imgData) {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
     }
 
     private func loadAll() {
@@ -372,6 +459,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             currentTitle = title
             currentArtist = artist
             lock.unlock()
+            updateNowPlayingInfo()
             return true
         } catch {
             return false
@@ -439,6 +527,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             currentTitle = (tr?["name"] as? String) ?? tid
             currentArtist = (tr?["artist"] as? String) ?? "iPhone Library"
             lock.unlock()
+            updateNowPlayingInfo()
             return true
         } catch {
             return false
@@ -467,12 +556,12 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         currentTitle = title
         currentArtist = artist
         lock.unlock()
+        updateNowPlayingInfo()
         return true
     }
 
     func togglePause() {
         lock.lock()
-        defer { lock.unlock() }
         if let fp = filePlayer {
             if fp.isPlaying { fp.pause(); isPaused = true; isPlaying = false }
             else { fp.play(); isPaused = false; isPlaying = true }
@@ -480,16 +569,19 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             if isPaused { sp.play(); isPaused = false; isPlaying = true }
             else { sp.pause(); isPaused = true; isPlaying = false }
         }
+        lock.unlock()
+        updateNowPlayingInfo()
     }
 
     func seek(to seconds: Double) {
         lock.lock()
-        defer { lock.unlock() }
         if let fp = filePlayer {
             fp.currentTime = max(0, min(fp.duration, seconds))
         } else if let sp = streamPlayer {
             sp.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600))
         }
+        lock.unlock()
+        updateNowPlayingInfo()
     }
 
     func setVolume(_ vol: Int) {
@@ -534,6 +626,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         currentTrackId = nil
         lastBars = [Int](repeating: 0, count: 16)
         lock.unlock()
+        updateNowPlayingInfo()
     }
 
     func speakerStatusJSON() -> [String: Any] {

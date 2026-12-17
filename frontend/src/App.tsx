@@ -11,6 +11,7 @@ import { QuranRadioTab } from "./components/QuranRadioTab";
 import { ViewfinderTab } from "./components/ViewfinderTab";
 import { useNovaMusicController } from "./hooks/useNovaMusicController";
 import { api, initAuthFromUrl } from "./lib/api";
+import { installGlobalIosHaptics, triggerHaptic } from "./lib/haptics";
 import type { AspectRatio, EditParams, FrameStyle, HistogramData, LectureItem, PhotoItem, StatusResp } from "./lib/types";
 
 initAuthFromUrl();
@@ -454,7 +455,9 @@ export default function App() {
   }, [tab]);
 
   useEffect(() => {
+    const cleanupHaptics = installGlobalIosHaptics();
     return () => {
+      cleanupHaptics();
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
@@ -505,6 +508,7 @@ export default function App() {
     setBusyCapture(mode);
     try {
       const item = await api.capture(mode, liveEdit);
+      triggerHaptic("success");
       await refreshPhotos();
       setSelectedId(item.id);
       const rtxSt = String(item.meta?.rtx_status ?? "");
@@ -535,6 +539,7 @@ export default function App() {
     setErrorMsg(null);
     try {
       await api.editPhoto(selectedPhoto.id, darkEdit);
+      triggerHaptic("success");
       await refreshPhotos();
       setImgVer((v) => v + 1);
       flashToast("Darkroom adjustments rendered from raw master.");
@@ -691,11 +696,11 @@ export default function App() {
           }}
         />
 
-        {/* Floating Bottom-Right Apple Liquid Glass Notifications (never obscures top bar or player) */}
+        {/* Floating Apple Liquid Glass Notifications (Dynamic Island top pill on iPhone, bottom-right on Desktop) */}
         {(errorMsg || toastState) && (
           <div
-            className={`pointer-events-none fixed right-4 sm:right-6 z-50 w-[min(92vw,390px)] space-y-2 ${
-              fmpFloatingVisible ? "bottom-24 md:bottom-24" : "bottom-20 md:bottom-5"
+            className={`nova-toast-stack pointer-events-none fixed left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:right-6 z-50 w-[min(92vw,390px)] space-y-2 ${
+              fmpFloatingVisible ? "md:bottom-24" : "md:bottom-5"
             }`}
           >
             {errorMsg && (
@@ -751,7 +756,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="mx-auto max-w-7xl w-full flex-1 px-3 sm:px-6 py-3 pb-28 md:pb-4 flex flex-col min-h-0">
+        <main key={tab} className="ios-tab-stage mx-auto max-w-7xl w-full flex-1 px-3 sm:px-6 py-3 pb-32 md:pb-4 flex flex-col min-h-0">
           {tab === "camera" ? (
             <ViewfinderTab
               status={status}

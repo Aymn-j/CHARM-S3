@@ -16,6 +16,7 @@ struct StudioWebView: UIViewRepresentable {
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.allowsPictureInPictureMediaPlayback = true
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        cfg.userContentController.add(context.coordinator, name: "charmHaptic")
 
         let webView = WKWebView(frame: .zero, configuration: cfg)
         webView.navigationDelegate = context.coordinator
@@ -43,9 +44,46 @@ struct StudioWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         private var activeDownloadURL: URL?
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "charmHaptic" else { return }
+            let kind = (message.body as? String) ?? "light"
+            DispatchQueue.main.async {
+                switch kind {
+                case "selection":
+                    let gen = UISelectionFeedbackGenerator()
+                    gen.prepare()
+                    gen.selectionChanged()
+                case "medium":
+                    let gen = UIImpactFeedbackGenerator(style: .medium)
+                    gen.prepare()
+                    gen.impactOccurred()
+                case "heavy":
+                    let gen = UIImpactFeedbackGenerator(style: .heavy)
+                    gen.prepare()
+                    gen.impactOccurred()
+                case "success":
+                    let gen = UINotificationFeedbackGenerator()
+                    gen.prepare()
+                    gen.notificationOccurred(.success)
+                case "warning":
+                    let gen = UINotificationFeedbackGenerator()
+                    gen.prepare()
+                    gen.notificationOccurred(.warning)
+                case "error":
+                    let gen = UINotificationFeedbackGenerator()
+                    gen.prepare()
+                    gen.notificationOccurred(.error)
+                default:
+                    let gen = UIImpactFeedbackGenerator(style: .light)
+                    gen.prepare()
+                    gen.impactOccurred()
+                }
+            }
+        }
 
         func webView(
             _ webView: WKWebView,
