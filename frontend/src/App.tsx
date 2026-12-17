@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, BookOpen, Camera, CheckCircle2, Mic, Sliders } from "lucide-react";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { AudioTab } from "./components/AudioTab";
 import { DarkroomTab } from "./components/DarkroomTab";
 import { NovaAmbientBackdrop, type NovaThemeKey } from "./components/NovaAmbientBackdrop";
@@ -8,6 +8,7 @@ import { NovaFmpCard } from "./components/NovaFmpCard";
 import { NovaHeader } from "./components/NovaHeader";
 import { NovaKaraokeStage } from "./components/NovaKaraokeStage";
 import { QuranRadioTab } from "./components/QuranRadioTab";
+import { TelegramLiquidDock } from "./components/TelegramLiquidDock";
 import { ViewfinderTab } from "./components/ViewfinderTab";
 import { useNovaMusicController } from "./hooks/useNovaMusicController";
 import { api, initAuthFromUrl } from "./lib/api";
@@ -617,10 +618,12 @@ export default function App() {
   const connected = Boolean(status?.connected);
   const demo = Boolean(status?.demo);
   const streamActive = connected || demo;
+  // On native iOS app, local iPhone Music Vault, 114-Surah Quran, 24/7 Live Radio & iPhone Mic Lectures work 24/7 even when ESP32 is offline!
+  const audioActive = streamActive || Boolean(status?.ios_native);
   const presetsList = Object.entries(status?.presets ?? {});
   const music = useNovaMusicController({
     speaker: status?.speaker,
-    streamActive,
+    streamActive: audioActive,
     onRefreshStatus: async () => {
       await refreshStatus();
     },
@@ -795,6 +798,11 @@ export default function App() {
                 setSelectedId(pid);
                 setTab("darkroom");
               }}
+              onToggleDemo={async () => {
+                await api.demo(!demo);
+                await refreshStatus();
+              }}
+              latestPhotoId={photos[0]?.id ?? null}
               onError={setErrorMsg}
               onToast={flashToast}
             />
@@ -826,7 +834,7 @@ export default function App() {
           ) : tab === "quran" ? (
             <QuranRadioTab
               status={status}
-              streamActive={streamActive}
+              streamActive={audioActive}
               music={music}
               onRefreshStatus={async () => { await refreshStatus(); }}
               onOpenNoorStage={() => {
@@ -839,7 +847,7 @@ export default function App() {
           ) : (
             <AudioTab
               status={status}
-              streamActive={streamActive}
+              streamActive={audioActive}
               lectures={lectures}
               lectureTitle={lectureTitle}
               setLectureTitle={setLectureTitle}
@@ -868,7 +876,8 @@ export default function App() {
       <NovaFmpCard
         music={music}
         speaker={status?.speaker}
-        streamActive={streamActive}
+        streamActive={audioActive}
+        isIosNative={Boolean(status?.ios_native)}
         mode="floating"
         lyricsEnabled={lyricsEnabled}
         onToggleLyrics={() => setLyricsEnabled((v) => !v)}
@@ -884,66 +893,23 @@ export default function App() {
         preferredSkin={karaokeSkinHint}
         music={music}
         speaker={status?.speaker}
-        streamActive={streamActive}
+        streamActive={audioActive}
         onToast={flashToast}
         onError={setErrorMsg}
       />
 
-      {/* iOS 26 Liquid Glass Floating Bottom Tab Bar + Quick-Snap Orb (Bevel-style) */}
-      <div className="nova-mobile-dock-shell md:hidden">
-        <nav className="nova-mobile-dock" aria-label="Mobile Navigation">
-          <button
-            type="button"
-            onClick={() => setTab("camera")}
-            className={`ios-tab-btn ${tab === "camera" ? "active" : ""}`}
-          >
-            <Camera size={19} strokeWidth={2} />
-            <span>Camera</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("darkroom")}
-            className={`ios-tab-btn ${tab === "darkroom" ? "active" : ""}`}
-          >
-            <Sliders size={19} strokeWidth={2} />
-            <span>Darkroom</span>
-            {photos.length > 0 && <span className="ios-tab-badge">{photos.length}</span>}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("lecture")}
-            className={`ios-tab-btn ${tab === "lecture" ? "active" : ""}`}
-          >
-            <Mic size={19} strokeWidth={2} />
-            <span>Audio</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("quran")}
-            className={`ios-tab-btn ${tab === "quran" ? "active" : ""}`}
-          >
-            <BookOpen size={19} strokeWidth={2} />
-            <span>Quran</span>
-          </button>
-        </nav>
-
-        <button
-          type="button"
-          disabled={busyCapture !== null || !streamActive}
-          onClick={() => {
-            if (tab !== "camera") {
-              setTab("camera");
-            } else {
-              void handleCapture("photo");
-            }
-          }}
-          className="nova-mobile-orb disabled:opacity-40"
-          title={tab === "camera" ? "Quick Snap 3.15 MP" : "Jump to Camera"}
-          aria-label="Quick Snap"
-        >
-          <Camera size={22} strokeWidth={2.2} />
-        </button>
-      </div>
+      {/* Telegram-iOS-26 Interactive Morphing Liquid Glass Lens Tab Bar + Context-Smart Orb */}
+      <TelegramLiquidDock
+        tab={tab}
+        setTab={setTab}
+        photosCount={photos.length}
+        isRecLecture={Boolean(status?.lecture?.recording)}
+        isPlayingAudio={Boolean(status?.speaker?.playing && !status?.speaker?.paused)}
+        streamActive={streamActive}
+        busyCapture={busyCapture}
+        onQuickSnap={() => void handleCapture("photo")}
+        onToggleAudioPlay={() => void music.togglePlayPause()}
+      />
     </div>
   );
 }

@@ -28,6 +28,7 @@
 #include "esp_camera.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_system.h"
 #include "img_converters.h"
 
 #include "puck_state.h"
@@ -1813,35 +1814,60 @@ static void setupWifiAndServers(bool forceApOnly) {
   g_wifiEnabled = true;
   g_puck.wifiStaOk = false;
   g_puck.wifiApActive = false;
+  WiFi.persistent(false);
   WiFi.setHostname("charm");
 
-  if (!forceApOnly && g_puck.staSsid.length() > 0) {
-    WiFi.mode(WIFI_STA);
+  // Always bring up rock-solid SoftAP (192.168.4.1, Ch 6) — even in STA mode via WIFI_AP_STA
+  // so "CHARM-MAGPUCK" NEVER disappears if home Wi-Fi drops or changes!
+  const bool trySta = (!forceApOnly && g_puck.staSsid.length() > 0);
+  WiFi.mode(trySta ? WIFI_AP_STA : WIFI_AP);
+  IPAddress apIp(192, 168, 4, 1);
+  IPAddress apMask(255, 255, 255, 0);
+  WiFi.softAPConfig(apIp, apIp, apMask);
+  if (WiFi.softAP(AP_SSID, AP_PASS, 6, 0, 4)) {
+    g_puck.wifiApActive = true;
+    g_puck.ipStr = WiFi.softAPIP().toString();
+  }
+
+  if (trySta) {
     WiFi.begin(g_puck.staSsid.c_str(), g_puck.staPass.c_str());
     uint32_t t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 6500) {
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 6000) {
       pollSerialCommands();
       delay(120);
     }
     if (WiFi.status() == WL_CONNECTED) {
       g_puck.wifiStaOk = true;
       g_puck.ipStr = WiFi.localIP().toString();
+    } else {
+      // Drop idle STA scan cleanly so AP stays fast & rock-solid
+      WiFi.disconnect(false);
+      WiFi.mode(WIFI_AP);
+      WiFi.softAPConfig(apIp, apIp, apMask);
+      WiFi.softAP(AP_SSID, AP_PASS, 6, 0, 4);
+      g_puck.wifiApActive = true;
+      g_puck.ipStr = WiFi.softAPIP().toString();
     }
   }
 
-  if (!g_puck.wifiStaOk) {
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASS);
-    g_puck.wifiApActive = true;
-    g_puck.ipStr = WiFi.softAPIP().toString();
-  }
-
   WiFi.setSleep(false);
-  WiFi.setTxPower(WIFI_POWER_11dBm); // Clean RF rail for crisp OV3660 frames
+  WiFi.setTxPower(WIFI_POWER_17dBm); // Strong 50mW range while keeping OV3660 3.3V rail clean
   if (MDNS.begin("charm")) {
     MDNS.addService("http", "tcp", 80);
   }
   startDualHttpServers();
+}
+
+static void pollWifiHealthWatchdog() {
+  if (!g_wifiEnabled) return;
+  static uint32_t lastCheckMs = 0;
+  uint32_t now = millis();
+  if (now - lastCheckMs < 15000UL) return;
+  lastCheckMs = now;
+  wifi_mode_t m = WiFi.getMode();
+  if (m == WIFI_OFF || (!g_puck.wifiStaOk && WiFi.softAPIP()[0] == 0)) {
+    setupWifiAndServers(true);
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -2247,6 +2273,16 @@ void setup() {
   ledcWrite(IR_LED_PIN, 0);
 
   loadPuckPrefs();
+
+  // Panic boot-loop fuse: if previous boot panicked (e.g. BLE+WiFi DRAM exhaustion),
+  // auto-clear BLE mode in NVS so Wi-Fi AP & camera ALWAYS boot cleanly!
+  esp_reset_reason_t rr = esp_reset_reason();
+  if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT) {
+    if (g_puck.bleMode != BLE_MODE_OFF) {
+      savePuckBlePrefs(BLE_MODE_OFF, g_puck.bleOwnerMatch, g_puck.bleDisarmRssi);
+    }
+  }
+
   initPuckStorage();
   initAudioSubsystems();
 
@@ -2257,12 +2293,12 @@ void setup() {
     xTaskCreatePinnedToCore(camLiveTask, "camLive", 4096, nullptr, 1, nullptr, 0);
   }
 
-  // Boot directly into Standalone Phone Mode (Wi-Fi STA -> SoftAP fallback + Dual-Port HTTP)
+  // Boot directly into Standalone Phone Mode (Always-On Dual AP+STA + 17dBm + Dual-Port HTTP)
   if (g_puck.wifiBootOn) {
     setupWifiAndServers(false);
   }
 
-  // Restore persisted BLE mode if user enabled HID Shutter or Presence Radar
+  // Restore persisted BLE mode ONLY if plenty of internal SRAM remains (never crashes Wi-Fi!)
   if (g_puck.bleMode != BLE_MODE_OFF) {
     applyBleMode(g_puck.bleMode);
   }
@@ -2285,6 +2321,7 @@ void loop() {
   pollHardwareShutterButton();
   pollBlePresenceIfNeeded();
   pollStandaloneMotionSentry();
+  pollWifiHealthWatchdog();
 
   uint32_t now = millis();
   if (g_usbHostActive && (now - g_lastUsbCmdMs > 30000UL) && !g_spkActive && !g_cam.micOnlyMode) {

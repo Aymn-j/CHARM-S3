@@ -57,22 +57,23 @@ jobs:
             exit 65
           fi
 
-      - name: Package CHARM-S3.ipa for Sideloadly
+      - name: Package CHARM-S3 Attempt IPA for Sideloadly
         run: |
           cd "${{ steps.locate.outputs.ios_dir }}"
           APP_PATH="build/Build/Products/Release-iphoneos/CHARM-S3.app"
           test -d "$APP_PATH"
           test -f "$APP_PATH/WebApp/index.html"
           ls -lh "$APP_PATH/WebApp" "$APP_PATH/WebApp/assets"
-          rm -rf Payload CHARM-S3.ipa
+          IPA_NAME="CHARM-S3_Attempt_${{ github.run_number }}.ipa"
+          rm -rf Payload *.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry CHARM-S3.ipa Payload
-          ls -lh CHARM-S3.ipa
+          zip -qry "$IPA_NAME" Payload
+          ls -lh "$IPA_NAME"
 
-      - name: Upload CHARM-S3.ipa Artifact
+      - name: Upload CHARM-S3 Attempt IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CHARM-S3-iOS-IPA
-          path: ${{ steps.locate.outputs.ios_dir }}/CHARM-S3.ipa
+          name: CHARM-S3-Attempt-${{ github.run_number }}
+          path: ${{ steps.locate.outputs.ios_dir }}/CHARM-S3_Attempt_${{ github.run_number }}.ipa
           retention-days: 30

@@ -27,21 +27,60 @@ export function triggerHaptic(kind: HapticKind = "light"): void {
 }
 
 /**
- * Installs a single lightweight pointerdown listener so every Apple-style button,
- * tab bar pill, segmented control, and Quick-Snap orb fires crisp iPhone Taptic Engine feedback.
+ * Installs Telegram-iOS-inspired TouchEffect radial specular finger glow (`--tg-x`, `--tg-y`)
+ * + elastic press tracking + native Apple Taptic Engine feedback across interactive glass controls.
  */
 export function installGlobalIosHaptics(): () => void {
+  let activeEl: HTMLElement | null = null;
+
+  const updateTouchCoords = (el: HTMLElement, ev: PointerEvent) => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    const xPct = Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100));
+    const yPct = Math.max(0, Math.min(100, ((ev.clientY - r.top) / r.height) * 100));
+    el.style.setProperty("--tg-x", `${xPct.toFixed(1)}%`);
+    el.style.setProperty("--tg-y", `${yPct.toFixed(1)}%`);
+  };
+
   const onPointerDown = (ev: PointerEvent) => {
-    const el = ev.target instanceof Element ? ev.target.closest("button, [role='button'], .ios-tab-btn, .nova-seg-btn, .nova-mobile-orb") : null;
+    const el = ev.target instanceof Element
+      ? (ev.target.closest("button, [role='button'], .nova-btn, .nova-seg-btn, .nova-cc-btn, .nova-mobile-orb, .tg-touch-glass") as HTMLElement | null)
+      : null;
     if (!el || (el as HTMLButtonElement).disabled) return;
-    if (el.classList.contains("nova-mobile-orb") || el.classList.contains("nova-btn-primary")) {
+
+    activeEl = el;
+    updateTouchCoords(el, ev);
+    el.classList.add("is-tg-pressed");
+
+    if (el.closest(".nova-mobile-dock")) return; // Dock manages its own detent haptics
+    if (el.classList.contains("nova-mobile-orb") || el.classList.contains("nova-btn-primary") || el.classList.contains("tg-shutter-core")) {
       triggerHaptic("medium");
-    } else if (el.classList.contains("ios-tab-btn") || el.classList.contains("nova-seg-btn") || el.classList.contains("svp-item")) {
+    } else if (el.classList.contains("nova-seg-btn") || el.classList.contains("svp-item") || el.classList.contains("ios-mode-chip")) {
       triggerHaptic("selection");
     } else {
       triggerHaptic("light");
     }
   };
+
+  const onPointerMove = (ev: PointerEvent) => {
+    if (activeEl) updateTouchCoords(activeEl, ev);
+  };
+
+  const clearPressed = () => {
+    if (activeEl) {
+      activeEl.classList.remove("is-tg-pressed");
+      activeEl = null;
+    }
+  };
+
   window.addEventListener("pointerdown", onPointerDown, { passive: true });
-  return () => window.removeEventListener("pointerdown", onPointerDown);
+  window.addEventListener("pointermove", onPointerMove, { passive: true });
+  window.addEventListener("pointerup", clearPressed, { passive: true });
+  window.addEventListener("pointercancel", clearPressed, { passive: true });
+  return () => {
+    window.removeEventListener("pointerdown", onPointerDown);
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", clearPressed);
+    window.removeEventListener("pointercancel", clearPressed);
+  };
 }

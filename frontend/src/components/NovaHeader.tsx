@@ -73,28 +73,21 @@ export function NovaHeader({
   return (
     <header className="nova-topbar">
       <div className="mx-auto max-w-7xl px-3.5 sm:px-6 min-h-14 sm:min-h-16 py-2 flex items-center justify-between gap-2 flex-nowrap">
-        {/* Left: Luxury Obsidian Lens Squircle on iPhone/Mobile, Prism Mark on Desktop */}
+        {/* Left: Crisp Flat Modern Geometric Mark + Title */}
         <div className="flex items-center gap-2.5 shrink-0 min-w-0">
-          <img
-            src="/apple-touch-icon.png"
-            alt="CHARM-S3"
-            className="md:hidden h-9 w-9 rounded-[11px] object-cover ring-1 ring-white/25 shadow-[0_6px_18px_rgba(0,0,0,0.45)] shrink-0"
-          />
-          <span className="hidden md:inline-flex shrink-0">
-            <CharmLogo size={34} />
-          </span>
+          <CharmLogo size={34} />
           <span className="leading-tight min-w-0">
-            <span className="flex items-center gap-1.5 text-[15px] sm:text-[15px] font-bold text-white tracking-tight">
+            <span className="flex items-center gap-1.5 text-[15px] font-bold text-white tracking-tight">
                 CHARM-S3
                 <span className="hidden sm:inline-block rounded-full px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider bg-sky-400/15 text-sky-200 border border-sky-300/25">
-                  v2.0 GLASS
+                  v2.1 GLASS
                 </span>
               </span>
-              <span className="block text-[10.5px] sm:text-[11px] font-mono text-white/50 whitespace-nowrap truncate max-w-[148px] sm:max-w-none">
+              <span className="block text-[10.5px] sm:text-[11px] font-mono text-white/50 whitespace-nowrap truncate max-w-[140px] sm:max-w-none">
                 {connected
                   ? `${status?.telemetry?.sensor ?? "OV3660"} · ${(status?.telemetry?.fps ?? 0).toFixed(1)} FPS`
                   : demo
-                    ? "iOS Demo Optics"
+                    ? "Live Demo Optics"
                     : status?.ios_native
                       ? "iPhone Studio"
                       : `${status?.telemetry?.sensor ?? "OV3660"}${status?.accel ? ` · ${status.accel.replace("NVIDIA DirectML (1-Slot)", "DirectML")}` : ""}`}
@@ -164,7 +157,7 @@ export function NovaHeader({
             onClick={() => {
               if (!connected && !status?.standalone) void onToggleDemo();
             }}
-            className={`md:hidden dynamic-island h-9 px-3 text-[11px] ${islandClass}`}
+            className={`dynamic-island dynamic-island--mobile h-9 px-3 text-[11px] ${islandClass}`}
           >
             <span
               className={`h-2 w-2 rounded-full shrink-0 ${
@@ -174,7 +167,7 @@ export function NovaHeader({
                     ? "bg-emerald-400 animate-pulse"
                     : demo
                       ? "bg-sky-400 animate-pulse"
-                      : "bg-white/35"
+                      : "bg-white/40"
               }`}
             />
             {isRec ? (
@@ -189,7 +182,7 @@ export function NovaHeader({
           </button>
 
           {/* Desktop Full Dynamic Hardware Island */}
-          <span title={status?.status_msg} className={`hidden md:inline-flex dynamic-island ${islandClass}`}>
+          <span title={status?.status_msg} className={`dynamic-island dynamic-island--desktop ${islandClass}`}>
             <span
               className={`h-2 w-2 rounded-full ${
                 isRec
@@ -223,7 +216,7 @@ export function NovaHeader({
             <button
               type="button"
               onClick={() => void onToggleDemo()}
-              className="hidden md:inline-flex nova-btn h-9 px-3 text-xs rounded-full"
+              className="nova-btn desktop-only-btn h-9 px-3 text-xs rounded-full"
             >
               {demo ? "Stop Demo" : "Demo Stream"}
             </button>

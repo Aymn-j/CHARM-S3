@@ -278,7 +278,7 @@ export function AudioTab({
             <div className="sm:col-span-5">
               <button
                 type="button"
-                disabled={busyLecture || (!streamActive && !status?.lecture?.recording)}
+                disabled={busyLecture || (!streamActive && !status?.ios_native && !status?.lecture?.recording)}
                 onClick={() => void onToggleLectureMic()}
                 className={`nova-btn w-full h-9 text-xs rounded-xl ${
                   status?.lecture?.recording ? "nova-btn-danger" : "nova-btn-primary"
@@ -342,14 +342,15 @@ export function AudioTab({
         />
       </div>
 
-      {/* Right: NOW PLAYING Screenshot Card + Recorded Lectures Aligned to Same Height */}
+      {/* Right: NOW PLAYING Stage + Recorded Lectures Aligned to Same Height */}
       <div className="lg:col-span-7 grid grid-cols-1 xl:grid-cols-12 gap-4 lg:h-full min-h-0 items-stretch">
-        <div className="xl:col-span-6 flex flex-col xl:h-full min-h-0 items-center xl:items-stretch">
+        <div className="xl:col-span-6 flex flex-col xl:h-full min-h-0 items-stretch">
           {music.fmpView === "docked" ? (
             <NovaFmpCard
               music={music}
               speaker={status?.speaker}
               streamActive={streamActive}
+              isIosNative={Boolean(status?.ios_native)}
               mode="docked"
               lyricsEnabled={lyricsEnabled}
               onToggleLyrics={onToggleLyrics}

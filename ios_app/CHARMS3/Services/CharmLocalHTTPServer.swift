@@ -267,8 +267,10 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
 
         var wire = Data(hdr.utf8)
         wire.append(resp.body)
-        conn.send(content: wire, completion: .contentProcessed { _ in
-            conn.cancel()
+        conn.send(content: wire, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            self.queue.asyncAfter(deadline: .now() + 0.06) {
+                conn.cancel()
+            }
         })
     }
 

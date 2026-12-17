@@ -67,6 +67,8 @@ interface ViewfinderTabProps {
   onRefreshStatus: () => Promise<void>;
   onRefreshPhotos: () => Promise<void>;
   onOpenDarkroomPhoto: (pid: string) => void;
+  onToggleDemo?: () => Promise<void>;
+  latestPhotoId?: string | null;
   onError: (msg: string | null) => void;
   onToast: (msg: string, darkroom?: boolean) => void;
 }
@@ -105,10 +107,15 @@ export function ViewfinderTab({
   onRefreshStatus,
   onRefreshPhotos,
   onOpenDarkroomPhoto,
+  onToggleDemo,
+  latestPhotoId,
   onError,
   onToast,
 }: ViewfinderTabProps) {
   const [sentryPanelOpen, setSentryPanelOpen] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileCapMode, setMobileCapMode] = useState<"photo" | "live_photo" | "burst_hdr" | "bracket_hdr" | "video" | "timelapse">("photo");
+  const [focusTap, setFocusTap] = useState<{ x: number; y: number; key: number } | null>(null);
   const [panelMode, setPanelMode] = useState<"optics" | "video" | "tactical">("optics");
   const [storageDetailOpen, setStorageDetailOpen] = useState(false);
   const [gainCeil, setGainCeil] = useState<8 | 16 | 32>(16);
@@ -266,15 +273,15 @@ export function ViewfinderTab({
       <div className="lg:col-span-7 flex flex-col gap-2 lg:h-full min-h-0">
         <div className="nova-panel flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Viewfinder HUD Top Toolbar */}
-          <div className="shrink-0 flex items-center justify-between px-3.5 py-2 border-b border-white/10 bg-black/25 gap-2 flex-wrap">
-            <div className="flex items-center gap-2 text-xs font-semibold">
+          <div className="shrink-0 flex items-center justify-between px-3 py-2 border-b border-white/10 bg-black/25 gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-2 text-xs font-semibold shrink-0">
               <span
-                className="rounded-md px-2 py-0.5 uppercase tracking-wider text-[10px] font-mono font-bold text-[#0b0b0e]"
+                className="rounded-full px-2.5 py-0.5 uppercase tracking-wider text-[10px] font-mono font-bold text-[#0b0b0e] shrink-0"
                 style={{ background: "var(--accent)" }}
               >
-                {rawViewfinder ? "RAW SENSOR" : status?.presets?.[liveEdit.preset]?.label ?? liveEdit.preset}
+                {rawViewfinder ? "RAW" : status?.presets?.[liveEdit.preset]?.label ?? liveEdit.preset}
               </span>
-              <span className="text-white/55 font-mono text-[11px] flex items-center gap-1.5">
+              <span className="hidden sm:flex text-white/55 font-mono text-[11px] items-center gap-1.5">
                 Preview {(status?.telemetry?.preview_res ?? "vga").toUpperCase()} → Hero{" "}
                 <span
                   className={
@@ -297,7 +304,7 @@ export function ViewfinderTab({
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
               <button
                 type="button"
                 onClick={() => void pushLiveEdit({ ...liveEdit, rotate: ((liveEdit.rotate ?? 0) + 90) % 360 })}
@@ -363,8 +370,25 @@ export function ViewfinderTab({
             </div>
           </div>
 
-          {/* Live Camera Viewport */}
-          <div className="relative bg-[#030306] flex-1 min-h-[250px] flex items-center justify-center overflow-hidden">
+          {/* Live Camera Viewport (Tap anywhere for Apple-style golden Focus Reticle) */}
+          <div
+            onClick={(e) => {
+              if (!streamActive) return;
+              const r = e.currentTarget.getBoundingClientRect();
+              const x = ((e.clientX - r.left) / Math.max(1, r.width)) * 100;
+              const y = ((e.clientY - r.top) / Math.max(1, r.height)) * 100;
+              setFocusTap({ x, y, key: Date.now() });
+            }}
+            className="relative bg-[#030306] flex-1 min-h-[260px] sm:min-h-[250px] flex items-center justify-center overflow-hidden"
+          >
+            {focusTap && (
+              <div
+                key={focusTap.key}
+                className="ios-focus-reticle pointer-events-none"
+                style={{ left: `${focusTap.x}%`, top: `${focusTap.y}%` }}
+                onAnimationEnd={() => setFocusTap(null)}
+              />
+            )}
             {status?.lecture?.recording ? (
               <div className="text-center px-6 py-12 space-y-3">
                 <Mic size={44} className="mx-auto text-rose-500 animate-pulse" />
@@ -481,12 +505,29 @@ export function ViewfinderTab({
                 );
               })()
             ) : (
-              <div className="text-center px-6 py-12 text-white/55 space-y-3">
-                <Camera size={44} className="mx-auto text-white/25" />
-                <p className="text-sm font-medium text-white/80">{status?.status_msg ?? "Camera not connected"}</p>
-                <p className="text-xs text-white/45">
-                  Flash firmware via <code className="font-mono text-white/75">FLASH_CAMERA.bat</code> or click <b>Demo Stream</b> above.
-                </p>
+              <div className="text-center px-6 py-10 text-white/55 space-y-4">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-[22px] bg-white/[0.06] border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]">
+                  <Camera size={30} className="text-white/65" strokeWidth={1.7} />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[15px] font-semibold text-white/90 tracking-tight">
+                    {status?.ios_native ? "Connect to CHARM-MAGPUCK" : status?.status_msg ?? "Camera not connected"}
+                  </p>
+                  <p className="text-xs text-white/45 max-w-[260px] mx-auto leading-relaxed">
+                    {status?.ios_native
+                      ? "Join your camera's Wi-Fi network in iOS Settings, or launch Demo Optics to test live filters."
+                      : "Plug in your ESP32-S3 via USB-C or launch Live Demo Optics."}
+                  </p>
+                </div>
+                {onToggleDemo && !status?.standalone && (
+                  <button
+                    type="button"
+                    onClick={() => void onToggleDemo()}
+                    className="nova-btn nova-btn-primary h-10 px-5 rounded-full text-xs mx-auto"
+                  >
+                    <Sparkles size={14} /> Launch Live Demo Optics
+                  </button>
+                )}
               </div>
             )}
 
@@ -709,8 +750,163 @@ export function ViewfinderTab({
 
           {streamActive && <div className="shrink-0"><HistogramCard data={histData} /></div>}
 
-          {/* Primary Glass Shutter Controls */}
-          <div className="shrink-0 p-3 bg-black/25 border-t border-white/10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          {/* Mobile Native iPhone Camera Shutter Deck (Halide / Apple Camera Style) */}
+          <div className="md:hidden shrink-0 px-3 pt-2.5 pb-3.5 bg-gradient-to-b from-black/30 to-black/55 border-t border-white/10 space-y-3">
+            {/* Swipeable Apple Camera Mode Strip */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-0.5">
+              {(
+                [
+                  ["photo", "PHOTO"],
+                  ["live_photo", "LIVE"],
+                  ["burst_hdr", "HDR+"],
+                  ["bracket_hdr", "BRACKET"],
+                  ["video", "VIDEO"],
+                  ["timelapse", "LAPSE"],
+                ] as const
+              ).map(([mk, lbl]) => {
+                const isActive =
+                  (video?.active && mk === "video") ||
+                  (timelapse?.active && mk === "timelapse") ||
+                  (!video?.active && !timelapse?.active && mobileCapMode === mk);
+                return (
+                  <button
+                    key={mk}
+                    type="button"
+                    disabled={Boolean(video?.active) || Boolean(timelapse?.active)}
+                    onClick={() => setMobileCapMode(mk)}
+                    className={`ios-mode-chip shrink-0 px-3 py-1 rounded-full text-[11px] font-bold tracking-wider transition ${
+                      isActive
+                        ? mk === "video" || mk === "timelapse"
+                          ? "bg-rose-500/25 text-rose-200 border border-rose-400/50 shadow-[0_0_16px_rgba(244,63,94,0.28)]"
+                          : "bg-white/18 text-white border border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]"
+                        : "text-white/50 border border-transparent"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Iconic 3-Column iPhone Shutter Row */}
+            <div className="grid grid-cols-3 items-center px-2">
+              {/* Left: Last Photo Thumbnail -> Darkroom */}
+              <div className="flex justify-start">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (latestPhotoId) onOpenDarkroomPhoto(latestPhotoId);
+                  }}
+                  className="tg-touch-glass relative h-12 w-12 rounded-2xl overflow-hidden border border-white/22 bg-white/[0.06] flex items-center justify-center shadow-lg"
+                  title="Open latest shot in Darkroom"
+                >
+                  {latestPhotoId ? (
+                    <img
+                      src={api.fileUrl(latestPhotoId, "thumb")}
+                      alt="Latest shot"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Camera size={18} className="text-white/40" />
+                  )}
+                </button>
+              </div>
+
+              {/* Center: Concentric Apple / Telegram Morphing Shutter Ring */}
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  disabled={
+                    busyCapture !== null ||
+                    countdown !== null ||
+                    busyVideo ||
+                    busyLapse ||
+                    (!streamActive && !video?.active && !timelapse?.active)
+                  }
+                  onClick={() => {
+                    if (video?.active || mobileCapMode === "video") {
+                      void toggleVideoRec();
+                    } else if (timelapse?.active || mobileCapMode === "timelapse") {
+                      void toggleTimelapse();
+                    } else {
+                      void onCapture(mobileCapMode);
+                    }
+                  }}
+                  className={`tg-shutter-ring ${
+                    video?.active || timelapse?.active
+                      ? "is-recording"
+                      : mobileCapMode === "video" || mobileCapMode === "timelapse"
+                        ? "is-video-ready"
+                        : ""
+                  }`}
+                  aria-label="Shutter"
+                >
+                  <span className="tg-shutter-core" />
+                </button>
+              </div>
+
+              {/* Right: Sentry + Tools Drawer Toggle */}
+              <div className="flex justify-end items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMobileToolsOpen((v) => !v)}
+                  className={`tg-touch-glass h-12 w-12 rounded-full border flex items-center justify-center transition ${
+                    mobileToolsOpen || sentry?.enabled || status?.lecture?.recording
+                      ? "bg-white/18 border-white/35 text-white shadow-[0_0_20px_rgba(96,184,255,0.28)]"
+                      : "bg-white/[0.08] border-white/18 text-white/80"
+                  }`}
+                  title="Sentry, Mic Lecture & Camera Tools"
+                >
+                  <SlidersHorizontal size={19} />
+                </button>
+              </div>
+            </div>
+
+            {/* Expandable Inline iOS Spring Drawer for Sentry / Mic Lecture / Timelapse */}
+            {mobileToolsOpen && (
+              <div className="ios-tab-stage pt-2 border-t border-white/10 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={busyLecture || Boolean(video?.active)}
+                  onClick={() => void onToggleLectureMic()}
+                  className={`nova-seg-btn px-3 h-9 text-xs rounded-full ${status?.lecture?.recording ? "nova-btn-danger animate-pulse" : ""}`}
+                >
+                  <Mic size={13} />
+                  {status?.lecture?.recording ? `Stop (${Math.floor(status.lecture.elapsed_s)}s)` : "Mic Lecture"}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = !sentry?.enabled;
+                    await updateSentryCfg({ enabled: next });
+                    onToast(next ? "Person Sentry ARMED (Apple Vision face alerts active)." : "Person Sentry disarmed.");
+                  }}
+                  className={`nova-seg-btn px-3 h-9 text-xs rounded-full ${sentry?.enabled ? "nova-btn-danger" : ""}`}
+                >
+                  <ShieldCheck size={13} />
+                  {sentry?.enabled ? `Sentry (${sentry.detections})` : "Person Sentry"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSentryPanelOpen((v) => !v)}
+                  className={`nova-seg-btn px-3 h-9 text-xs rounded-full ${sentryPanelOpen ? "active" : ""}`}
+                >
+                  <SlidersHorizontal size={12} /> Guard Setup
+                </button>
+                <button
+                  type="button"
+                  disabled={!streamActive || busyCapture !== null}
+                  onClick={() => void onCapture("raw_yuv")}
+                  className="nova-seg-btn px-3 h-9 text-xs rounded-full"
+                >
+                  <MonitorPlay size={12} /> Raw YUV
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Primary Glass Shutter Controls */}
+          <div className="hidden md:grid shrink-0 p-3 bg-black/25 border-t border-white/10 grid-cols-3 lg:grid-cols-6 gap-2">
             <button
               type="button"
               disabled={!streamActive || busyCapture !== null || countdown !== null || Boolean(video?.active)}
@@ -778,8 +974,8 @@ export function ViewfinderTab({
             </button>
           </div>
 
-          {/* Stealth Lecture + Person Sentry v2 + Video Setup + Timelapse Strip */}
-          <div className="shrink-0 px-3.5 py-2.5 bg-black/35 border-t border-white/10">
+          {/* Desktop Stealth Lecture + Person Sentry v2 + Video Setup + Timelapse Strip */}
+          <div className="hidden md:block shrink-0 px-3.5 py-2.5 bg-black/35 border-t border-white/10">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 text-xs flex-wrap">
                 <button
@@ -868,7 +1064,7 @@ export function ViewfinderTab({
           </div>
         </div>
 
-        <div className="shrink-0 text-[10.5px] text-white/45 font-mono flex items-center justify-between px-1 gap-2 flex-wrap">
+        <div className="hidden md:flex shrink-0 text-[10.5px] text-white/45 font-mono items-center justify-between px-1 gap-2 flex-wrap">
           <span>
             Hardware Shutter: Short-press <b className="text-white/75">BOOT</b> for Snap, Long-press (&gt;0.5s) for Live Photo.
           </span>

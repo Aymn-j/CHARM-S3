@@ -59,9 +59,17 @@ class PuckBleServerCallbacks : public BLEServerCallbacks {
   }
 };
 
-static void initBleStackOnce() {
-  if (g_bleInited) return;
+static bool initBleStackOnce() {
+  if (g_bleInited) return true;
+  // Guard internal DRAM: NimBLE controller requires ~55 KB internal SRAM; never panic if RAM is tight!
+  size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (freeInt < 62000) {
+    return false;
+  }
   BLEDevice::init("CHARM MagPuck");
+  if (!BLEDevice::getInitialized()) {
+    return false;
+  }
   g_bleScan = BLEDevice::getScan();
   if (g_bleScan) {
     g_bleScan->setActiveScan(false); // Passive scan — cleaner RF coexistence with Wi-Fi
@@ -69,14 +77,26 @@ static void initBleStackOnce() {
     g_bleScan->setWindow(60);
   }
   g_bleInited = true;
+  return true;
 }
 
 static void startBleHidShutter() {
-  initBleStackOnce();
+  if (!initBleStackOnce()) {
+    g_puck.bleMode = BLE_MODE_OFF;
+    return;
+  }
   if (!g_bleServer) {
     g_bleServer = BLEDevice::createServer();
+    if (!g_bleServer) {
+      g_puck.bleMode = BLE_MODE_OFF;
+      return;
+    }
     g_bleServer->setCallbacks(new PuckBleServerCallbacks());
     g_bleHid = new BLEHIDDevice(g_bleServer);
+    if (!g_bleHid) {
+      g_puck.bleMode = BLE_MODE_OFF;
+      return;
+    }
     g_bleConsumerIn = g_bleHid->inputReport(1);
     g_bleHid->manufacturer("CHARM-S3");
     g_bleHid->pnp(0x02, 0x05AC, 0x820A, 0x0200);
@@ -90,16 +110,19 @@ static void startBleHidShutter() {
     g_bleHid->setBatteryLevel(100);
   }
   BLEAdvertising *adv = BLEDevice::getAdvertising();
-  adv->setAppearance(HID_KEYBOARD);
-  adv->addServiceUUID(g_bleHid->hidService()->getUUID());
-  adv->start();
+  if (adv && g_bleHid && g_bleHid->hidService()) {
+    adv->setAppearance(HID_KEYBOARD);
+    adv->addServiceUUID(g_bleHid->hidService()->getUUID());
+    adv->start();
+  }
 }
 
 static void applyBleMode(PuckBleMode mode) {
   g_puck.bleMode = mode;
   if (mode == BLE_MODE_OFF) {
     if (g_bleInited) {
-      BLEDevice::getAdvertising()->stop();
+      BLEAdvertising *adv = BLEDevice::getAdvertising();
+      if (adv) adv->stop();
     }
     g_puck.bleConnected = false;
     g_puck.sentryDisarmedBle = false;
@@ -108,8 +131,12 @@ static void applyBleMode(PuckBleMode mode) {
   if (mode == BLE_MODE_HID) {
     startBleHidShutter();
   } else if (mode == BLE_MODE_RADAR) {
-    initBleStackOnce();
-    BLEDevice::getAdvertising()->stop();
+    if (!initBleStackOnce()) {
+      g_puck.bleMode = BLE_MODE_OFF;
+      return;
+    }
+    BLEAdvertising *adv = BLEDevice::getAdvertising();
+    if (adv) adv->stop();
   }
 }
 
@@ -141,8 +168,7 @@ static String jsonEscapeBle(const String &in) {
 }
 
 static String runPassiveBleRadarJson(uint32_t sec = 2) {
-  initBleStackOnce();
-  if (!g_bleScan) return "[]";
+  if (!initBleStackOnce() || !g_bleScan) return "[]";
   BLEScanResults *res = g_bleScan->start(constrain((int)sec, 1, 4), false);
   if (!res) return "[]";
 

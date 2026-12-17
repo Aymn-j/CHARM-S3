@@ -9,6 +9,7 @@ interface NovaFmpCardProps {
   music: NovaMusicController;
   speaker: SpeakerStatus | undefined;
   streamActive: boolean;
+  isIosNative?: boolean;
   mode: "docked" | "floating";
   lyricsEnabled?: boolean;
   onToggleLyrics?: () => void;
@@ -19,6 +20,7 @@ export function NovaFmpCard({
   music,
   speaker,
   streamActive,
+  isIosNative = false,
   mode,
   lyricsEnabled = true,
   onToggleLyrics,
@@ -367,25 +369,49 @@ export function NovaFmpCard({
                 )}
               </>
             ) : (
-              <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (music.activeTracks.length === 0 && !speaker?.loaded) {
+                    fileInputRef.current?.click();
+                  } else {
+                    void music.togglePlayPause();
+                  }
+                }}
+                className="fmp-living-stage"
+                title={music.activeTracks.length === 0 ? "Tap to add songs from your iPhone" : "Tap to Play / Pause"}
+              >
+                <div className="fmp-living-orb orb-a" aria-hidden="true" />
+                <div className="fmp-living-orb orb-b" aria-hidden="true" />
                 <div className="fmp-wave-rings">
                   <div className="fmp-wave-ring r1" />
                   <div className="fmp-wave-ring r2" />
                   <div className="fmp-wave-ring r3" />
                 </div>
-                <div className="fmp-wave-center">
-                  <svg className="fmp-wave-note" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.78)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M9 18V5l12-2v13" />
-                    <circle cx="6" cy="18" r="3" />
-                    <circle cx="18" cy="16" r="3" />
-                  </svg>
-                  <div className="fmp-sound-waves">
-                    <div className="fmp-sw sw1" />
-                    <div className="fmp-sw sw2" />
-                    <div className="fmp-sw sw3" />
-                  </div>
+                <div className="fmp-living-eq" aria-hidden="true">
+                  {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((bi) => {
+                    const liveVal = speaker?.bars?.[bi * 2] ?? speaker?.bars?.[bi] ?? 0;
+                    const hPct = isPlaying ? Math.max(22, Math.min(100, liveVal || 45)) : 20 + ((bi * 17) % 34);
+                    return (
+                      <span
+                        key={bi}
+                        className={`fmp-eq-bar ${isPlaying ? "is-live" : "is-idle"}`}
+                        style={{
+                          height: `${hPct}%`,
+                          animationDelay: `${bi * 90}ms`,
+                        }}
+                      />
+                    );
+                  })}
                 </div>
-              </>
+                <span className="fmp-stage-hint">
+                  {music.activeTracks.length === 0 && !speaker?.loaded
+                    ? "Tap to Add Music to iPhone"
+                    : isPlaying
+                      ? "Live CoreAudio"
+                      : "Tap to Play"}
+                </span>
+              </button>
             )}
           </div>
         ) : (
@@ -675,12 +701,12 @@ export function NovaFmpCard({
           )}
         </button>
 
-        <div className="flex items-center justify-between w-full max-w-[300px] px-1 text-[10px] text-white/55 font-mono">
-          <span>Synced to Playlist Deck · I2S1</span>
+        <div className="flex items-center justify-between gap-3 w-full max-w-[360px] md:max-w-[300px] px-1 pt-1 text-[10.5px] text-white/55 font-mono">
+          <span className="truncate">{isIosNative ? "iPhone CoreAudio · Auto-SD" : "Synced to Playlist · I2S1"}</span>
           <button
             type="button"
             onClick={() => music.setFmpView("floating")}
-            className="underline hover:text-white cursor-pointer"
+            className="shrink-0 rounded-full border border-white/15 bg-white/[0.07] px-2.5 py-0.5 text-[10px] font-semibold text-white/80 hover:text-white hover:bg-white/15 transition cursor-pointer"
           >
             Pin Float
           </button>
