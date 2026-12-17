@@ -194,8 +194,8 @@ export function DarkroomTab({
       <div className="lg:col-span-3 nova-panel p-3.5 flex flex-col lg:h-full min-h-0 overflow-hidden">
         <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap mb-2.5">
           <div>
-            <span className="nova-label mb-0.5">CONTACT SHEET</span>
-            <span className="text-xs text-white/50 font-mono num">{photos.length} items · 320px thumbs</span>
+            <span className="text-[12px] font-bold text-white/85 tracking-tight block">Library</span>
+            <span className="text-[11px] text-white/45 num">{photos.length} {photos.length === 1 ? "photo" : "photos"}</span>
           </div>
           <div className="flex items-center gap-1.5">
             <input
@@ -213,10 +213,10 @@ export function DarkroomTab({
               type="button"
               onClick={() => phoneInputRef.current?.click()}
               disabled={offlineBusy}
-              title="Clean a raw GC2145/OV3660 photo directly on your Phone/Browser GPU with zero laptop needed"
+              title="Import and edit any photo from your device"
               className="nova-btn h-8 px-2.5 text-[11px] rounded-full"
             >
-              <Smartphone size={12} /> {offlineBusy ? "Cleaning..." : "Phone ISP"}
+              <Smartphone size={12} /> {offlineBusy ? "Importing..." : "Import"}
             </button>
             {photos.length > 0 && (
               <a
@@ -343,9 +343,9 @@ export function DarkroomTab({
                       </span>
                     )}
                   </div>
-                  <div className="px-2 py-1.5 bg-black/45 border-t border-white/10 flex items-center justify-between text-[10px] font-mono text-white/55 num">
-                    <span>
-                      {p.width}×{p.height} · {Math.round(p.orig_bytes / 1024)} KB
+                  <div className="px-2 py-1.5 bg-black/45 border-t border-white/10 flex items-center justify-between text-[10px] text-white/55 num">
+                    <span className="truncate">
+                      {new Date(p.created_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                     </span>
                     <button
                       type="button"
@@ -373,19 +373,20 @@ export function DarkroomTab({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 lg:h-full min-h-0 items-stretch flex-1">
             {/* Viewport */}
             <div className="md:col-span-7 nova-panel flex flex-col md:h-full min-h-0 overflow-hidden">
-              <div className="shrink-0 px-3.5 py-2 border-b border-white/10 bg-black/25 flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 text-xs font-mono text-white/65 num">
-                  <span>
-                    {selectedPhoto.sensor} · {selectedPhoto.width}×{selectedPhoto.height} ·{" "}
-                    {(selectedPhoto.orig_bytes / 1024).toFixed(0)} KB raw
+              <div className="shrink-0 px-3.5 py-2 border-b border-white/10 bg-black/25 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-white/70 min-w-0">
+                  <span className="hidden md:inline font-mono text-white/55 num">
+                    {selectedPhoto.width}×{selectedPhoto.height}
                   </span>
-                  {previewBlobUrl && hasUnsavedChanges && (
-                    <span className="rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-300 px-2 py-0.5 text-[10px] font-bold">
-                      LIVE STAGE-B{previewLatencyMs !== null ? ` · ${previewLatencyMs} ms` : ""}
+                  {previewBlobUrl && hasUnsavedChanges ? (
+                    <span className="rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 px-2.5 py-0.5 text-[10.5px] font-semibold">
+                      Edited{previewLatencyMs !== null ? "" : ""}
                     </span>
+                  ) : (
+                    <span className="md:hidden text-[12px] font-semibold text-white/85">Preview</span>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   {selectedPhoto.has_live && (
                     <button
                       type="button"
@@ -394,14 +395,14 @@ export function DarkroomTab({
                         setLiveLocked(next);
                         startLivePlayback(next);
                       }}
-                      title="Click to toggle Live Photo loop + sound, or hover image"
+                      title="Toggle Live Photo loop"
                       className={`px-2.5 py-1 rounded-full text-xs font-bold flex items-center gap-1 cursor-pointer border transition ${
                         playingLive
                           ? "bg-amber-400 text-black border-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.45)]"
                           : "bg-amber-500/20 text-amber-200 border-amber-400/40 hover:bg-amber-500/35"
                       }`}
                     >
-                      <Play size={11} /> {liveLocked ? "LIVE LOOP ON" : playingLive ? "LIVE PLAYING" : "PLAY LIVE"}
+                      <Play size={11} /> Live
                     </button>
                   )}
                   <button
@@ -412,16 +413,17 @@ export function DarkroomTab({
                     }}
                     className={`nova-seg-btn px-2.5 h-7 text-xs ${compareSplit ? "active" : ""}`}
                   >
-                    <Columns size={12} /> Wipe
+                    <Columns size={12} /> Compare
                   </button>
                   <button
                     type="button"
-                    onMouseDown={() => setShowOrig(true)}
-                    onMouseUp={() => setShowOrig(false)}
-                    onMouseLeave={() => setShowOrig(false)}
+                    onPointerDown={() => setShowOrig(true)}
+                    onPointerUp={() => setShowOrig(false)}
+                    onPointerLeave={() => setShowOrig(false)}
+                    onPointerCancel={() => setShowOrig(false)}
                     className={`nova-seg-btn px-2.5 h-7 text-xs ${showOrig ? "active" : ""}`}
                   >
-                    Hold Raw
+                    Original
                   </button>
                 </div>
               </div>
@@ -480,36 +482,28 @@ export function DarkroomTab({
                 </div>
               )}
 
-              {selectedPhoto.meta && Object.keys(selectedPhoto.meta).length > 0 && (
-                <div className="shrink-0 px-3.5 py-1.5 bg-black/35 border-t border-white/10 flex flex-wrap items-center gap-2.5 text-[10.5px] font-mono text-white/60 num">
-                  <span className="flex items-center gap-1 font-semibold text-white/85">
-                    <BarChart2 size={11} /> Telemetry:
-                  </span>
-                  {selectedPhoto.meta.snr_db !== undefined && <span>SNR {String(selectedPhoto.meta.snr_db)} dB</span>}
-                  {selectedPhoto.meta.sharpness !== undefined && <span>Sharpness {String(selectedPhoto.meta.sharpness)}</span>}
-                  {selectedPhoto.meta.merged !== undefined && (
-                    <span>
-                      Stack {String(selectedPhoto.meta.merged)}×
-                      {Number(selectedPhoto.meta.rejected_blur ?? 0) > 0
-                        ? ` (${String(selectedPhoto.meta.rejected_blur)} blur skipped)`
-                        : ""}
+              {selectedPhoto.meta &&
+                (selectedPhoto.meta.snr_db !== undefined ||
+                  selectedPhoto.meta.sharpness !== undefined ||
+                  selectedPhoto.meta.merged !== undefined ||
+                  isRtxWorking ||
+                  curRtxStatus === "failed") && (
+                  <div className="hidden md:flex shrink-0 px-3.5 py-1.5 bg-black/35 border-t border-white/10 flex-wrap items-center gap-2.5 text-[10.5px] font-mono text-white/60 num">
+                    <span className="flex items-center gap-1 font-semibold text-white/85">
+                      <BarChart2 size={11} /> Stats:
                     </span>
-                  )}
-                  {selectedPhoto.meta.render_ms !== undefined && <span>Render {String(selectedPhoto.meta.render_ms)} ms</span>}
-                  {selectedPhoto.meta.accel !== undefined && <span className="text-sky-300">{String(selectedPhoto.meta.accel)}</span>}
-                  {isRtxWorking && (
-                    <span className="text-sky-400 font-semibold animate-pulse">· DnCNN Upgrading...</span>
-                  )}
-                  {curRtxStatus === "failed" && (
-                    <span className="text-amber-300 font-semibold">· Background RTX failed — click Apply Edits to retry</span>
-                  )}
-                </div>
-              )}
+                    {selectedPhoto.meta.snr_db !== undefined && <span>SNR {String(selectedPhoto.meta.snr_db)} dB</span>}
+                    {selectedPhoto.meta.sharpness !== undefined && <span>Sharp {String(selectedPhoto.meta.sharpness)}</span>}
+                    {selectedPhoto.meta.merged !== undefined && <span>Stack {String(selectedPhoto.meta.merged)}×</span>}
+                    {isRtxWorking && <span className="text-sky-400 font-semibold animate-pulse">Enhancing...</span>}
+                    {curRtxStatus === "failed" && <span className="text-amber-300 font-semibold">Tap Save to retry</span>}
+                  </div>
+                )}
 
               {selectedPhoto.has_audio && !selectedPhoto.has_live && (
                 <div className="shrink-0 px-3.5 py-1.5 bg-black/45 border-t border-white/10 flex items-center gap-2.5">
                   <span className="flex items-center gap-1 text-[10.5px] font-mono text-emerald-300 shrink-0">
-                    <Mic size={11} /> Capture Audio
+                    <Mic size={11} /> Audio
                   </span>
                   <audio
                     controls
@@ -520,58 +514,42 @@ export function DarkroomTab({
                 </div>
               )}
 
-              <div className="shrink-0 p-2.5 bg-black/25 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-[11px] text-white/50">
-                  {hasUnsavedChanges
-                    ? "Live preview active — click Apply Edits to save."
-                    : selectedPhoto.mode === "video" || selectedPhoto.mode === "timelapse"
-                      ? "H.264 MP4 ready — press Play above with full synced audio."
-                      : selectedPhoto.has_live
-                        ? "Hover image or click PLAY LIVE for looping motion + audio."
-                        : "Raw master preserved — edits stay non-destructive."}
+              <div className="shrink-0 px-3 py-2.5 bg-black/25 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap">
+                <span className="hidden md:inline text-[11px] text-white/50">
+                  {hasUnsavedChanges ? "Unsaved changes" : "Non-destructive edit"}
                 </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap w-full md:w-auto justify-between md:justify-end">
                   <a
                     href={api.fileUrl(selectedPhoto.id, "rendered", imgVer)}
                     download={`${selectedPhoto.id}.jpg`}
-                    className="nova-btn h-7 px-2.5 text-[11px] rounded-full"
+                    className="nova-btn h-8 px-3 text-[11.5px] rounded-full"
                   >
-                    <Download size={12} /> Save JPEG
+                    <Download size={12} /> Share / Save
                   </a>
                   {selectedPhoto.has_audio && (
                     <a
                       href={api.fileUrl(selectedPhoto.id, "audio", imgVer)}
                       download={`${selectedPhoto.id}_audio.wav`}
-                      title="Download recorded 16 kHz audio WAV"
-                      className="nova-btn h-7 px-2.5 text-[11px] rounded-full border-emerald-300/35 bg-emerald-500/14 text-emerald-100 hover:bg-emerald-500/26"
+                      className="nova-btn h-8 px-3 text-[11.5px] rounded-full border-emerald-300/35 bg-emerald-500/14 text-emerald-100"
                     >
-                      <Download size={12} /> Audio WAV
+                      <Download size={12} /> Audio
                     </a>
                   )}
                   {selectedPhoto.has_live && (
                     <>
                       <a
                         href={api.fileUrl(selectedPhoto.id, "live_mp4")}
-                        download={`${selectedPhoto.id}_${selectedPhoto.mode === "video" ? "video" : "whatsapp"}.mp4`}
-                        title="H.264 + AAC MP4 video clip"
-                        className="nova-btn h-7 px-2.5 text-[11px] rounded-full border-sky-300/35 bg-sky-500/16 text-sky-100 hover:bg-sky-500/28"
+                        download={`${selectedPhoto.id}_video.mp4`}
+                        className="nova-btn h-8 px-3 text-[11.5px] rounded-full border-sky-300/35 bg-sky-500/16 text-sky-100"
                       >
-                        <Download size={12} /> {selectedPhoto.mode === "video" ? "Save MP4" : "WhatsApp MP4"}
+                        <Download size={12} /> Save MP4
                       </a>
                       <a
                         href={api.fileUrl(selectedPhoto.id, "live_gif")}
                         download={`${selectedPhoto.id}_loop.gif`}
-                        title="Infinite-loop GIF for Microsoft Photos"
-                        className="nova-btn nova-btn-amber h-7 px-2.5 text-[11px] rounded-full"
+                        className="hidden md:inline-flex nova-btn nova-btn-amber h-7 px-2.5 text-[11px] rounded-full"
                       >
-                        <Download size={12} /> Loop GIF
-                      </a>
-                      <a
-                        href={api.fileUrl(selectedPhoto.id, "live")}
-                        download={`${selectedPhoto.id}_live.webp`}
-                        className="nova-btn h-7 px-2.5 text-[11px] rounded-full"
-                      >
-                        <Download size={12} /> WebP
+                        <Download size={12} /> GIF
                       </a>
                     </>
                   )}
@@ -579,10 +557,10 @@ export function DarkroomTab({
               </div>
             </div>
 
-            {/* 10-Slider Darkroom Panel (compact dial + 2x5 matrix aligned with viewport) */}
+            {/* Darkroom Adjustments Panel */}
             <div className="md:col-span-5 nova-panel p-3.5 flex flex-col md:h-full min-h-0 overflow-hidden">
               <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-white/[0.08]">
-                <span className="nova-label mb-0">VINTAGE DARKROOM</span>
+                <span className="text-[13px] font-bold text-white tracking-tight">Edit</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"

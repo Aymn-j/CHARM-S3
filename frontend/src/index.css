@@ -3157,7 +3157,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 .ios-sheet-root {
   position: fixed;
   inset: 0;
-  z-index: 140;
+  z-index: 999;
   display: flex;
   align-items: flex-end;
   justify-content: center;

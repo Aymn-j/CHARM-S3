@@ -2,54 +2,115 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Edge-to-edge native `WKWebView` presenting the exact 1:1 Apple Liquid Glass CHARM-S3 Studio
-/// served locally at `http://127.0.0.1:4019/` from `Bundle.main/WebApp/` and powered by
-/// native Swift Metal CoreImage, Apple Vision, AVAssetWriter, PhotoKit, and iPhone Vaults.
-struct StudioWebView: UIViewRepresentable {
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
+/// Native iOS 26 `UITabBarController` host wrapping our single persistent `WKWebView`.
+/// Built with Xcode 26 SDK (`macos-26`), `UITabBarController` automatically renders Apple's
+/// authentic iOS 26 Liquid Glass floating magnifying lens tab bar (exact Bevel effect) with
+/// real-time GPU refraction over the live camera & studio content, zero WebView reloads, and
+/// instant native tab/badge/sheet-visibility synchronization!
+struct StudioWebView: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> CharmTabHostController {
+        CharmTabHostController()
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func updateUIViewController(_ uiViewController: CharmTabHostController, context: Context) {}
+}
+
+final class CharmTabHostController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    private static let tabKeys = ["camera", "darkroom", "lecture", "quran"]
+
+    private var webView: WKWebView!
+    private var activeDownloadURL: URL?
+    private var isSyncingFromJS = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        self.delegate = self
+        let bg = UIColor(red: 0.024, green: 0.047, blue: 0.102, alpha: 1.0)
+        view.backgroundColor = bg
+
+        // Configure 4 native iOS 26 Liquid Glass tabs
+        let specs: [(String, String, String)] = [
+            ("Camera", "camera.aperture", "camera.aperture"),
+            ("Darkroom", "slider.horizontal.3", "slider.horizontal.3"),
+            ("Audio", "waveform", "waveform"),
+            ("Quran", "book.pages", "book.pages.fill")
+        ]
+        let vcs: [UIViewController] = specs.enumerated().map { idx, spec in
+            let vc = UIViewController()
+            vc.view.backgroundColor = bg
+            let item = UITabBarItem(
+                title: spec.0,
+                image: UIImage(systemName: spec.1),
+                selectedImage: UIImage(systemName: spec.2)
+            )
+            item.tag = idx
+            vc.tabBarItem = item
+            return vc
+        }
+        self.viewControllers = vcs
+        self.selectedIndex = 0
+        self.tabBar.tintColor = UIColor(red: 0.376, green: 0.722, blue: 1.0, alpha: 1.0)
+
+        // Build single persistent WKWebView
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.allowsPictureInPictureMediaPlayback = true
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
-        cfg.userContentController.add(context.coordinator, name: "charmHaptic")
+        cfg.userContentController.add(self, name: "charmHaptic")
+        cfg.userContentController.add(self, name: "charmChrome")
 
-        let webView = WKWebView(frame: .zero, configuration: cfg)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        webView.isOpaque = false
-        let bg = UIColor(red: 0.024, green: 0.047, blue: 0.102, alpha: 1.0)
-        webView.backgroundColor = bg
-        webView.scrollView.backgroundColor = bg
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-        webView.scrollView.showsHorizontalScrollIndicator = false
-        webView.scrollView.bounces = true
-        webView.allowsBackForwardNavigationGestures = false
-        webView.allowsLinkPreview = false
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.isOpaque = false
+        wv.backgroundColor = bg
+        wv.scrollView.backgroundColor = bg
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+        wv.scrollView.showsHorizontalScrollIndicator = false
+        wv.scrollView.bounces = true
+        wv.allowsBackForwardNavigationGestures = false
+        wv.allowsLinkPreview = false
+        wv.translatesAutoresizingMaskIntoConstraints = false
+        self.webView = wv
 
-        context.coordinator.webView = webView
-        CharmLocalHTTPServer.shared.whenReady {
+        attachWebView(to: vcs[0])
+
+        CharmLocalHTTPServer.shared.whenReady { [weak self] in
+            guard let self else { return }
             let port = CharmLocalHTTPServer.shared.port
             if let url = URL(string: "http://127.0.0.1:\(port)/") {
-                webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                self.webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             }
         }
-        return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    private func attachWebView(to vc: UIViewController) {
+        if webView.superview === vc.view { return }
+        webView.removeFromSuperview()
+        vc.view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: vc.view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor)
+        ])
+    }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
-        weak var webView: WKWebView?
-        private var activeDownloadURL: URL?
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        attachWebView(to: viewController)
+        guard !isSyncingFromJS else { return }
+        let idx = selectedIndex
+        if idx >= 0 && idx < Self.tabKeys.count {
+            let key = Self.tabKeys[idx]
+            webView.evaluateJavaScript("window.__charmSetTab && window.__charmSetTab('\(key)');", completionHandler: nil)
+        }
+    }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "charmHaptic" else { return }
+    // MARK: - JS -> Native Bridge (`charmHaptic` + `charmChrome`)
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "charmHaptic" {
             let kind = (message.body as? String) ?? "light"
             DispatchQueue.main.async {
                 switch kind {
@@ -83,136 +144,147 @@ struct StudioWebView: UIViewRepresentable {
                     gen.impactOccurred()
                 }
             }
+            return
         }
 
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            preferences: WKWebpagePreferences,
-            decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
-        ) {
-            if navigationAction.shouldPerformDownload {
-                decisionHandler(.download, preferences)
-                return
-            }
-            if let url = navigationAction.request.url,
-               let host = url.host,
-               host != "127.0.0.1" && host != "localhost" && (url.scheme == "http" || url.scheme == "https"),
-               navigationAction.navigationType == .linkActivated {
-                UIApplication.shared.open(url)
-                decisionHandler(.cancel, preferences)
-                return
-            }
-            decisionHandler(.allow, preferences)
-        }
-
-        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-            download.delegate = self
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationResponse: WKNavigationResponse,
-            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
-        ) {
-            if !navigationResponse.canShowMIMEType {
-                decisionHandler(.download)
-            } else {
-                decisionHandler(.allow)
-            }
-        }
-
-        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-            download.delegate = self
-        }
-
-        func download(
-            _ download: WKDownload,
-            decideDestinationUsing response: URLResponse,
-            suggestedFilename: String,
-            completionHandler: @escaping (URL?) -> Void
-        ) {
-            let cleanName = suggestedFilename.isEmpty ? "charm_export.dat" : suggestedFilename
-            let dst = FileManager.default.temporaryDirectory.appendingPathComponent(cleanName)
-            try? FileManager.default.removeItem(at: dst)
-            activeDownloadURL = dst
-            completionHandler(dst)
-        }
-
-        func downloadDidFinish(_ download: WKDownload) {
-            guard let fileURL = activeDownloadURL else { return }
-            activeDownloadURL = nil
+        if message.name == "charmChrome", let dict = message.body as? [String: Any] {
             DispatchQueue.main.async { [weak self] in
-                self?.presentShareSheet(items: [fileURL])
-            }
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            // Retry once cleanly if loopback socket was still warming up
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                let port = CharmLocalHTTPServer.shared.port
-                if let url = URL(string: "http://127.0.0.1:\(port)/") {
-                    webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                guard let self else { return }
+                if let tabKey = dict["tab"] as? String,
+                   let idx = Self.tabKeys.firstIndex(of: tabKey),
+                   idx != self.selectedIndex,
+                   let vcs = self.viewControllers, idx < vcs.count {
+                    self.isSyncingFromJS = true
+                    self.selectedIndex = idx
+                    self.attachWebView(to: vcs[idx])
+                    self.isSyncingFromJS = false
+                }
+                if let photoCount = dict["photos"] as? Int,
+                   let vcs = self.viewControllers, vcs.count > 1 {
+                    vcs[1].tabBarItem.badgeValue = photoCount > 0 ? "\(photoCount)" : nil
+                }
+                if let hideBar = dict["hideTabBar"] as? Bool {
+                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut]) {
+                        self.tabBar.alpha = hideBar ? 0.0 : 1.0
+                    }
+                    self.tabBar.isUserInteractionEnabled = !hideBar
                 }
             }
         }
+    }
 
-        func webView(
-            _ webView: WKWebView,
-            runJavaScriptAlertPanelWithMessage message: String,
-            initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping () -> Void
-        ) {
-            guard let vc = topViewController() else { completionHandler(); return }
-            let alert = UIAlertController(title: "CHARM-S3", message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-            vc.present(alert, animated: true)
+    // MARK: - WKNavigationDelegate & WKDownloadDelegate
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download, preferences)
+            return
         }
-
-        func webView(
-            _ webView: WKWebView,
-            runJavaScriptConfirmPanelWithMessage message: String,
-            initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping (Bool) -> Void
-        ) {
-            guard let vc = topViewController() else { completionHandler(false); return }
-            let alert = UIAlertController(title: "CHARM-S3", message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
-            vc.present(alert, animated: true)
+        if let url = navigationAction.request.url,
+           let host = url.host,
+           host != "127.0.0.1" && host != "localhost" && (url.scheme == "http" || url.scheme == "https"),
+           navigationAction.navigationType == .linkActivated {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel, preferences)
+            return
         }
+        decisionHandler(.allow, preferences)
+    }
 
-        func webView(
-            _ webView: WKWebView,
-            runJavaScriptTextInputPanelWithPrompt prompt: String,
-            defaultText: String?,
-            initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping (String?) -> Void
-        ) {
-            guard let vc = topViewController() else { completionHandler(nil); return }
-            let alert = UIAlertController(title: "CHARM-S3", message: prompt, preferredStyle: .alert)
-            alert.addTextField { tf in tf.text = defaultText }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
-            vc.present(alert, animated: true)
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let cleanName = suggestedFilename.isEmpty ? "charm_export.dat" : suggestedFilename
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent(cleanName)
+        try? FileManager.default.removeItem(at: dst)
+        activeDownloadURL = dst
+        completionHandler(dst)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let fileURL = activeDownloadURL else { return }
+        activeDownloadURL = nil
+        DispatchQueue.main.async { [weak self] in
+            self?.presentShareSheet(items: [fileURL])
         }
+    }
 
-        private func presentShareSheet(items: [Any]) {
-            guard let vc = topViewController() else { return }
-            let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-            if let pop = sheet.popoverPresentationController, let view = vc.view {
-                pop.sourceView = view
-                pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            let port = CharmLocalHTTPServer.shared.port
+            if let url = URL(string: "http://127.0.0.1:\(port)/") {
+                webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             }
-            vc.present(sheet, animated: true)
         }
+    }
 
-        private func topViewController() -> UIViewController? {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let keyWin = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? scenes.first?.windows.first
-            var top = keyWin?.rootViewController
-            while let presented = top?.presentedViewController { top = presented }
-            return top
+    // MARK: - WKUIDelegate
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = UIAlertController(title: "CHARM-S3", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = UIAlertController(title: "CHARM-S3", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = UIAlertController(title: "CHARM-S3", message: prompt, preferredStyle: .alert)
+        alert.addTextField { tf in tf.text = defaultText }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
+        present(alert, animated: true)
+    }
+
+    private func presentShareSheet(items: [Any]) {
+        let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
         }
+        present(sheet, animated: true)
     }
 }

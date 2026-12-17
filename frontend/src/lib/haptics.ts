@@ -6,8 +6,29 @@ interface WebKitWindow extends Window {
       charmHaptic?: {
         postMessage: (kind: string) => void;
       };
+      charmChrome?: {
+        postMessage: (payload: Record<string, unknown>) => void;
+      };
     };
   };
+}
+
+export function isNativeIosWebView(): boolean {
+  try {
+    const w = window as unknown as WebKitWindow;
+    return Boolean(w.webkit?.messageHandlers?.charmChrome);
+  } catch {
+    return false;
+  }
+}
+
+export function syncNativeIosChrome(payload: { tab?: string; photos?: number; hideTabBar?: boolean }): void {
+  try {
+    const w = window as unknown as WebKitWindow;
+    w.webkit?.messageHandlers?.charmChrome?.postMessage(payload);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function triggerHaptic(kind: HapticKind = "light"): void {

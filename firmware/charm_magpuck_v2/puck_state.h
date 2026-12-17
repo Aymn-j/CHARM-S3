@@ -90,6 +90,9 @@ struct PuckState {
   int8_t   bleDisarmRssi     = -68;  // Disarm Sentry when owner is closer than this
   int8_t   bleOwnerLastRssi  = -127;
   uint32_t bleOwnerLastSeenMs = 0;
+  // System Health & Thermal Guard
+  float    chipTempC         = 0.0f;
+  bool     thermalThrottle   = false;
 };
 
 static PuckState g_puck;

@@ -80,7 +80,7 @@ export function FilmDial({
                 style={{ backgroundColor: activeMeta.swatch, boxShadow: `0 0 8px ${activeMeta.swatch}` }}
               />
               <span className="truncate font-semibold">{activeEntry[1].label}</span>
-              <span className="text-white/40 num">
+              <span className="hidden md:inline text-white/40 num">
                 {String(activeIdx + 1).padStart(2, "0")}/{presetsList.length}
               </span>
             </span>

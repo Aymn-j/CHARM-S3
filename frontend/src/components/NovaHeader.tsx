@@ -83,14 +83,16 @@ export function NovaHeader({
                   v2.1 GLASS
                 </span>
               </span>
-              <span className="block text-[10.5px] sm:text-[11px] font-mono text-white/50 whitespace-nowrap truncate max-w-[140px] sm:max-w-none">
+              <span className="block text-[10.5px] sm:text-[11px] text-white/50 whitespace-nowrap truncate max-w-[140px] sm:max-w-none">
                 {connected
-                  ? `${status?.telemetry?.sensor ?? "OV3660"} · ${(status?.telemetry?.fps ?? 0).toFixed(1)} FPS`
+                  ? `Connected · ${(status?.telemetry?.fps ?? 0).toFixed(0)} fps`
                   : demo
-                    ? "Live Demo Optics"
+                    ? "Demo Optics"
                     : status?.ios_native
-                      ? "iPhone Studio"
-                      : `${status?.telemetry?.sensor ?? "OV3660"}${status?.accel ? ` · ${status.accel.replace("NVIDIA DirectML (1-Slot)", "DirectML")}` : ""}`}
+                      ? "Studio"
+                      : status?.standalone
+                        ? "MagPuck"
+                        : "Studio"}
               </span>
             </span>
           </div>

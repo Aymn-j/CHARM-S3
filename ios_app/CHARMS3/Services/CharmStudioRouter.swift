@@ -19,6 +19,7 @@ final class CharmStudioRouter: @unchecked Sendable {
     // Live hardware + stream state
     private var espHost: String
     private var espConnected: Bool = false
+    private var lastEspSeenDate: Date = .distantPast
     private var espStatus: [String: Any] = [:]
     private var demoOn: Bool = false
     private var latestRawFrame: UIImage?
@@ -45,6 +46,9 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var liveHumanBoxes: [[Double]] = []
     private var lastSentryTrigger: Date = .distantPast
     private var espSpeakerStreaming: Bool = false
+    private var espLastTrackId: String = ""
+    private var espLastTitle: String = ""
+    private var espLastArtist: String = ""
 
     // Native Video & Timelapse Recording State
     private var videoActive: Bool = false
@@ -112,13 +116,17 @@ final class CharmStudioRouter: @unchecked Sendable {
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 lock.lock()
                 espConnected = true
+                lastEspSeenDate = Date()
                 espStatus = json
                 lock.unlock()
                 return
             }
         } catch {}
         lock.lock()
-        espConnected = false
+        // Grace window: don't drop connected flag on a single busy MJPEG frame poll timeout
+        if Date().timeIntervalSince(lastEspSeenDate) > 8.0 {
+            espConnected = false
+        }
         lock.unlock()
     }
 
@@ -580,15 +588,31 @@ final class CharmStudioRouter: @unchecked Sendable {
                 if comps[1] == "play_speaker" {
                     let vol = (jsonBody["volume"] as? Int) ?? 80
                     let wantTarget = (jsonBody["target"] as? String) ?? "esp"
-                    lock.lock(); let isConn = espConnected; lock.unlock()
-                    if wantTarget == "esp" && isConn, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
+                    lock.lock(); let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0; lock.unlock()
+                    if wantTarget == "esp" {
+                        guard isConn else {
+                            return .json(["detail": "Connect to CHARM-MAGPUCK Wi-Fi to play on ESP32 speaker."], status: 503)
+                        }
+                        guard let ip = CharmLocalHTTPServer.localWiFiIPv4() else {
+                            return .json(["detail": "Could not detect iPhone Wi-Fi IP for ESP32 audio bridge."], status: 503)
+                        }
                         PhoneMusicVault.shared.stopAll()
+                        CharmLocalHTTPServer.shared.ensureLanAudioRelayReady()
                         let enc = lid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? lid
                         let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/lecture/\(enc)"
                         _ = try? await api.setVolume(vol)
-                        _ = try? await api.playRadio(url: streamUrl, name: lid, trackId: lid, artist: "Voice Note")
-                        lock.lock(); espSpeakerStreaming = true; lock.unlock()
-                        return .json(["speaker": activeSpeakerStatusJSON()])
+                        do {
+                            _ = try await api.playRadio(url: streamUrl, name: lid, trackId: lid, artist: "Voice Note")
+                            lock.lock()
+                            espSpeakerStreaming = true
+                            espLastTrackId = lid
+                            espLastTitle = lid
+                            espLastArtist = "Voice Note"
+                            lock.unlock()
+                            return .json(["speaker": activeSpeakerStatusJSON()])
+                        } catch {
+                            return .json(["detail": "ESP32 speaker failed to open stream (\(error.localizedDescription))"], status: 503)
+                        }
                     }
                     lock.lock(); espSpeakerStreaming = false; lock.unlock()
                     if let url = PhoneLectureVault.shared.fileURL(id: lid) {
@@ -618,9 +642,10 @@ final class CharmStudioRouter: @unchecked Sendable {
                 fileData: fData, filename: fn, name: nm, artist: art, isVideo: isVid, playlistId: pid
             )
             // Keep songs on iPhone storage when ESP32 has no SD card;
-            // if an SD card is detected on ESP32 (`storage_mode == "sd"`) and file is MP3, mirror automatically!
+            // if an SD card is detected on ESP32 (`storage_mode == "microsd"` or `"sd"`) and file is MP3, mirror automatically!
             lock.lock()
-            let espHasSd = espConnected && ((espStatus["storage_mode"] as? String)?.lowercased() == "sd")
+            let sm = (espStatus["storage_mode"] as? String)?.lowercased() ?? ""
+            let espHasSd = espConnected && (sm == "sd" || sm == "microsd")
             lock.unlock()
             if espHasSd && fn.lowercased().hasSuffix(".mp3") {
                 let espApi = api
@@ -665,18 +690,38 @@ final class CharmStudioRouter: @unchecked Sendable {
             let tid = (jsonBody["track_id"] as? String) ?? ""
             let vol = jsonBody["volume"] as? Int
             let target = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
-            lock.lock(); let isConn = espConnected; lock.unlock()
-            if target == "esp" && isConn, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
+            lock.lock(); let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0; lock.unlock()
+            if target == "esp" {
+                guard isConn else {
+                    return .json(["detail": "Connect to CHARM-MAGPUCK Wi-Fi to play on ESP32 speaker."], status: 503)
+                }
+                guard let ip = CharmLocalHTTPServer.localWiFiIPv4() else {
+                    return .json(["detail": "Could not detect iPhone Wi-Fi IP for ESP32 stream."], status: 503)
+                }
                 PhoneMusicVault.shared.stopAll()
+                CharmLocalHTTPServer.shared.ensureLanAudioRelayReady()
+                // Pre-warm/transcode WAV before ESP32 opens TCP so byte 0 arrives in < 5ms!
+                guard PhoneMusicVault.shared.espStreamData(tid: tid) != nil else {
+                    return .json(["detail": "Could not prepare audio track for ESP32 speaker."], status: 503)
+                }
                 let meta = PhoneMusicVault.shared.trackMeta(tid: tid)
                 let title = (meta?["name"] as? String) ?? tid
                 let artist = (meta?["artist"] as? String) ?? "iPhone Library"
                 let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
                 let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)"
                 if let v = vol { _ = try? await api.setVolume(v) }
-                _ = try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
-                lock.lock(); espSpeakerStreaming = true; lock.unlock()
-                return .json(["speaker": activeSpeakerStatusJSON()])
+                do {
+                    _ = try await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
+                    lock.lock()
+                    espSpeakerStreaming = true
+                    espLastTrackId = tid
+                    espLastTitle = title
+                    espLastArtist = artist
+                    lock.unlock()
+                    return .json(["speaker": activeSpeakerStatusJSON()])
+                } catch {
+                    return .json(["detail": "ESP32 speaker failed to open stream (\(error.localizedDescription))"], status: 503)
+                }
             }
             lock.lock(); espSpeakerStreaming = false; lock.unlock()
             _ = try? await api.stopRadio()
@@ -1080,17 +1125,25 @@ final class CharmStudioRouter: @unchecked Sendable {
     private func activeSpeakerStatusJSON() -> [String: Any] {
         var base = PhoneMusicVault.shared.speakerStatusJSON()
         lock.lock()
-        let espOn = espSpeakerStreaming && espConnected
+        let espOn = espSpeakerStreaming && (espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0)
         let espSpk = espStatus["speaker"] as? [String: Any]
+        let fallbackTid = espLastTrackId
+        let fallbackTitle = espLastTitle
+        let fallbackArtist = espLastArtist
         lock.unlock()
-        if espOn, let espSpk {
-            base["playing"] = (espSpk["playing"] as? Bool) ?? true
+        if espOn {
+            let remotePlaying = (espSpk?["playing"] as? Bool) ?? true
+            let remoteTid = (espSpk?["track_id"] as? String) ?? ""
+            let remoteTitle = (espSpk?["title"] as? String) ?? ""
+            let remoteArtist = (espSpk?["artist"] as? String) ?? ""
+            base["playing"] = remotePlaying
             base["paused"] = false
             base["loaded"] = true
-            base["title"] = (espSpk["title"] as? String) ?? (base["title"] as? String) ?? "ESP32 Speaker"
-            base["artist"] = (espSpk["artist"] as? String) ?? "ESP32 Speaker"
-            base["elapsed_s"] = (espSpk["elapsed_s"] as? Double) ?? 0.0
-            if let bars = espSpk["bars"] as? [Int], bars.count == 16 {
+            base["track_id"] = remoteTid.isEmpty ? (fallbackTid.isEmpty ? NSNull() : fallbackTid) : remoteTid
+            base["title"] = remoteTitle.isEmpty ? (fallbackTitle.isEmpty ? "ESP32 Speaker" : fallbackTitle) : remoteTitle
+            base["artist"] = remoteArtist.isEmpty ? (fallbackArtist.isEmpty ? "ESP32 Speaker" : fallbackArtist) : remoteArtist
+            base["elapsed_s"] = (espSpk?["elapsed_s"] as? Double) ?? 0.0
+            if let bars = espSpk?["bars"] as? [Int], bars.count == 16 {
                 base["bars"] = bars
             }
             base["output_target"] = "esp"

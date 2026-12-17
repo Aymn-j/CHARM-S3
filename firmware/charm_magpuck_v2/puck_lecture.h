@@ -54,6 +54,10 @@ static void lectureRecTask(void *) {
   writeWavHeader(f, 16000, 0);
   uint32_t dataBytes = 0;
   static int16_t buf[512];
+  // 8 KB PSRAM write-coalescing buffer: reduces SPI Flash stalls & wear by 8x!
+  const size_t kFlushCap = 8192;
+  uint8_t *writeStage = (uint8_t *)ps_malloc(kFlushCap);
+  size_t stageLen = 0;
   float dc = 0.0f;
   float agcGain = 28.0f; // MSM261DGT003 raw PDM speech sits ~-40 dBFS; +29..+37 dB AGC brings voice alive!
   uint32_t lastCheckMs = millis();
@@ -98,9 +102,21 @@ static void lectureRecTask(void *) {
         if (av > peakAbs) peakAbs = av;
         sumSq += (double)v * (double)v;
       }
-      size_t wrote = f.write((const uint8_t *)buf, n * 2);
-      dataBytes += (uint32_t)wrote;
-      g_puck.lecBytes = dataBytes;
+      size_t chunkBytes = n * 2;
+      if (writeStage) {
+        if (stageLen + chunkBytes > kFlushCap) {
+          size_t wrote = f.write(writeStage, stageLen);
+          dataBytes += (uint32_t)wrote;
+          stageLen = 0;
+        }
+        memcpy(writeStage + stageLen, buf, chunkBytes);
+        stageLen += chunkBytes;
+        g_puck.lecBytes = dataBytes + (uint32_t)stageLen;
+      } else {
+        size_t wrote = f.write((const uint8_t *)buf, chunkBytes);
+        dataBytes += (uint32_t)wrote;
+        g_puck.lecBytes = dataBytes;
+      }
 
       float rmsNorm = sqrtf((float)(sumSq / (double)n)) / 32768.0f;
       float pkNorm  = (float)peakAbs / 32768.0f;
@@ -125,6 +141,14 @@ static void lectureRecTask(void *) {
     }
   }
 
+  if (writeStage) {
+    if (stageLen > 0) {
+      size_t wrote = f.write(writeStage, stageLen);
+      dataBytes += (uint32_t)wrote;
+    }
+    free(writeStage);
+  }
+  g_puck.lecBytes = dataBytes;
   writeWavHeader(f, 16000, dataBytes);
   f.flush();
   f.close();

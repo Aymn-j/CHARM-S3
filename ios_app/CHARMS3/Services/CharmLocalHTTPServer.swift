@@ -76,30 +76,30 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     }
 
     func start() {
-        guard listener == nil else { return }
-        do {
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
-            let l = try NWListener(using: params)
-            l.stateUpdateHandler = { [weak self] st in
-                if case .ready = st {
-                    if let p = l.port?.rawValue { self?.port = p }
-                    self?.markReady()
-                }
+        if let l = listener {
+            switch l.state {
+            case .failed, .cancelled:
+                l.cancel()
+                listener = nil
+            default:
+                break
             }
-            l.newConnectionHandler = { [weak self] conn in
-                self?.handleConnection(conn)
-            }
-            l.start(queue: queue)
-            listener = l
-        } catch {
-            // Fallback to ephemeral loopback port if 4019 busy
-            if let l = try? NWListener(using: .tcp) {
+        }
+        if listener == nil {
+            do {
+                let params = NWParameters.tcp
+                params.allowLocalEndpointReuse = true
+                params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
+                let l = try NWListener(using: params)
                 l.stateUpdateHandler = { [weak self] st in
-                    if case .ready = st {
+                    switch st {
+                    case .ready:
                         if let p = l.port?.rawValue { self?.port = p }
                         self?.markReady()
+                    case .failed, .cancelled:
+                        if self?.listener === l { self?.listener = nil }
+                    default:
+                        break
                     }
                 }
                 l.newConnectionHandler = { [weak self] conn in
@@ -107,19 +107,57 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
                 }
                 l.start(queue: queue)
                 listener = l
+            } catch {
+                // Fallback to ephemeral loopback port if 4019 busy
+                if let l = try? NWListener(using: .tcp) {
+                    l.stateUpdateHandler = { [weak self] st in
+                        switch st {
+                        case .ready:
+                            if let p = l.port?.rawValue { self?.port = p }
+                            self?.markReady()
+                        case .failed, .cancelled:
+                            if self?.listener === l { self?.listener = nil }
+                        default:
+                            break
+                        }
+                    }
+                    l.newConnectionHandler = { [weak self] conn in
+                        self?.handleConnection(conn)
+                    }
+                    l.start(queue: queue)
+                    listener = l
+                }
             }
         }
-        startLanAudioRelay()
+        ensureLanAudioRelayReady()
     }
 
-    /// Starts the LAN audio relay listener (`0.0.0.0:4020`) so the ESP32-S3 on `CHARM-MAGPUCK` Wi-Fi
-    /// can stream MP3/WAV songs & lectures straight off the iPhone with ZERO ESP32 storage needed!
-    private func startLanAudioRelay() {
-        guard lanRelayListener == nil else { return }
+    /// Starts (or auto-recovers after iOS background suspension) the LAN audio relay listener (`0.0.0.0:4020`)
+    /// so the ESP32-S3 on `CHARM-MAGPUCK` Wi-Fi can stream MP3/WAV songs & lectures straight off the iPhone!
+    func ensureLanAudioRelayReady() {
+        if let l = lanRelayListener {
+            switch l.state {
+            case .ready, .setup, .waiting:
+                return
+            case .failed, .cancelled:
+                l.cancel()
+                lanRelayListener = nil
+            @unknown default:
+                return
+            }
+        }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         if let portObj = NWEndpoint.Port(rawValue: lanRelayPort),
            let l = try? NWListener(using: params, on: portObj) {
+            l.stateUpdateHandler = { [weak self] st in
+                switch st {
+                case .failed, .cancelled:
+                    if self?.lanRelayListener === l { self?.lanRelayListener = nil }
+                default:
+                    break
+                }
+            }
             l.newConnectionHandler = { [weak self] conn in
                 self?.handleConnection(conn)
             }
@@ -285,6 +323,15 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             return
         }
 
+        // Special paced LAN audio streaming route for ESP32-S3 (never cancels TCP early!)
+        if method == "GET" && path.hasPrefix("/esp-stream/") {
+            Task {
+                let resp = await CharmStudioRouter.shared.handle(req)
+                self.sendPacedStreamResponse(conn: conn, resp: resp)
+            }
+            return
+        }
+
         Task {
             let resp = await CharmStudioRouter.shared.handle(req)
             self.sendResponse(conn: conn, resp: resp)
@@ -321,6 +368,52 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             self.queue.asyncAfter(deadline: .now() + 0.06) {
                 conn.cancel()
             }
+        })
+    }
+
+    /// Streams audio files to the ESP32-S3 over local Wi-Fi in sequential 16 KB chunks,
+    /// waiting for each chunk's TCP send completion so the ESP32 NEVER gets a premature TCP RST!
+    private func sendPacedStreamResponse(conn: NWConnection, resp: LocalHTTPResponse) {
+        if resp.status != 200 {
+            sendResponse(conn: conn, resp: resp)
+            return
+        }
+        var hdr = "HTTP/1.1 200 OK\r\n"
+        hdr += "Content-Type: \(resp.contentType)\r\n"
+        hdr += "Content-Length: \(resp.body.count)\r\n"
+        hdr += "Connection: close\r\n\r\n"
+        let hdrData = Data(hdr.utf8)
+        conn.send(content: hdrData, completion: .contentProcessed { [weak self] err in
+            if err != nil { conn.cancel(); return }
+            self?.sendNextStreamChunk(conn: conn, body: resp.body, offset: 0)
+        })
+    }
+
+    private func sendNextStreamChunk(conn: NWConnection, body: Data, offset: Int) {
+        switch conn.state {
+        case .cancelled, .failed:
+            return
+        default:
+            break
+        }
+        if offset >= body.count {
+            conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                // Clean TCP half-close: wait for ESP32's own FIN once it finishes draining all PCM bytes!
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in
+                    conn.cancel()
+                }
+                self.queue.asyncAfter(deadline: .now() + 30.0) {
+                    conn.cancel()
+                }
+            })
+            return
+        }
+        let chunkSize = 16384
+        let end = min(body.count, offset + chunkSize)
+        let slice = Data(body[offset..<end])
+        conn.send(content: slice, completion: .contentProcessed { [weak self] err in
+            if err != nil { conn.cancel(); return }
+            self?.sendNextStreamChunk(conn: conn, body: body, offset: end)
         })
     }
 

@@ -632,16 +632,19 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return nil
     }
 
+    /// Transcodes any iOS-readable audio (M4A, AAC, FLAC, MP4, CAF, WAV) to a guaranteed canonical
+    /// 44-byte RIFF/WAVE 24 kHz 16-bit mono PCM file that the ESP32-S3 plays directly with zero headers quirks.
     private func transcodeToWav24k(srcURL: URL, dstURL: URL) throws {
         let inFile = try AVAudioFile(forReading: srcURL)
         guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: inFile.processingFormat, to: outFmt) else {
             return
         }
-        let outFile = try AVAudioFile(forWriting: dstURL, settings: outFmt.settings, commonFormat: .pcmFormatInt16, interleaved: true)
         let cap: AVAudioFrameCount = 8192
         guard let inBuf = AVAudioPCMBuffer(pcmFormat: inFile.processingFormat, frameCapacity: cap),
               let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return }
+
+        var pcmBytes = Data()
         var eof = false
         while !eof {
             outBuf.frameLength = 0
@@ -663,11 +666,23 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
                     return nil
                 }
             }
-            if outBuf.frameLength > 0 {
-                try outFile.write(from: outBuf)
+            if outBuf.frameLength > 0, let ch0 = outBuf.int16ChannelData?[0] {
+                pcmBytes.append(Data(bytes: ch0, count: Int(outBuf.frameLength) * 2))
             }
             if status == .endOfStream || status == .error { break }
         }
+        guard !pcmBytes.isEmpty else { return }
+
+        var wav = Data(capacity: 44 + pcmBytes.count)
+        let dataSize = UInt32(min(pcmBytes.count, Int(UInt32.max - 36)))
+        let chunkSize = UInt32(36 + dataSize)
+        func appendLE32(_ v: UInt32) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 4)) }
+        func appendLE16(_ v: UInt16) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 2)) }
+        wav.append(Data("RIFF".utf8)); appendLE32(chunkSize); wav.append(Data("WAVEfmt ".utf8))
+        appendLE32(16); appendLE16(1); appendLE16(1); appendLE32(24000); appendLE32(48000); appendLE16(2); appendLE16(16)
+        wav.append(Data("data".utf8)); appendLE32(dataSize)
+        wav.append(pcmBytes)
+        try wav.write(to: dstURL, options: .atomic)
     }
 
     func setVolume(_ vol: Int) {

@@ -12,7 +12,7 @@ import { TelegramLiquidDock } from "./components/TelegramLiquidDock";
 import { ViewfinderTab } from "./components/ViewfinderTab";
 import { useNovaMusicController } from "./hooks/useNovaMusicController";
 import { api, initAuthFromUrl } from "./lib/api";
-import { installGlobalIosHaptics, triggerHaptic } from "./lib/haptics";
+import { installGlobalIosHaptics, isNativeIosWebView, syncNativeIosChrome, triggerHaptic } from "./lib/haptics";
 import type { AspectRatio, EditParams, FrameStyle, HistogramData, LectureItem, PhotoItem, StatusResp } from "./lib/types";
 
 initAuthFromUrl();
@@ -457,14 +457,29 @@ export default function App() {
 
   useEffect(() => {
     const cleanupHaptics = installGlobalIosHaptics();
+    const w = window as unknown as { __charmSetTab?: (t: "camera" | "darkroom" | "lecture" | "quran") => void };
+    w.__charmSetTab = (nextTab) => {
+      if (nextTab === "camera" || nextTab === "darkroom" || nextTab === "lecture" || nextTab === "quran") {
+        setTab(nextTab);
+      }
+    };
     return () => {
       cleanupHaptics();
+      delete w.__charmSetTab;
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
       }
     };
   }, []);
+
+  useEffect(() => {
+    syncNativeIosChrome({ tab, photos: photos.length });
+  }, [tab, photos.length]);
+
+  useEffect(() => {
+    syncNativeIosChrome({ hideTabBar: karaokeOpen });
+  }, [karaokeOpen]);
 
   const applyPresetToEdit = (base: EditParams, presetKey: string): EditParams => {
     const p = status?.presets?.[presetKey];
@@ -898,18 +913,20 @@ export default function App() {
         onError={setErrorMsg}
       />
 
-      {/* Telegram-iOS-26 Interactive Morphing Liquid Glass Lens Tab Bar + Context-Smart Orb */}
-      <TelegramLiquidDock
-        tab={tab}
-        setTab={setTab}
-        photosCount={photos.length}
-        isRecLecture={Boolean(status?.lecture?.recording)}
-        isPlayingAudio={Boolean(status?.speaker?.playing && !status?.speaker?.paused)}
-        streamActive={streamActive}
-        busyCapture={busyCapture}
-        onQuickSnap={() => void handleCapture("photo")}
-        onToggleAudioPlay={() => void music.togglePlayPause()}
-      />
+      {/* Web Mobile Floating Glass Dock (Hidden in Native iOS App where Apple's real iOS 26 Liquid Glass UITabBar takes over!) */}
+      {!isNativeIosWebView() && !status?.ios_native && (
+        <TelegramLiquidDock
+          tab={tab}
+          setTab={setTab}
+          photosCount={photos.length}
+          isRecLecture={Boolean(status?.lecture?.recording)}
+          isPlayingAudio={Boolean(status?.speaker?.playing && !status?.speaker?.paused)}
+          streamActive={streamActive}
+          busyCapture={busyCapture}
+          onQuickSnap={() => void handleCapture("photo")}
+          onToggleAudioPlay={() => void music.togglePlayPause()}
+        />
+      )}
     </div>
   );
 }

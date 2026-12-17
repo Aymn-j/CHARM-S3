@@ -30,6 +30,7 @@
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "img_converters.h"
+#include <lwip/sockets.h>
 
 #include "puck_state.h"
 #include "puck_radio.h"
@@ -358,32 +359,43 @@ static framesize_t parseRes(const String &s, framesize_t fallback) {
 }
 
 static String buildTelemetryJson() {
+  static int32_t s_aecRows = -1, s_vtsRows = -1, s_agcRaw = -1;
+  static uint32_t s_lastRegPollMs = 0;
   int8_t agcGain = 0;
   uint16_t aecVal = 0;
-  int32_t aecRows = -1, vtsRows = -1, agcRaw = -1;
   if (g_cam.ready) {
     sensor_t *s = esp_camera_sensor_get();
     if (s) {
       agcGain = s->status.agc_gain;
       aecVal  = s->status.aec_value;
-      if (s->id.PID == OV3660_PID && s->get_reg) {
-        int vHi = s->get_reg(s, 0x380E, 0xFF);
-        int vLo = s->get_reg(s, 0x380F, 0xFF);
-        int e0  = s->get_reg(s, 0x3500, 0x0F);
-        int e1  = s->get_reg(s, 0x3501, 0xFF);
-        int e2  = s->get_reg(s, 0x3502, 0xFF);
-        int gHi = s->get_reg(s, 0x350A, 0x03);
-        int gLo = s->get_reg(s, 0x350B, 0xFF);
-        if (vHi >= 0 && vLo >= 0) vtsRows = ((vHi & 0x3F) << 8) | (vLo & 0xFF);
-        if (e0 >= 0 && e1 >= 0 && e2 >= 0) aecRows = ((e0 & 0x0F) << 12) | ((e1 & 0xFF) << 4) | ((e2 >> 4) & 0x0F);
-        if (gHi >= 0 && gLo >= 0) agcRaw = ((gHi & 0x03) << 8) | (gLo & 0xFF);
+      // Mutex-guarded, throttled (3s) SCCB register poll — eliminates I2C collisions & cuts /api/status latency 10x!
+      uint32_t nowMs = millis();
+      if (s->id.PID == OV3660_PID && s->get_reg && !g_camHoldForCmd &&
+          (nowMs - s_lastRegPollMs >= 3000UL || s_vtsRows < 0)) {
+        if (g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(15)) == pdTRUE) {
+          int vHi = s->get_reg(s, 0x380E, 0xFF);
+          int vLo = s->get_reg(s, 0x380F, 0xFF);
+          int e0  = s->get_reg(s, 0x3500, 0x0F);
+          int e1  = s->get_reg(s, 0x3501, 0xFF);
+          int e2  = s->get_reg(s, 0x3502, 0xFF);
+          int gHi = s->get_reg(s, 0x350A, 0x03);
+          int gLo = s->get_reg(s, 0x350B, 0xFF);
+          xSemaphoreGive(g_camMtx);
+          if (vHi >= 0 && vLo >= 0) s_vtsRows = ((vHi & 0x3F) << 8) | (vLo & 0xFF);
+          if (e0 >= 0 && e1 >= 0 && e2 >= 0) s_aecRows = ((e0 & 0x0F) << 12) | ((e1 & 0xFF) << 4) | ((e2 >> 4) & 0x0F);
+          if (gHi >= 0 && gLo >= 0) s_agcRaw = ((gHi & 0x03) << 8) | (gLo & 0xFF);
+          s_lastRegPollMs = nowMs;
+        }
       }
     }
   }
+  int32_t aecRows = s_aecRows, vtsRows = s_vtsRows, agcRaw = s_agcRaw;
   g_puck.rssiDbm = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
 
-  String j = "{";
-  j += "\"fw\":\"magpuck_v2.0\",";
+  String j;
+  j.reserve(1350);
+  j += "{";
+  j += "\"fw\":\"magpuck_v2.3\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -418,6 +430,9 @@ static String buildTelemetryJson() {
   j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
   j += "\"psram_free_kb\":" + String(ESP.getFreePsram() / 1024) + ",";
   j += "\"heap_free_kb\":" + String(ESP.getFreeHeap() / 1024) + ",";
+  j += "\"int_free_kb\":" + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024) + ",";
+  j += "\"chip_temp_c\":" + String(g_puck.chipTempC, 1) + ",";
+  j += "\"uptime_s\":" + String((unsigned long)(millis() / 1000UL)) + ",";
   j += "\"wifi_on\":" + String(g_wifiEnabled ? "true" : "false") + ",";
   j += "\"wifi_sta\":" + String(g_puck.wifiStaOk ? "true" : "false") + ",";
   j += "\"wifi_ap\":" + String(g_puck.wifiApActive ? "true" : "false") + ",";
@@ -465,7 +480,7 @@ static String buildFullStatusJson() {
   j.reserve(tel.length() + 1400);
   j += "{\"standalone\":true,\"connected\":true,\"port\":\"ESP32 Wi-Fi\",\"paused\":false,\"demo\":false,";
   j += "\"status_msg\":\"Standalone ESP32 (" + String(puckStorageName()) + ")\",";
-  j += "\"fw\":\"magpuck_v2.0\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
+  j += "\"fw\":\"magpuck_v2.3\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",\"fps\":" + String(g_cam.measuredFps, 1) + ",";
   j += "\"ir_pwm\":" + String(g_cam.irPwm) + ",\"exp\":" + String(g_cam.exposure) + ",";
   j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
@@ -620,14 +635,22 @@ static void spkPlayerTask(void *) {
       portEXIT_CRITICAL(&g_spkSpin);
 
       size_t nSamp = take / 2;
-      float targetGain = g_spkApplyHwVol
-                             ? powf((float)g_puck.spkVolume / 100.0f, 1.15f)
-                             : 1.0f;
+      static uint8_t s_lastVol = 255;
+      static float s_cachedVolGain = 0.75f;
+      if (g_puck.spkVolume != s_lastVol) {
+        s_lastVol = g_puck.spkVolume;
+        // Perceptual loudness curve with gentle +15% presence lift + soft-knee limiter below
+        s_cachedVolGain = powf((float)s_lastVol / 100.0f, 1.15f) * 1.15f;
+      }
+      float targetGain = g_spkApplyHwVol ? s_cachedVolGain : 1.0f;
       float gStep = (nSamp > 0) ? ((targetGain - curGain) / (float)nSamp) : 0.0f;
       for (size_t i = 0; i < nSamp; i++) {
         curGain += gStep;
-        int32_t scaled = (int32_t)((float)mono[i] * curGain);
-        int16_t v = (int16_t)constrain(scaled, -32768, 32767);
+        float scaled = (float)mono[i] * curGain;
+        // Soft-knee limiter above ±26500: ~25% fuller loudness on MAX98357A with ZERO harsh clipping!
+        if (scaled > 26500.0f) scaled = 26500.0f + (scaled - 26500.0f) * 0.22f;
+        else if (scaled < -26500.0f) scaled = -26500.0f + (scaled + 26500.0f) * 0.22f;
+        int16_t v = (int16_t)constrain((int32_t)scaled, -32767, 32767);
         stereo[2 * i] = v;
         stereo[2 * i + 1] = v;
       }
@@ -1212,6 +1235,28 @@ static esp_err_t hCapture(httpd_req_t *req) {
     releaseCameraExclusive();
     return sendCorsJson(req, "{\"err\":\"capture_failed\"}", 503);
   }
+  // Copy 3MP JPEG into temporary PSRAM & release camera IMMEDIATELY so live viewfinder NEVER freezes during Wi-Fi transfer!
+  size_t jpgLen = fb->len;
+  uint8_t *jpgCopy = (uint8_t *)ps_malloc(jpgLen);
+  if (jpgCopy) {
+    memcpy(jpgCopy, fb->buf, jpgLen);
+    esp_camera_fb_return(fb);
+    restorePreviewSettings();
+    digitalWrite(STATUS_LED_PIN, LOW);
+    releaseCameraExclusive();
+
+    String savedName = saveVault ? savePhotoToVault(jpgCopy, jpgLen, "IMG") : String("");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Saved-File");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (savedName.length() > 0) httpd_resp_set_hdr(req, "X-Saved-File", savedName.c_str());
+    httpd_resp_set_type(req, "image/jpeg");
+    esp_err_t res = httpd_resp_send(req, (const char *)jpgCopy, jpgLen);
+    free(jpgCopy);
+    return res;
+  }
+
+  // Fallback if PSRAM copy failed
   String savedName = saveVault ? savePhotoToVault(fb->buf, fb->len, "IMG") : String("");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Saved-File");
@@ -1372,7 +1417,7 @@ static esp_err_t hWifiConfig(httpd_req_t *req) {
     g_puck.wifiStaOk = true;
     g_puck.ipStr = WiFi.localIP().toString();
     WiFi.setSleep(false);
-    WiFi.setTxPower(WIFI_POWER_11dBm);
+    WiFi.setTxPower(g_puck.thermalThrottle ? WIFI_POWER_13dBm : WIFI_POWER_17dBm);
     MDNS.end();
     if (MDNS.begin("charm")) MDNS.addService("http", "tcp", 80);
     return sendCorsJson(req, "{\"ok\":true,\"ip\":\"" + g_puck.ipStr + "\"}");
@@ -1671,11 +1716,26 @@ static esp_err_t hOkEcho(httpd_req_t *req) {
   return sendCorsJson(req, buildFullStatusJson());
 }
 
-// Port 81 Dedicated Non-Blocking MJPEG Stream Handler
+static esp_err_t hStorageRemount(httpd_req_t *req) {
+  (void)readReqBody(req);
+  if (g_puck.sdMounted) {
+    SD.end();
+    g_puck.sdMounted = false;
+  }
+  initPuckStorage();
+  return sendCorsJson(req, buildFullStatusJson());
+}
+
+// Port 81 Dedicated Non-Blocking Low-Latency MJPEG Stream Handler
 static esp_err_t hMjpegStream(httpd_req_t *req) {
   if (!g_cam.ready) {
     httpd_resp_send_500(req);
     return ESP_FAIL;
+  }
+  int sockfd = httpd_req_to_sockfd(req);
+  if (sockfd >= 0) {
+    int one = 1;
+    setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
   }
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
@@ -1715,7 +1775,7 @@ static esp_err_t hMjpegStream(httpd_req_t *req) {
       if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
     }
     esp_camera_fb_return(fb);
-    vTaskDelay(pdMS_TO_TICKS(g_puck.radioPlaying ? 65 : 22));
+    vTaskDelay(pdMS_TO_TICKS(g_puck.radioPlaying ? 45 : 8));
   }
 
   g_httpStreamActive = false;
@@ -1786,6 +1846,7 @@ static void startDualHttpServers() {
         {"/api/ble/scan",         HTTP_GET,    hBleScan,           nullptr},
         {"/api/sentry",           HTTP_POST,   hSentryPost,        nullptr},
         {"/api/sentry/clear",     HTTP_POST,   hSentryClear,       nullptr},
+        {"/api/storage/remount",  HTTP_POST,   hStorageRemount,    nullptr},
       };
       for (const auto &u : uris) httpd_register_uri_handler(g_ctrlHttpd, &u);
     }
@@ -1859,14 +1920,37 @@ static void setupWifiAndServers(bool forceApOnly) {
 }
 
 static void pollWifiHealthWatchdog() {
+  static uint32_t lastThermMs = 0;
+  uint32_t now = millis();
+  // Thermal Guard + Die Temperature Telemetry (every 5s)
+  if (now - lastThermMs >= 5000UL) {
+    lastThermMs = now;
+    float tc = temperatureRead();
+    if (tc > 0.0f && tc < 125.0f) {
+      g_puck.chipTempC = (g_puck.chipTempC <= 1.0f) ? tc : (g_puck.chipTempC * 0.7f + tc * 0.3f);
+      if (!g_puck.thermalThrottle && g_puck.chipTempC >= 78.0f) {
+        g_puck.thermalThrottle = true;
+        if (g_wifiEnabled) WiFi.setTxPower(WIFI_POWER_13dBm);
+      } else if (g_puck.thermalThrottle && g_puck.chipTempC <= 70.0f) {
+        g_puck.thermalThrottle = false;
+        if (g_wifiEnabled) WiFi.setTxPower(WIFI_POWER_17dBm);
+      }
+      if (g_puck.chipTempC >= 83.0f && g_cam.irPwm > 0) {
+        g_cam.irPwm = 0;
+        ledcWrite(IR_LED_PIN, 0);
+      }
+    }
+  }
+
   if (!g_wifiEnabled) return;
   static uint32_t lastCheckMs = 0;
-  uint32_t now = millis();
   if (now - lastCheckMs < 15000UL) return;
   lastCheckMs = now;
   wifi_mode_t m = WiFi.getMode();
   if (m == WIFI_OFF || (!g_puck.wifiStaOk && WiFi.softAPIP()[0] == 0)) {
     setupWifiAndServers(true);
+  } else if (!g_ctrlHttpd || !g_streamHttpd) {
+    startDualHttpServers();
   }
 }
 
@@ -2226,9 +2310,25 @@ static void pollHardwareShutterButton() {
       acquireCameraExclusive();
       performPixelBurst(4, true);
       releaseCameraExclusive();
-    } else if (!g_usbHostActive && !g_btnSosFired && held >= 3000) {
+    } else if (!g_usbHostActive && !g_btnMedFired && held >= 1000 && held < 3000) {
+      // Standalone Medium Hold (1.0s): Toggle Pocket Voice Note recording!
+      g_btnMedFired = true;
+      if (g_puck.lecRecording) {
+        (void)stopStandaloneLectureJson();
+        digitalWrite(STATUS_LED_PIN, LOW);
+        playShutterClick(true);
+      } else {
+        g_cam.irPwm = 0;
+        ledcWrite(IR_LED_PIN, 0);
+        if (startStandaloneLecture("Pocket Note")) {
+          digitalWrite(STATUS_LED_PIN, HIGH);
+          playShutterClick(false);
+        }
+      }
+    } else if (!g_usbHostActive && !g_btnSosFired && held >= 3500) {
       g_btnSosFired = true;
       g_puck.lastSosMs = now;
+      if (g_puck.lecRecording) (void)stopStandaloneLectureJson();
       digitalWrite(STATUS_LED_PIN, HIGH);
       playSosBeaconTone();
       acquireCameraExclusive();

@@ -549,9 +549,8 @@ export function AudioTab({
                     outTarget={lectureOut}
                     streamActive={streamActive}
                     espPlayingThis={Boolean(
-                      activeEspLecId === lec.id &&
+                      (activeEspLecId === lec.id || status?.speaker?.track_id === lec.id) &&
                         status?.speaker?.loaded &&
-                        status?.speaker?.artist?.includes("Lecture") &&
                         status?.speaker?.playing &&
                         !status?.speaker?.paused,
                     )}

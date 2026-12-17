@@ -1647,8 +1647,7 @@ export function ViewfinderTab({
       <IosGlassSheet
         open={mobileLooksSheetOpen}
         onClose={() => setMobileLooksSheetOpen(false)}
-        title="Film Looks & Night Vision"
-        subtitle="Live GPU color grading on viewfinder & captures"
+        title="Color & Night Vision"
       >
         <div className="space-y-4">
           <FilmDial
@@ -1658,13 +1657,14 @@ export function ViewfinderTab({
               setRawViewfinder(false);
               void pushLiveEdit(applyPresetToEdit(liveEdit, key));
             }}
-            title="FILM PROFILES"
-            badge="Live"
+            title="LOOKS"
+            badge=""
+            compact
           />
 
           <div className="rounded-2xl bg-white/[0.045] border border-white/10 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between text-[12px] font-semibold text-white/80">
-              <span>Night Vision &amp; Thermal</span>
+              <span>Night Vision</span>
               <span className="text-[11px] font-mono text-white/45">IR {Math.round((irPwm / 255) * 100)}%</span>
             </div>
             <div className="grid grid-cols-4 gap-1.5">
@@ -1693,7 +1693,7 @@ export function ViewfinderTab({
               })}
             </div>
             <NovaSlider
-              label="IR 940nm Illuminator"
+              label="IR Light"
               value={Math.round((irPwm / 255) * 100)}
               min={0}
               max={100}
@@ -1712,7 +1712,6 @@ export function ViewfinderTab({
         open={mobileToolsSheetOpen}
         onClose={() => setMobileToolsSheetOpen(false)}
         title="Camera Tools"
-        subtitle="Framing, assists & quick utilities"
       >
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-2">

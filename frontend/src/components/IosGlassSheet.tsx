@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { triggerHaptic } from "../lib/haptics";
+import { syncNativeIosChrome, triggerHaptic } from "../lib/haptics";
 
 interface IosGlassSheetProps {
   open: boolean;
@@ -35,7 +36,12 @@ export function IosGlassSheet({
     if (open) {
       setDragY(0);
       setDragging(false);
+      syncNativeIosChrome({ hideTabBar: true });
+      return () => {
+        syncNativeIosChrome({ hideTabBar: false });
+      };
     }
+    return undefined;
   }, [open]);
 
   if (!open) return null;
@@ -84,7 +90,7 @@ export function IosGlassSheet({
 
   const backdropAlpha = Math.max(0.1, 0.56 * (1 - Math.max(0, dragY) / 420));
 
-  return (
+  const sheetContent = (
     <div className="ios-sheet-root" role="dialog" aria-modal="true" aria-label={title}>
       <div
         className="ios-sheet-backdrop"
@@ -137,4 +143,6 @@ export function IosGlassSheet({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(sheetContent, document.body) : sheetContent;
 }
