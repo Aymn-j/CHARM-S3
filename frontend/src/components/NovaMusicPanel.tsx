@@ -850,8 +850,9 @@ export function NovaMusicPanel({
     const nextIdx = (activeScopeIdx + dir + SCOPE_OPTS.length) % SCOPE_OPTS.length;
     setVizMode(SCOPE_OPTS[nextIdx].key);
   };
-  const nowTid = speaker?.loaded ? speaker.track_id : music.currentTrack?.id;
-  const nowHasCover = Boolean(speaker?.loaded ? (speaker.has_cover ?? music.currentTrack?.has_cover) : music.currentTrack?.has_cover);
+  const nowTid = speaker?.loaded ? (speaker.track_id || music.currentTrack?.id) : music.currentTrack?.id;
+  const matchedTrack = nowTid ? music.library.tracks.find((t) => t.id === nowTid) : undefined;
+  const nowHasCover = Boolean(speaker?.has_cover || matchedTrack?.has_cover || music.currentTrack?.has_cover);
   const nowCoverUrl = nowTid && nowHasCover ? api.musicCoverUrl(nowTid, music.coverVer) : null;
 
   const handleFolderPick = (files: File[], makeNewAlbum: boolean) => {
@@ -1269,8 +1270,8 @@ export function NovaMusicPanel({
           </button>
         </div>
 
-        {/* Single-Row Liquid Controls Bar (FLAT + XO Glow + CC + HI-FI + RND — NEVER wraps into 2 rows!) */}
-        <div className="nv-eq-row flex-nowrap overflow-x-auto no-scrollbar">
+        {/* Single-Row Scrollable Tactile Liquid Controls Bar (with clean horizontal breathing room, zero clipping) */}
+        <div className="nv-eq-row flex-nowrap overflow-x-auto no-scrollbar pr-2">
           <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
             <div className="nv-eq-stepper" ref={eqPopoverRef}>
               <button

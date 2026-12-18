@@ -189,7 +189,7 @@ export function DarkroomTab({
   const isRtxWorking = curRtxStatus === "queued" || curRtxStatus === "running" || curRtxStatus === "upgrading";
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-92px)] lg:min-h-[600px] lg:max-h-[820px] items-stretch pb-16 lg:pb-0">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-92px)] lg:min-h-[600px] lg:max-h-[820px] items-stretch pb-24 lg:pb-0">
       {/* Contact Sheet List */}
       <div className="lg:col-span-3 nova-panel p-3.5 flex flex-col lg:h-full min-h-0 overflow-hidden">
         <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap mb-2.5">
@@ -214,17 +214,17 @@ export function DarkroomTab({
               onClick={() => phoneInputRef.current?.click()}
               disabled={offlineBusy}
               title="Import and edit any photo from your device"
-              className="nova-btn h-8 px-2.5 text-[11px] rounded-full"
+              className="ios26-glass-pill h-9 px-3.5 text-xs font-semibold"
             >
-              <Smartphone size={12} /> {offlineBusy ? "Importing..." : "Import"}
+              <Smartphone size={13} /> {offlineBusy ? "Importing..." : "Import"}
             </button>
             {photos.length > 0 && (
               <a
                 href={api.exportZipUrl()}
                 download="CHARM-S3_Gallery_Export.zip"
-                className="nova-btn h-8 px-2.5 text-[11px] rounded-full"
+                className="ios26-glass-pill h-9 px-3.5 text-xs font-semibold"
               >
-                <Download size={12} /> ZIP
+                <Download size={13} /> ZIP
               </a>
             )}
           </div>
@@ -411,9 +411,9 @@ export function DarkroomTab({
                       setCompareSplit(!compareSplit);
                       setShowOrig(false);
                     }}
-                    className={`nova-seg-btn px-2.5 h-7 text-xs ${compareSplit ? "active" : ""}`}
+                    className={`ios26-glass-pill px-3 h-9 text-xs font-semibold ${compareSplit ? "is-active" : ""}`}
                   >
-                    <Columns size={12} /> Compare
+                    <Columns size={13} /> Compare
                   </button>
                   <button
                     type="button"
@@ -421,7 +421,7 @@ export function DarkroomTab({
                     onPointerUp={() => setShowOrig(false)}
                     onPointerLeave={() => setShowOrig(false)}
                     onPointerCancel={() => setShowOrig(false)}
-                    className={`nova-seg-btn px-2.5 h-7 text-xs ${showOrig ? "active" : ""}`}
+                    className={`ios26-glass-pill px-3 h-9 text-xs font-semibold ${showOrig ? "is-active" : ""}`}
                   >
                     Original
                   </button>
@@ -466,11 +466,11 @@ export function DarkroomTab({
                       className="absolute inset-0 w-full h-full object-contain pointer-events-none"
                     />
                     <div style={{ left: `${splitPct}%` }} className="absolute inset-y-0 w-0.5 bg-white/90 shadow pointer-events-none" />
-                    <span className="absolute top-2.5 left-3 rounded-full bg-black/75 border border-white/15 text-white px-2.5 py-0.5 text-[10px] font-mono">
-                      RAW ALIGNED
+                    <span className="absolute top-3 left-3 rounded-full bg-black/65 backdrop-blur-xl border border-white/20 text-white px-3 py-1 text-[11px] font-semibold">
+                      Original
                     </span>
-                    <span className="absolute top-2.5 right-3 rounded-full bg-indigo-500/85 text-white px-2.5 py-0.5 text-[10px] font-mono">
-                      {previewBlobUrl && hasUnsavedChanges ? "STAGE-B PREVIEW" : "RTX MASTER"}
+                    <span className="absolute top-3 right-3 rounded-full bg-sky-500/80 backdrop-blur-xl border border-sky-200/40 text-white px-3 py-1 text-[11px] font-semibold">
+                      {previewBlobUrl && hasUnsavedChanges ? "Edited" : "Enhanced"}
                     </span>
                   </>
                 )}

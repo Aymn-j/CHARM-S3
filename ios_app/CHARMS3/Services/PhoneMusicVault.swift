@@ -761,6 +761,11 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         updateNowPlayingInfo()
     }
 
+    func hasCover(trackId: String) -> Bool {
+        guard !trackId.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: coversDir.appendingPathComponent("\(trackId).jpg").path)
+    }
+
     func speakerStatusJSON() -> [String: Any] {
         lock.lock()
         if sleepUntilTs > 0 && Date().timeIntervalSince1970 >= sleepUntilTs {
@@ -815,7 +820,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         }
 
         let sleepRem = sleepUntilTs > 0 ? max(0, Int(sleepUntilTs - Date().timeIntervalSince1970)) : 0
-        let hasCover = currentTrackId.map { FileManager.default.fileExists(atPath: coversDir.appendingPathComponent("\($0).jpg").path) } ?? false
+        let hasCover = currentTrackId.map { self.hasCover(trackId: $0) } ?? false
 
         return [
             "playing": activeNow,

@@ -122,7 +122,10 @@ static esp_err_t hIntercomMicStream(httpd_req_t *req) {
 
   int16_t pcm[320]; // 20 ms at 16 kHz
   float dc = 0.0f;
-  float agcGain = 30.0f;
+  float hpfPrevIn = 0.0f;
+  float hpfPrevOut = 0.0f;
+  float agcGain = 22.0f;
+  float gateEnv = 0.0f;
 
   // Flush stale DMA mic bytes
   for (int d = 0; d < 4; d++) {
@@ -141,26 +144,37 @@ static esp_err_t hIntercomMicStream(httpd_req_t *req) {
     if (txDuck) {
       // Half-duplex echo suppression: send clean silence while ESP32 speaker plays user's voice
       memset(pcm, 0, n * 2);
+      gateEnv = 0.0f;
       g_puck.intercomMicLevel = 0;
     } else {
       double rawSq = 0.0;
+      static float hpBuf[320];
       for (size_t i = 0; i < n; i++) {
         float s = (float)pcm[i];
         dc = dc * 0.990f + s * 0.010f;
         float ac = s - dc;
-        rawSq += (double)ac * (double)ac;
+        // 150 Hz 1-pole High-Pass Filter at 16 kHz (alpha = 0.943): strips 50/60/100 Hz RF & power buzz!
+        float hp = 0.943f * (hpfPrevOut + ac - hpfPrevIn);
+        hpfPrevIn = ac;
+        hpfPrevOut = hp;
+        hpBuf[i] = hp;
+        rawSq += (double)hp * (double)hp;
       }
       float rawRms = sqrtf((float)(rawSq / (double)n));
-      if (rawRms > 18.0f) {
-        float desired = constrain(5200.0f / rawRms, 8.0f, 68.0f);
-        agcGain = (desired < agcGain) ? (agcGain * 0.70f + desired * 0.30f)
+      // Smooth quiet-room noise gate: prevents AGC from amplifying idle PDM hum into "zzz" buzz!
+      float targetGate = (rawRms > 46.0f) ? 1.0f : ((rawRms > 24.0f) ? ((rawRms - 24.0f) / 22.0f) : 0.04f);
+      if (rawRms > 36.0f) {
+        float desired = constrain(4800.0f / rawRms, 8.0f, 42.0f);
+        agcGain = (desired < agcGain) ? (agcGain * 0.72f + desired * 0.28f)
                                       : (agcGain * 0.96f + desired * 0.04f);
       }
       double outSq = 0.0;
       for (size_t i = 0; i < n; i++) {
-        float boosted = ((float)pcm[i] - dc) * agcGain;
-        if (boosted > 26000.0f) boosted = 26000.0f + (boosted - 26000.0f) * 0.20f;
-        else if (boosted < -26000.0f) boosted = -26000.0f + (boosted + 26000.0f) * 0.20f;
+        gateEnv = (targetGate > gateEnv) ? (gateEnv * 0.85f + targetGate * 0.15f)
+                                         : (gateEnv * 0.992f + targetGate * 0.008f);
+        float boosted = hpBuf[i] * agcGain * gateEnv;
+        if (boosted > 25000.0f) boosted = 25000.0f + (boosted - 25000.0f) * 0.20f;
+        else if (boosted < -25000.0f) boosted = -25000.0f + (boosted + 25000.0f) * 0.20f;
         int16_t v = (int16_t)constrain((int32_t)boosted, -32767, 32767);
         pcm[i] = v;
         outSq += (double)v * (double)v;

@@ -2955,60 +2955,98 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
    Apple iOS 26 Camera HUD, Morphing Mode Pill, Draggable Sheets & Native Switches
    ══════════════════════════════════════════════════════════════════════════════ */
 .apple-cam-hud-pill {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px;
   border-radius: 999px;
-  background: rgba(12, 14, 22, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-top-color: rgba(255, 255, 255, 0.30);
-  backdrop-filter: blur(22px) saturate(190%);
-  -webkit-backdrop-filter: blur(22px) saturate(190%);
-  font-size: 10.5px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(18, 26, 46, 0.56) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-top-color: rgba(255, 255, 255, 0.48);
+  backdrop-filter: blur(28px) saturate(215%);
+  -webkit-backdrop-filter: blur(28px) saturate(215%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 10px 26px rgba(0, 0, 0, 0.42);
+  font-size: 12.5px;
   cursor: pointer;
-  transition: transform 240ms cubic-bezier(0.22, 1.35, 0.36, 1), background 160ms ease;
+  transition: transform 240ms cubic-bezier(0.22, 1.42, 0.36, 1), background 160ms ease, box-shadow 180ms ease;
 }
-.apple-cam-hud-pill:active {
-  transform: scale(0.93);
+.apple-cam-hud-pill::after,
+.ios26-glass-pill::after,
+.apple-cam-hud-icon::after,
+.apple-mode-half::after,
+.nv-chip::after,
+.nv-eq-step-btn::after,
+.nv-eq-current-btn::after,
+.dynamic-island::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle 68px at var(--tg-x, 50%) var(--tg-y, 50%), rgba(255, 255, 255, 0.34), transparent 72%);
+  transition: opacity 220ms ease;
+}
+.apple-cam-hud-pill.is-tg-pressed::after,
+.ios26-glass-pill.is-tg-pressed::after,
+.apple-cam-hud-icon.is-tg-pressed::after,
+.apple-mode-half.is-tg-pressed::after,
+.nv-chip.is-tg-pressed::after,
+.nv-eq-step-btn.is-tg-pressed::after,
+.nv-eq-current-btn.is-tg-pressed::after,
+.dynamic-island.is-tg-pressed::after {
+  opacity: 1;
+}
+.apple-cam-hud-pill:active,
+.apple-cam-hud-pill.is-tg-pressed {
+  transform: scale(0.92);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 4px 16px rgba(56, 189, 248, 0.22);
 }
 
 .apple-cam-hud-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  height: 32px;
-  padding: 2px 4px;
+  gap: 3px;
+  height: 40px;
+  padding: 3px 5px;
   border-radius: 999px;
-  background: rgba(12, 14, 22, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-top-color: rgba(255, 255, 255, 0.30);
-  backdrop-filter: blur(22px) saturate(190%);
-  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(18, 26, 46, 0.56) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-top-color: rgba(255, 255, 255, 0.48);
+  backdrop-filter: blur(28px) saturate(215%);
+  -webkit-backdrop-filter: blur(28px) saturate(215%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 10px 26px rgba(0, 0, 0, 0.42);
 }
 .apple-cam-hud-icon {
-  width: 28px;
-  height: 28px;
+  position: relative;
+  overflow: hidden;
+  width: 34px;
+  height: 34px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.85);
+  color: rgba(255, 255, 255, 0.92);
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: transform 200ms cubic-bezier(0.22, 1.35, 0.36, 1), background 150ms ease, color 150ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1.42, 0.36, 1), background 150ms ease, color 150ms ease;
 }
-.apple-cam-hud-icon:active {
+.apple-cam-hud-icon:active,
+.apple-cam-hud-icon.is-tg-pressed {
   transform: scale(0.86);
 }
 .apple-cam-hud-icon.is-amber {
-  background: rgba(251, 191, 36, 0.24);
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.38) 0%, rgba(251, 191, 36, 0.16) 100%);
+  box-shadow: inset 0 1px 0 rgba(254, 240, 138, 0.5), 0 0 14px rgba(251, 191, 36, 0.35);
   color: #fde047;
 }
 .apple-cam-hud-icon.is-emerald {
-  background: rgba(16, 185, 129, 0.26);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.42) 0%, rgba(16, 185, 129, 0.18) 100%);
+  box-shadow: inset 0 1px 0 rgba(167, 243, 208, 0.55), 0 0 14px rgba(16, 185, 129, 0.35);
   color: #6ee7b7;
 }
 
@@ -3036,43 +3074,50 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   display: inline-grid;
   grid-template-columns: 1fr 1fr;
   align-items: center;
-  padding: 3px;
+  padding: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-top-color: rgba(255, 255, 255, 0.28);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 22, 38, 0.62) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  border-top-color: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(28px) saturate(210%);
+  -webkit-backdrop-filter: blur(28px) saturate(210%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 10px 26px rgba(0, 0, 0, 0.48);
 }
 .apple-mode-glass-thumb {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  width: calc(50% - 3px);
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.10) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-top-color: rgba(255, 255, 255, 0.52);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 4px 14px rgba(0, 0, 0, 0.36);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.12) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-top-color: rgba(255, 255, 255, 0.62);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.44), 0 4px 16px rgba(0, 0, 0, 0.38);
   pointer-events: none;
   transition: transform 340ms cubic-bezier(0.32, 1.38, 0.56, 1);
   will-change: transform;
 }
 .apple-mode-half {
   position: relative;
+  overflow: hidden;
   z-index: 2;
-  min-width: 80px;
-  height: 36px;
-  padding: 0 14px;
+  min-width: 88px;
+  height: 38px;
+  padding: 0 16px;
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.62);
-  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
   cursor: pointer;
-  transition: color 220ms ease, transform 180ms ease;
+  transition: color 220ms ease, transform 200ms cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+.apple-mode-half:active,
+.apple-mode-half.is-tg-pressed {
+  transform: scale(0.94);
 }
 .apple-mode-half.is-active {
   color: #ffd60a;
@@ -3084,12 +3129,12 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   display: grid;
   align-items: center;
   border-radius: 999px;
-  background: rgba(10, 14, 24, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-top-color: rgba(255, 255, 255, 0.28);
-  backdrop-filter: blur(24px) saturate(190%);
-  -webkit-backdrop-filter: blur(24px) saturate(190%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.38);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(14, 20, 36, 0.64) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  border-top-color: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(28px) saturate(210%);
+  -webkit-backdrop-filter: blur(28px) saturate(210%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 10px 26px rgba(0, 0, 0, 0.42);
 }
 .ios26-sliding-thumb {
   position: absolute;
@@ -3097,10 +3142,10 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   bottom: 3px;
   left: 3px;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.23) 0%, rgba(255, 255, 255, 0.09) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  border-top-color: rgba(255, 255, 255, 0.48);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 14px rgba(0, 0, 0, 0.34);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.12) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-top-color: rgba(255, 255, 255, 0.60);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 4px 16px rgba(0, 0, 0, 0.36);
   pointer-events: none;
   transition: transform 340ms cubic-bezier(0.32, 1.38, 0.56, 1), background 200ms ease, border-color 200ms ease;
   will-change: transform;
@@ -3263,29 +3308,33 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
    Whole-App Cohesive iOS 26 Liquid Glass Materiality (Matches Native UITabBar!)
    ══════════════════════════════════════════════════════════════════════════════ */
 .ios26-glass-pill {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-top-color: rgba(255, 255, 255, 0.34);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 100%);
-  backdrop-filter: blur(26px) saturate(195%);
-  -webkit-backdrop-filter: blur(26px) saturate(195%);
-  color: rgba(255, 255, 255, 0.88);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 18px rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-top-color: rgba(255, 255, 255, 0.44);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.19) 0%, rgba(16, 24, 42, 0.52) 100%);
+  backdrop-filter: blur(28px) saturate(210%);
+  -webkit-backdrop-filter: blur(28px) saturate(210%);
+  color: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 8px 22px rgba(0, 0, 0, 0.38);
   cursor: pointer;
-  transition: transform 200ms cubic-bezier(0.22, 1.35, 0.36, 1), background 160ms ease, border-color 160ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1.42, 0.36, 1), background 160ms ease, border-color 160ms ease, box-shadow 180ms ease;
 }
-.ios26-glass-pill:active {
+.ios26-glass-pill:active,
+.ios26-glass-pill.is-tg-pressed {
   transform: scale(0.92);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48), 0 4px 16px rgba(56, 189, 248, 0.22);
 }
 .ios26-glass-pill.is-active {
-  border-color: rgba(125, 211, 252, 0.62);
-  border-top-color: rgba(224, 242, 254, 0.72);
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.30) 0%, rgba(56, 189, 248, 0.14) 100%);
+  border-color: rgba(125, 211, 252, 0.68);
+  border-top-color: rgba(224, 242, 254, 0.84);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.36) 0%, rgba(37, 99, 235, 0.20) 100%);
   color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 18px rgba(56, 189, 248, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 0 22px rgba(56, 189, 248, 0.34);
 }
 
 @media (max-width: 767px) {
@@ -3327,9 +3376,40 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   }
   .apple-cam-hud-pill,
   .apple-cam-hud-capsule {
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(16, 20, 34, 0.56) 100%) !important;
-    border-top-color: rgba(255, 255, 255, 0.38) !important;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 22px rgba(0, 0, 0, 0.42) !important;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(16, 24, 42, 0.56) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.24) !important;
+    border-top-color: rgba(255, 255, 255, 0.50) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 10px 26px rgba(0, 0, 0, 0.44) !important;
+  }
+  /* Bigger, juicier phone touch sizing for Music Deck & Controls */
+  .nv-now-thumb {
+    width: 56px !important;
+    height: 56px !important;
+    border-radius: 14px !important;
+  }
+  .nv-track-title {
+    font-size: 16px !important;
+  }
+  .nv-ctrl {
+    width: 42px !important;
+    height: 42px !important;
+  }
+  .nv-ctrl-play {
+    width: 56px !important;
+    height: 56px !important;
+  }
+  .nv-eq-stepper {
+    height: 36px !important;
+  }
+  .nv-chip {
+    height: 36px !important;
+    padding: 0 12px !important;
+    font-size: 11.5px !important;
+    position: relative;
+    overflow: hidden;
+  }
+  .nv-track-row {
+    padding: 10px 10px !important;
   }
   .nv-eq-popover {
     position: fixed !important;

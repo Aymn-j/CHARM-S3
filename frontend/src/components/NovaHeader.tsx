@@ -75,15 +75,15 @@ export function NovaHeader({
       <div className="mx-auto max-w-7xl px-3.5 sm:px-6 min-h-14 sm:min-h-16 py-2 flex items-center justify-between gap-2 flex-nowrap">
         {/* Left: Crisp Flat Modern Geometric Mark + Title */}
         <div className="flex items-center gap-2.5 shrink-0 min-w-0">
-          <CharmLogo size={34} />
+          <CharmLogo size={38} />
           <span className="leading-tight min-w-0">
-            <span className="flex items-center gap-1.5 text-[15px] font-bold text-white tracking-tight">
+            <span className="flex items-center gap-1.5 text-[16px] font-bold text-white tracking-tight">
                 CHARM-S3
                 <span className="hidden sm:inline-block rounded-full px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider bg-sky-400/15 text-sky-200 border border-sky-300/25">
-                  v2.1 GLASS
+                  v2.6 GLASS
                 </span>
               </span>
-              <span className="block text-[10.5px] sm:text-[11px] text-white/50 whitespace-nowrap truncate max-w-[140px] sm:max-w-none">
+              <span className="block text-[11px] sm:text-[11.5px] text-white/55 whitespace-nowrap truncate max-w-[155px] sm:max-w-none">
                 {connected
                   ? `Connected · ${(status?.telemetry?.fps ?? 0).toFixed(0)} fps`
                   : demo
@@ -159,7 +159,7 @@ export function NovaHeader({
             onClick={() => {
               if (!connected && !status?.standalone) void onToggleDemo();
             }}
-            className={`dynamic-island dynamic-island--mobile h-9 px-3 text-[11px] ${islandClass}`}
+            className={`dynamic-island dynamic-island--mobile h-10 px-3.5 text-[12px] ${islandClass}`}
           >
             <span
               className={`h-2 w-2 rounded-full shrink-0 ${

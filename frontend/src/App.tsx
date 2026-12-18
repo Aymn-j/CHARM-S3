@@ -492,8 +492,8 @@ export default function App() {
   }, [tab, photos.length]);
 
   useEffect(() => {
-    syncNativeIosChrome({ hideTabBar: karaokeOpen });
-  }, [karaokeOpen]);
+    syncNativeIosChrome({ hideTabBar: karaokeOpen || intercomOpen });
+  }, [karaokeOpen, intercomOpen]);
 
   const applyPresetToEdit = (base: EditParams, presetKey: string): EditParams => {
     const p = status?.presets?.[presetKey];
@@ -828,7 +828,12 @@ export default function App() {
           </div>
         )}
 
-        <main key={tab} className="ios-tab-stage mx-auto max-w-7xl w-full flex-1 px-3 sm:px-6 py-3 pb-32 md:pb-4 flex flex-col min-h-0">
+        <main
+          key={tab}
+          className={`ios-tab-stage mx-auto max-w-7xl w-full flex-1 px-3 sm:px-6 py-2.5 md:pb-4 flex flex-col min-h-0 ${
+            tab === "camera" ? "pb-24" : "pb-36"
+          }`}
+        >
           {tab === "camera" ? (
             <ViewfinderTab
               status={status}

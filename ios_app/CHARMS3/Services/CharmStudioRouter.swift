@@ -1246,6 +1246,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             base["loaded"] = true
             let activeTid = remoteTid.isEmpty ? fallbackTid : remoteTid
             base["track_id"] = activeTid.isEmpty ? (NSNull() as Any) : (activeTid as Any)
+            base["has_cover"] = !activeTid.isEmpty && PhoneMusicVault.shared.hasCover(trackId: activeTid)
             base["title"] = remoteTitle.isEmpty ? (fallbackTitle.isEmpty ? "ESP32 Speaker" : fallbackTitle) : remoteTitle
             base["artist"] = remoteArtist.isEmpty ? (fallbackArtist.isEmpty ? "ESP32 Speaker" : fallbackArtist) : remoteArtist
             base["elapsed_s"] = (clampedEl * 10.0).rounded() / 10.0

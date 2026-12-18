@@ -65,7 +65,9 @@ export function installGlobalIosHaptics(): () => void {
 
   const onPointerDown = (ev: PointerEvent) => {
     const el = ev.target instanceof Element
-      ? (ev.target.closest("button, [role='button'], .nova-btn, .nova-seg-btn, .nova-cc-btn, .nova-mobile-orb, .tg-touch-glass") as HTMLElement | null)
+      ? (ev.target.closest(
+          "button, [role='button'], .nova-btn, .nova-seg-btn, .nova-cc-btn, .nova-mobile-orb, .tg-touch-glass, .ios26-glass-pill, .apple-cam-hud-pill, .apple-cam-hud-icon, .apple-mode-half, .nv-ctrl, .nv-chip, .nv-eq-step-btn, .nv-eq-current-btn, .dynamic-island",
+        ) as HTMLElement | null)
       : null;
     if (!el || (el as HTMLButtonElement).disabled) return;
 
@@ -74,9 +76,24 @@ export function installGlobalIosHaptics(): () => void {
     el.classList.add("is-tg-pressed");
 
     if (el.closest(".nova-mobile-dock")) return; // Dock manages its own detent haptics
-    if (el.classList.contains("nova-mobile-orb") || el.classList.contains("nova-btn-primary") || el.classList.contains("tg-shutter-core")) {
+    if (
+      el.classList.contains("nova-mobile-orb") ||
+      el.classList.contains("nova-btn-primary") ||
+      el.classList.contains("tg-shutter-core") ||
+      el.classList.contains("nv-ctrl-play")
+    ) {
       triggerHaptic("medium");
-    } else if (el.classList.contains("nova-seg-btn") || el.classList.contains("svp-item") || el.classList.contains("ios-mode-chip")) {
+    } else if (
+      el.classList.contains("nova-seg-btn") ||
+      el.classList.contains("svp-item") ||
+      el.classList.contains("ios-mode-chip") ||
+      el.classList.contains("ios26-glass-pill") ||
+      el.classList.contains("apple-cam-hud-pill") ||
+      el.classList.contains("apple-cam-hud-icon") ||
+      el.classList.contains("apple-mode-half") ||
+      el.classList.contains("nv-chip") ||
+      el.closest(".ios26-sliding-seg")
+    ) {
       triggerHaptic("selection");
     } else {
       triggerHaptic("light");

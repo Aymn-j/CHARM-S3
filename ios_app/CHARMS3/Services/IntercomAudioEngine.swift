@@ -4,9 +4,9 @@ import Foundation
 /// Native Real-Time Two-Way Wi-Fi Telecom / Walkie-Talkie Audio Engine for CHARM-S3.
 /// - Downlink: Streams live 16 kHz PCM from ESP32 Port 82 (`GET /mic_stream`) straight into
 ///   Apple `AVAudioEngine` + `AVAudioPlayerNode` with hardware voice isolation (< 100 ms latency).
-/// - Uplink: Captures iPhone mic via `AVAudioEngine.inputNode`, converts to 24 kHz 16-bit mono PCM
-///   in 100 ms frames, and posts directly to ESP32 `POST /api/intercom/tx` while cleanly ducking
-///   speaker playback to prevent acoustic feedback!
+/// - Uplink: Captures iPhone mic via `AVAudioEngine.inputNode`, runs a continuous-phase Float32->24 kHz
+///   linear resampler + 120 Hz High-Pass Filter + smooth noise gate (ZERO frame-edge buzz or hum!),
+///   and ships strictly serialized 60 ms PCM16 packets to ESP32 `POST /api/intercom/tx` in order!
 final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let shared = IntercomAudioEngine()
 
@@ -21,11 +21,19 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     private var rxCarryByte: UInt8? = nil
     private var rxQueuedBuffers = 0
 
+    // Strictly serialized FIFO uplink TX state (prevents Wi-Fi out-of-order packet buzz!)
     private var txSession: URLSession
-    private var txConverter: AVAudioConverter?
-    private var txOutFormat: AVAudioFormat?
     private var txAccum = Data()
+    private var txQueue: [Data] = []
+    private var txInFlight = false
     private var txURL: URL?
+
+    // Continuous-phase resampler + 120 Hz HPF + smooth gate state (zero tap-boundary clicks!)
+    private var txResampPhase: Double = 0.0
+    private var txLastSample: Float = 0.0
+    private var txHpfPrevIn: Float = 0.0
+    private var txHpfPrevOut: Float = 0.0
+    private var txGateEnv: Float = 0.0
 
     private var isActive = false
     private var isTalking = false
@@ -36,8 +44,9 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
     private override init() {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 3.0
-        cfg.timeoutIntervalForResource = 5.0
+        cfg.timeoutIntervalForRequest = 2.5
+        cfg.timeoutIntervalForResource = 4.0
+        cfg.httpMaximumConnectionsPerHost = 1
         self.txSession = URLSession(configuration: cfg)
         super.init()
     }
@@ -60,7 +69,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let sess = AVAudioSession.sharedInstance()
         do {
             try sess.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothA2DP])
-            try sess.setPreferredSampleRate(24000)
+            try sess.setPreferredSampleRate(48000)
             try sess.setPreferredIOBufferDuration(0.02)
             try sess.setActive(true)
         } catch {
@@ -102,6 +111,13 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         self.rxCarryByte = nil
         self.rxQueuedBuffers = 0
         self.txAccum.removeAll(keepingCapacity: true)
+        self.txQueue.removeAll(keepingCapacity: true)
+        self.txInFlight = false
+        self.txResampPhase = 0.0
+        self.txLastSample = 0.0
+        self.txHpfPrevIn = 0.0
+        self.txHpfPrevOut = 0.0
+        self.txGateEnv = 0.0
         self.isActive = true
         self.isTalking = false
         self.rxLevel = 0
@@ -127,7 +143,16 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             return
         }
         isTalking = wantTalk
-        if !wantTalk { txLevel = 0 }
+        if !wantTalk {
+            txLevel = 0
+        } else {
+            txResampPhase = 0.0
+            txLastSample = 0.0
+            txHpfPrevIn = 0.0
+            txHpfPrevOut = 0.0
+            txGateEnv = 0.0
+            txAccum.removeAll(keepingCapacity: true)
+        }
         lock.unlock()
 
         if wantTalk {
@@ -138,7 +163,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             removeMicTap(engine: eng)
             flushTxBuffer(force: true)
             // Restore ESP32 listener cleanly after short echo-tail clearance
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
                 let stillListen = self.isActive && !self.isTalking
@@ -166,8 +191,9 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         rxSession = nil
         engine = nil
         playerNode = nil
-        txConverter = nil
         txAccum.removeAll(keepingCapacity: false)
+        txQueue.removeAll(keepingCapacity: false)
+        txInFlight = false
         lock.unlock()
 
         rTask?.cancel()
@@ -193,7 +219,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         ]
     }
 
-    // MARK: - Uplink (iPhone Mic -> 24 kHz Mono PCM16 -> ESP32 Speaker)
+    // MARK: - Clean Uplink (iPhone Mic -> 120 Hz HPF + Continuous 24 kHz Resampler -> Serialized ESP32 TX)
     private func installMicTapIfNeeded(engine: AVAudioEngine) {
         lock.lock()
         if tapInstalled { lock.unlock(); return }
@@ -203,15 +229,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
         let input = engine.inputNode
         let hwFmt = input.outputFormat(forBus: 0)
-        guard hwFmt.sampleRate > 0,
-              let targetFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true),
-              let conv = AVAudioConverter(from: hwFmt, to: targetFmt) else {
-            return
-        }
-        lock.lock()
-        txOutFormat = targetFmt
-        txConverter = conv
-        lock.unlock()
+        guard hwFmt.sampleRate > 0 else { return }
 
         input.installTap(onBus: 0, bufferSize: 1024, format: hwFmt) { [weak self] buffer, _ in
             self?.processMicBuffer(buffer)
@@ -229,56 +247,86 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     private func processMicBuffer(_ buffer: AVAudioPCMBuffer) {
+        let inFrames = Int(buffer.frameLength)
+        guard inFrames > 0, let srcPtr = buffer.floatChannelData?[0] else { return }
+        let srcRate = buffer.format.sampleRate
+        guard srcRate >= 8000.0 else { return }
+        let step = srcRate / 24000.0
+
         lock.lock()
         let talkingNow = isActive && isTalking
-        let conv = txConverter
-        let outFmt = txOutFormat
+        var phase = txResampPhase
+        var prevSamp = txLastSample
+        var hpfIn = txHpfPrevIn
+        var hpfOut = txHpfPrevOut
+        var gate = txGateEnv
         lock.unlock()
-        guard talkingNow, let conv, let outFmt else { return }
+        guard talkingNow else { return }
 
-        let ratio = outFmt.sampleRate / max(8000.0, buffer.format.sampleRate)
-        let outCap = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 64)
-        guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: outCap) else { return }
-
-        var supplied = false
-        var err: NSError?
-        conv.convert(to: outBuf, error: &err) { _, outStatus in
-            if supplied {
-                outStatus.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            outStatus.pointee = .haveData
-            return buffer
+        // Measure raw RMS for smooth speech noise gate (kills quiet room buzz!)
+        var inSq: Double = 0
+        for i in 0..<inFrames {
+            let s = srcPtr[i]
+            inSq += Double(s * s)
         }
+        let rawRms = Float(sqrt(inSq / Double(inFrames)))
+        let targetGate: Float = rawRms > 0.0075 ? 1.0 : (rawRms > 0.0035 ? (rawRms - 0.0035) / 0.004 : 0.05)
 
-        let frames = Int(outBuf.frameLength)
-        guard frames > 0, let ch0 = outBuf.int16ChannelData?[0] else { return }
+        var outSamples: [Int16] = []
+        outSamples.reserveCapacity(Int(Double(inFrames) / step) + 8)
+        var outSq: Double = 0
 
-        // Measure live voice RMS for pulsing Talk ring
-        var sumSq: Double = 0
-        for i in 0..<frames {
-            let v = Double(ch0[i]) / 32768.0
-            sumSq += v * v
+        // Continuous-phase linear resampler (zero frame-boundary clicks!)
+        while phase < Double(inFrames) {
+            let idx = Int(phase)
+            let frac = Float(phase - Double(idx))
+            let s0: Float = (idx == 0) ? prevSamp : srcPtr[idx - 1]
+            let s1: Float = srcPtr[min(idx, inFrames - 1)]
+            let interp = s0 + (s1 - s0) * frac
+
+            // 1st-order 120 Hz High-Pass Filter at 24 kHz (alpha = 0.969): removes 50/60/100 Hz hum!
+            let hp = 0.969 * (hpfOut + interp - hpfIn)
+            hpfIn = interp
+            hpfOut = hp
+
+            // Smooth gate envelope (fast attack, gentle release)
+            gate = (targetGate > gate) ? (gate * 0.85 + targetGate * 0.15) : (gate * 0.996 + targetGate * 0.004)
+            var clean = hp * gate * 1.45
+            // Soft limiter to prevent digital harshness
+            if clean > 0.88 { clean = 0.88 + (clean - 0.88) * 0.25 }
+            else if clean < -0.88 { clean = -0.88 + (clean + 0.88) * 0.25 }
+            let clamped = max(-0.98, min(0.98, clean))
+            outSq += Double(clamped * clamped)
+            outSamples.append(Int16(clamped * 32767.0))
+
+            phase += step
         }
-        let rms = sqrt(sumSq / Double(frames))
+        phase -= Double(inFrames)
+        prevSamp = srcPtr[inFrames - 1]
+
+        let rms = sqrt(outSq / Double(max(1, outSamples.count)))
         let db = rms > 0.0005 ? max(-60.0, min(0.0, 20.0 * log10(rms))) : -60.0
         let lvl = max(0, min(100, Int(((db + 60.0) / 52.0) * 100.0)))
 
-        let pcmChunk = Data(bytes: ch0, count: frames * 2)
-        var toSend: Data? = nil
+        let pcmChunk = outSamples.withUnsafeBytes { Data($0) }
+        var readyPackets: [Data] = []
         lock.lock()
+        txResampPhase = phase
+        txLastSample = prevSamp
+        txHpfPrevIn = hpfIn
+        txHpfPrevOut = hpfOut
+        txGateEnv = gate
         txLevel = lvl
         txAccum.append(pcmChunk)
-        // Send crisp ~100 ms frames (4800 bytes at 24 kHz mono PCM16)
-        if txAccum.count >= 4800 {
-            toSend = txAccum
-            txAccum = Data(capacity: 5200)
+        // Ship crisp 60 ms frames (2880 bytes at 24 kHz mono PCM16) strictly in order!
+        while txAccum.count >= 2880 {
+            readyPackets.append(Data(txAccum.prefix(2880)))
+            txAccum.removeFirst(2880)
         }
         lock.unlock()
 
-        if let pkt = toSend {
-            postPcmToEsp(pkt)
+        for pkt in readyPackets {
+            enqueueTxPacket(pkt)
         }
     }
 
@@ -290,19 +338,42 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             txAccum = Data()
         }
         lock.unlock()
-        if let pkt = toSend { postPcmToEsp(pkt) }
+        if let pkt = toSend { enqueueTxPacket(pkt) }
     }
 
-    private func postPcmToEsp(_ data: Data) {
+    private func enqueueTxPacket(_ data: Data) {
+        guard !data.isEmpty else { return }
         lock.lock()
-        let url = txURL
+        // Keep queue bounded <= 3 frames (180 ms max) so latency never drifts
+        if txQueue.count >= 3 {
+            txQueue.removeFirst(txQueue.count - 2)
+        }
+        txQueue.append(data)
+        let shouldKick = !txInFlight
+        if shouldKick { txInFlight = true }
         lock.unlock()
-        guard let url, !data.isEmpty else { return }
-        var req = URLRequest(url: url, timeoutInterval: 2.5)
+        if shouldKick {
+            drainNextTxPacket()
+        }
+    }
+
+    private func drainNextTxPacket() {
+        lock.lock()
+        guard isActive, let url = txURL, !txQueue.isEmpty else {
+            txInFlight = false
+            lock.unlock()
+            return
+        }
+        let pkt = txQueue.removeFirst()
+        lock.unlock()
+
+        var req = URLRequest(url: url, timeoutInterval: 2.0)
         req.httpMethod = "POST"
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        req.httpBody = data
-        txSession.dataTask(with: req).resume()
+        req.httpBody = pkt
+        txSession.dataTask(with: req) { [weak self] _, _, _ in
+            self?.drainNextTxPacket()
+        }.resume()
     }
 
     // MARK: - Downlink (`URLSessionDataDelegate`: ESP32 Port 82 WAV Stream -> iPhone Speaker)

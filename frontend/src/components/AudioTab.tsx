@@ -295,7 +295,7 @@ export function AudioTab({
 
   return (
     <div className="flex flex-col gap-3 flex-1 min-h-0">
-      {/* Clean Mobile Apple Sliding Liquid Glass Controls: Music | Voice Notes + Speaker Output */}
+      {/* Clean Mobile Apple Sliding Liquid Glass Controls: Music | Voice Notes + Speaker Output + Live Intercom */}
       <div className="md:hidden space-y-2.5 shrink-0">
         <div className="ios26-sliding-seg grid-cols-2 w-full p-1">
           <span
@@ -309,8 +309,8 @@ export function AudioTab({
           <button
             type="button"
             onClick={() => setMobileAudioTab("music")}
-            className={`relative z-[2] h-9 rounded-full text-xs font-semibold transition-colors duration-200 cursor-pointer ${
-              mobileAudioTab === "music" ? "text-white" : "text-white/60"
+            className={`relative z-[2] h-10 rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer ${
+              mobileAudioTab === "music" ? "text-white" : "text-white/65"
             }`}
           >
             Music
@@ -318,8 +318,8 @@ export function AudioTab({
           <button
             type="button"
             onClick={() => setMobileAudioTab("voice")}
-            className={`relative z-[2] h-9 rounded-full text-xs font-semibold transition-colors duration-200 cursor-pointer ${
-              mobileAudioTab === "voice" ? "text-white" : "text-white/60"
+            className={`relative z-[2] h-10 rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer ${
+              mobileAudioTab === "voice" ? "text-white" : "text-white/65"
             }`}
           >
             Voice Notes {lectures.length > 0 ? `(${lectures.length})` : ""}
@@ -327,9 +327,9 @@ export function AudioTab({
         </div>
 
         {status?.ios_native && (
-          <div className="flex items-center justify-between gap-2 rounded-full bg-white/[0.05] border border-white/12 border-t-white/24 px-4 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]">
-            <span className="text-[12px] font-semibold text-white/75">Speaker Output</span>
-            <div className="ios26-sliding-seg grid-cols-2 w-[184px] p-[3px]">
+          <div className="flex items-center justify-between gap-2 rounded-full bg-white/[0.06] border border-white/16 border-t-white/30 backdrop-blur-2xl px-4 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.20),0_8px_22px_rgba(0,0,0,0.34)]">
+            <span className="text-[13px] font-semibold text-white/85">Speaker Output</span>
+            <div className="ios26-sliding-seg grid-cols-2 w-[196px] p-[3px]">
               <span
                 className={`ios26-sliding-thumb ${curOutput === "esp" ? "is-emerald" : ""}`}
                 style={{
@@ -342,8 +342,8 @@ export function AudioTab({
                 type="button"
                 disabled={switchingOut}
                 onClick={() => void handleSwitchOutput("iphone")}
-                className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold transition-colors duration-200 cursor-pointer ${
-                  curOutput === "iphone" ? "text-white" : "text-white/60"
+                className={`relative z-[2] h-8 rounded-full text-[12px] font-semibold transition-colors duration-200 cursor-pointer ${
+                  curOutput === "iphone" ? "text-white" : "text-white/65"
                 }`}
               >
                 iPhone
@@ -352,8 +352,8 @@ export function AudioTab({
                 type="button"
                 disabled={switchingOut}
                 onClick={() => void handleSwitchOutput("esp")}
-                className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold transition-colors duration-200 cursor-pointer ${
-                  curOutput === "esp" ? "text-emerald-200" : "text-white/60"
+                className={`relative z-[2] h-8 rounded-full text-[12px] font-semibold transition-colors duration-200 cursor-pointer ${
+                  curOutput === "esp" ? "text-emerald-200" : "text-white/65"
                 }`}
               >
                 ESP32 {status?.connected ? "" : "· Off"}
@@ -366,26 +366,26 @@ export function AudioTab({
           <button
             type="button"
             onClick={onOpenIntercom}
-            className={`tg-touch-glass w-full flex items-center justify-between gap-3 rounded-full border px-4 py-2 transition cursor-pointer ${
+            className={`ios26-glass-pill w-full justify-between px-4 py-2.5 ${
               status?.intercom?.active || status?.intercom?.ringing
-                ? "bg-emerald-500/18 border-emerald-400/50 text-emerald-100"
-                : "bg-white/[0.05] border-white/12 border-t-white/24 text-white/90"
+                ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-100"
+                : ""
             }`}
           >
-            <span className="flex items-center gap-2.5 text-[12.5px] font-semibold">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300">
-                <PhoneCall size={14} />
+            <span className="flex items-center gap-2.5 text-[13.5px] font-semibold">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/25 border border-emerald-400/50 text-emerald-300">
+                <PhoneCall size={15} />
               </span>
               Live Two-Way Intercom
             </span>
-            <span className="rounded-full bg-emerald-500/25 border border-emerald-400/45 px-3 py-1 text-[11px] font-bold text-emerald-200">
+            <span className="rounded-full bg-emerald-500/28 border border-emerald-300/55 px-3.5 py-1 text-[12px] font-bold text-emerald-100">
               {status?.intercom?.active ? "Live" : "Talk"}
             </span>
           </button>
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[600px] lg:max-h-[900px] items-stretch pb-16 lg:pb-0">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[600px] lg:max-h-[900px] items-stretch pb-24 lg:pb-0">
       {/* Left: Voice Notes Recorder + Music Deck */}
       <div className="lg:col-span-5 flex flex-col gap-3 lg:h-full min-h-0">
         <div className={`${mobileAudioTab === "voice" ? "block" : "hidden md:block"} nova-panel p-3.5 space-y-2.5 shrink-0`}>

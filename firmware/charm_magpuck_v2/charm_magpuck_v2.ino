@@ -396,7 +396,7 @@ static String buildTelemetryJson() {
   String j;
   j.reserve(1350);
   j += "{";
-  j += "\"fw\":\"magpuck_v2.5\",";
+  j += "\"fw\":\"magpuck_v2.6\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -616,7 +616,7 @@ static void spkPlayerTask(void *) {
     if (g_spkHead != g_spkTail) {
       avail = (g_spkHead >= g_spkTail) ? (g_spkHead - g_spkTail) : (SPK_RING_SZ - g_spkTail + g_spkHead);
     }
-    size_t startWm = g_puck.intercomActive ? 1536 : SPK_START_WATERMARK;
+    size_t startWm = g_puck.intercomActive ? 4800 : SPK_START_WATERMARK;
     if (!g_spkPrimed && avail >= startWm) {
       g_spkPrimed = true;
     }
@@ -664,7 +664,8 @@ static void spkPlayerTask(void *) {
       portEXIT_CRITICAL(&g_spkSpin);
       wasPlaying = true;
     } else if (wasPlaying) {
-      if (drySpins < 8) {
+      int maxDry = g_puck.intercomActive ? 24 : 8;
+      if (drySpins < maxDry) {
         drySpins++;
         vTaskDelay(pdMS_TO_TICKS(2));
         continue;
@@ -1764,7 +1765,7 @@ static esp_err_t hIntercomTx(httpd_req_t *req) {
   if (g_puck.radioPlaying) stopStandaloneRadio();
   g_puck.intercomActive = true;
   g_puck.intercomRinging = false;
-  g_puck.intercomTxUntilMs = millis() + 300UL;
+  g_puck.intercomTxUntilMs = millis() + 480UL;
   g_spkApplyHwVol = true;
 
   uint8_t buf[2048];

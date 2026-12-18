@@ -757,26 +757,36 @@ export function QuranRadioTab({
             </div>
           </div>
 
-          {/* Today / Week / Month Stats Switcher */}
-          <div className="relative rounded-xl border border-white/10 bg-black/30 p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="nova-seg-group inline-flex items-center gap-0.5">
+          {/* Today / Week / Month Stats Switcher (Sliding Liquid Glass Pill!) */}
+          <div className="relative rounded-2xl border border-white/12 bg-black/30 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="ios26-sliding-seg grid-cols-3 w-[186px] p-[3px]">
+                <span
+                  className="ios26-sliding-thumb"
+                  style={{
+                    width: "calc((100% - 6px) / 3)",
+                    transform: `translate3d(${(habitPeriod === "today" ? 0 : habitPeriod === "week" ? 1 : 2) * 100}%, 0, 0)`,
+                  }}
+                  aria-hidden="true"
+                />
                 {(["today", "week", "month"] as const).map((p) => (
                   <button
                     key={p}
                     type="button"
                     onClick={() => setHabitPeriod(p)}
-                    className={`nova-seg-btn px-2.5 h-6 text-[10px] font-mono capitalize ${habitPeriod === p ? "active" : ""}`}
+                    className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
+                      habitPeriod === p ? "text-white" : "text-white/60"
+                    }`}
                   >
                     {p}
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => void handleQuickLogVerses(1)}
-                  className="rounded-lg border border-violet-300/30 bg-violet-400/15 px-2 py-1 text-[10px] font-mono font-bold text-violet-100 hover:bg-violet-400/28 transition cursor-pointer"
+                  className="ios26-glass-pill h-8 px-3 text-[11.5px] font-semibold text-violet-100"
                   title="Log +1 verse read"
                 >
                   +1 Ayah
@@ -784,7 +794,7 @@ export function QuranRadioTab({
                 <button
                   type="button"
                   onClick={() => void handleQuickLogVerses(5)}
-                  className="rounded-lg border border-emerald-300/30 bg-emerald-400/15 px-2 py-1 text-[10px] font-mono font-bold text-emerald-100 hover:bg-emerald-400/28 transition cursor-pointer"
+                  className="ios26-glass-pill h-8 px-3 text-[11.5px] font-semibold text-emerald-100"
                   title="Log +5 verses read"
                 >
                   +5
@@ -841,16 +851,16 @@ export function QuranRadioTab({
         <section className="nova-panel p-3.5 space-y-3 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-white font-mono">1-Click Surah Importer</h3>
-              <p className="text-[10.5px] font-mono text-white/45">Quran.com v4 · Uthmani Arabic + English Sync</p>
+              <h3 className="text-[13px] font-bold tracking-tight text-white">Surah Recitation</h3>
+              <p className="text-[11px] text-white/50">Uthmani Arabic + English Sync</p>
             </div>
             <button
               type="button"
               onClick={onOpenNoorStage}
-              className="nova-btn h-7 px-2.5 text-[10.5px] rounded-full border-amber-300/35 text-amber-100"
+              className="ios26-glass-pill h-9 px-3.5 text-xs font-semibold border-amber-300/40 text-amber-100"
               title="Launch Full-Screen Noor · Verse Calligraphy Stage"
             >
-              <Maximize2 size={11} /> Noor Stage
+              <Maximize2 size={13} /> Noor Stage
             </button>
           </div>
 
