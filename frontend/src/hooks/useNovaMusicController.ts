@@ -264,6 +264,54 @@ export function useNovaMusicController({
     void loadLibrary();
   }, [loadLibrary]);
 
+  // Bridge for zero-copy native iOS Files Folder & Multi-Audio Picker
+  useEffect(() => {
+    type NativeImpEv = {
+      type?: "progress" | "done" | "error";
+      done?: number;
+      total?: number;
+      added?: number;
+      currentName?: string;
+      folderName?: string;
+      albumName?: string;
+      message?: string;
+    };
+    const w = window as unknown as { __charmNativeImportEvent?: (ev: NativeImpEv) => void };
+    w.__charmNativeImportEvent = (ev: NativeImpEv) => {
+      if (ev.type === "progress") {
+        const done = ev.done ?? 0;
+        const total = Math.max(1, ev.total ?? 1);
+        setBusy(true);
+        setImportingMsg(`Importing ${done + 1}/${total}`);
+        setImportProgress({
+          total,
+          done,
+          currentName: ev.currentName ?? "Audio",
+          etaSec: Math.max(1, Math.round((total - done) * 0.15)),
+          avgSecPerTrack: 0.2,
+          folderName: ev.folderName ?? null,
+        });
+      } else if (ev.type === "done") {
+        setImportProgress(null);
+        setImportingMsg(null);
+        setBusy(false);
+        setCoverVer((v) => v + 1);
+        void loadLibrary();
+        const added = ev.added ?? 0;
+        const album = ev.albumName ?? "My Songs";
+        onToast(`Imported ${added} track${added === 1 ? "" : "s"} into "${album}".`);
+      } else if (ev.type === "error") {
+        setImportProgress(null);
+        setImportingMsg(null);
+        setBusy(false);
+        onError(ev.message ?? "Could not import selected folder");
+      }
+    };
+    return () => {
+      delete w.__charmNativeImportEvent;
+    };
+  }, [loadLibrary, onError, onToast]);
+
   const activePlaylist = useMemo(
     () => library.playlists.find((p) => p.id === library.active_playlist_id) ?? library.playlists[0],
     [library],
@@ -519,16 +567,24 @@ export function useNovaMusicController({
           let res: { track: MusicTrack; library: MusicLibrary; preprocess_ms?: number };
           try {
             res = await api.musicImport(f, f.name, name, artist, isVideo, targetPid, 0);
-          } catch (firstErr) {
+          } catch {
             if (isStandaloneMode()) {
-              throw firstErr;
+              // Single quick retry for transient local loopback hiccups on large batch imports
+              await new Promise((r) => window.setTimeout(r, 350));
+              try {
+                res = await api.musicImport(f, f.name, name, artist, isVideo, targetPid, 0);
+              } catch {
+                skipped++;
+                continue;
+              }
+            } else {
+              const decoded = await decodeToPcm24kBlob(f);
+              if (!decoded) {
+                skipped++;
+                continue;
+              }
+              res = await api.musicImport(decoded.blob, f.name, name, artist, isVideo, targetPid, decoded.sr);
             }
-            const decoded = await decodeToPcm24kBlob(f);
-            if (!decoded) {
-              skipped++;
-              continue;
-            }
-            res = await api.musicImport(decoded.blob, f.name, name, artist, isVideo, targetPid, decoded.sr);
           }
 
           const dtSec = Math.max(0.15, (performance.now() - t0) / 1000.0);

@@ -868,9 +868,12 @@ final class CharmStudioRouter: @unchecked Sendable {
                     return .json(["detail": "Could not detect iPhone Wi-Fi IP for ESP32 stream."], status: 503)
                 }
                 PhoneMusicVault.shared.stopAll()
-                CharmLocalHTTPServer.shared.ensureLanAudioRelayReady()
-                // Pre-warm/transcode WAV before ESP32 opens TCP so byte 0 arrives in < 5ms!
-                guard PhoneMusicVault.shared.espStreamData(tid: tid) != nil else {
+                await CharmLocalHTTPServer.shared.ensureLanAudioRelayReadyAsync()
+                // Pre-warm/transcode WAV off the cooperative thread pool before ESP32 opens TCP so byte 0 arrives in < 5ms!
+                let prepared: (Data, String)? = await Task.detached(priority: .userInitiated) {
+                    PhoneMusicVault.shared.espStreamData(tid: tid)
+                }.value
+                guard prepared != nil else {
                     return .json(["detail": "Could not prepare audio track for ESP32 speaker."], status: 503)
                 }
                 let meta = PhoneMusicVault.shared.trackMeta(tid: tid)

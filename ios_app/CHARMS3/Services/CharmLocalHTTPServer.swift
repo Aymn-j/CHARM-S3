@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Network
+import UIKit
 
 struct LocalHTTPRequest: Sendable {
     let method: String
@@ -47,11 +48,33 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.charms3.localhttp", qos: .userInitiated, attributes: .concurrent)
     private let stateLock = NSLock()
     private var readyCallbacks: [() -> Void] = []
+    private var lifecycleRegistered = false
     private(set) var isReady: Bool = false
     private(set) var port: UInt16 = 4019
     private(set) var lanRelayPort: UInt16 = 4020
 
     private init() {}
+
+    private func registerLifecycleRecovery() {
+        stateLock.lock()
+        if lifecycleRegistered { stateLock.unlock(); return }
+        lifecycleRegistered = true
+        stateLock.unlock()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.start()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.start()
+        }
+    }
 
     func whenReady(_ block: @escaping () -> Void) {
         stateLock.lock()
@@ -76,6 +99,7 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     }
 
     func start() {
+        registerLifecycleRecovery()
         if let l = listener {
             switch l.state {
             case .failed, .cancelled:
@@ -163,6 +187,14 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             }
             l.start(queue: queue)
             lanRelayListener = l
+        }
+    }
+
+    func ensureLanAudioRelayReadyAsync() async {
+        ensureLanAudioRelayReady()
+        for _ in 0..<12 {
+            if let l = lanRelayListener, case .ready = l.state { return }
+            try? await Task.sleep(nanoseconds: 40_000_000)
         }
     }
 

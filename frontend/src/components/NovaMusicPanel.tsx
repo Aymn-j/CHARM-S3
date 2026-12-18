@@ -1028,7 +1028,13 @@ export function NovaMusicPanel({
                   className="nv-pl-pick-opt flex items-center gap-2"
                   onClick={() => {
                     setImportMenuOpen(false);
-                    fileInputRef.current?.click();
+                    const native = (window as unknown as { webkit?: { messageHandlers?: { charmPickMedia?: { postMessage: (v: unknown) => void } } } })
+                      .webkit?.messageHandlers?.charmPickMedia;
+                    if (native) {
+                      native.postMessage({ mode: "files", createAlbum: false, playlistId: music.activePlaylist?.id ?? "p_default" });
+                    } else {
+                      fileInputRef.current?.click();
+                    }
                   }}
                 >
                   <Upload size={11} /> Select Audio Files…
@@ -1038,7 +1044,13 @@ export function NovaMusicPanel({
                   className="nv-pl-pick-opt flex items-center gap-2"
                   onClick={() => {
                     setImportMenuOpen(false);
-                    folderNewInputRef.current?.click();
+                    const native = (window as unknown as { webkit?: { messageHandlers?: { charmPickMedia?: { postMessage: (v: unknown) => void } } } })
+                      .webkit?.messageHandlers?.charmPickMedia;
+                    if (native) {
+                      native.postMessage({ mode: "folder", createAlbum: true, playlistId: music.activePlaylist?.id ?? "p_default" });
+                    } else {
+                      folderNewInputRef.current?.click();
+                    }
                   }}
                 >
                   <FolderUp size={11} /> Folder → New Album
@@ -1048,7 +1060,13 @@ export function NovaMusicPanel({
                   className="nv-pl-pick-opt flex items-center gap-2"
                   onClick={() => {
                     setImportMenuOpen(false);
-                    folderCurInputRef.current?.click();
+                    const native = (window as unknown as { webkit?: { messageHandlers?: { charmPickMedia?: { postMessage: (v: unknown) => void } } } })
+                      .webkit?.messageHandlers?.charmPickMedia;
+                    if (native) {
+                      native.postMessage({ mode: "folder", createAlbum: false, playlistId: music.activePlaylist?.id ?? "p_default" });
+                    } else {
+                      folderCurInputRef.current?.click();
+                    }
                   }}
                 >
                   <FolderInput size={11} /> Folder → "{music.activePlaylist?.name ?? "My Songs"}"

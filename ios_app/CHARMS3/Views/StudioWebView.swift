@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// Native iOS 26 `UITabBarController` host wrapping our single persistent `WKWebView`.
@@ -15,13 +16,15 @@ struct StudioWebView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: CharmTabHostController, context: Context) {}
 }
 
-final class CharmTabHostController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+final class CharmTabHostController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate {
     private static let tabKeys = ["camera", "darkroom", "lecture", "quran"]
 
     private var webView: WKWebView!
     private var activeDownloadURL: URL?
     private var isSyncingFromJS = false
     private var isWebLoaded = false
+    private var pendingImportCreateAlbum = false
+    private var pendingImportPlaylistId = "p_default"
 
     // Persistent pre-warmed Apple Taptic Engine generators (< 2ms haptic latency!)
     private let selectionHaptic = UISelectionFeedbackGenerator()
@@ -70,6 +73,7 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
         cfg.userContentController.add(self, name: "charmHaptic")
         cfg.userContentController.add(self, name: "charmChrome")
+        cfg.userContentController.add(self, name: "charmPickMedia")
 
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.navigationDelegate = self
@@ -195,6 +199,116 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
                     self.tabBar.isUserInteractionEnabled = !hideBar
                 }
             }
+            return
+        }
+
+        if message.name == "charmPickMedia", let dict = message.body as? [String: Any] {
+            let mode = (dict["mode"] as? String) ?? "files"
+            let createAlbum = (dict["createAlbum"] as? Bool) ?? false
+            let playlistId = (dict["playlistId"] as? String) ?? "p_default"
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pendingImportCreateAlbum = createAlbum
+                self.pendingImportPlaylistId = playlistId
+                let types: [UTType] = (mode == "folder") ? [.folder] : [.audio, .mp3, .mpeg4Audio, .wav, .movie, .mpeg4Movie]
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+                picker.delegate = self
+                picker.allowsMultipleSelection = (mode != "folder")
+                self.present(picker, animated: true)
+            }
+        }
+    }
+
+    // MARK: - Native Zero-Copy iOS Files Picker (Folder + Multi-Audio Import!)
+    private func emitImportEvent(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__charmNativeImportEvent && window.__charmNativeImportEvent(\(json));", completionHandler: nil)
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        CharmLocalHTTPServer.shared.start()
+        guard !urls.isEmpty else { return }
+        let createAlbum = pendingImportCreateAlbum
+        let defaultPid = pendingImportPlaylistId
+        let allowedExts: Set<String> = ["mp3", "m4a", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "webm", "mkv", "caf", "aiff"]
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            var scopedURLs: [URL] = []
+            defer {
+                for u in scopedURLs { u.stopAccessingSecurityScopedResource() }
+            }
+
+            var audioFiles: [URL] = []
+            var folderName: String? = nil
+
+            for url in urls {
+                if url.startAccessingSecurityScopedResource() {
+                    scopedURLs.append(url)
+                }
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                    if folderName == nil { folderName = url.lastPathComponent }
+                    if let enumerator = FileManager.default.enumerator(
+                        at: url,
+                        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                        options: [.skipsHiddenFiles]
+                    ) {
+                        for case let child as URL in enumerator {
+                            let name = child.lastPathComponent
+                            if name.hasPrefix("._") { continue }
+                            if allowedExts.contains(child.pathExtension.lowercased()) {
+                                audioFiles.append(child)
+                            }
+                        }
+                    }
+                } else {
+                    let name = url.lastPathComponent
+                    if !name.hasPrefix("._") && allowedExts.contains(url.pathExtension.lowercased()) {
+                        audioFiles.append(url)
+                    }
+                }
+            }
+
+            audioFiles.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+            guard !audioFiles.isEmpty else {
+                self.emitImportEvent(["type": "error", "message": "No audio files found in that folder."])
+                return
+            }
+
+            let targetPid: String
+            let targetAlbumLabel: String
+            if createAlbum, let fn = folderName, !fn.isEmpty {
+                targetPid = PhoneMusicVault.shared.findOrCreatePlaylist(name: fn)
+                targetAlbumLabel = fn
+            } else {
+                targetPid = defaultPid
+                targetAlbumLabel = folderName ?? "My Songs"
+            }
+
+            let total = audioFiles.count
+            var added = 0
+            for (idx, fileURL) in audioFiles.enumerated() {
+                self.emitImportEvent([
+                    "type": "progress",
+                    "done": idx,
+                    "total": total,
+                    "currentName": fileURL.lastPathComponent,
+                    "folderName": targetAlbumLabel
+                ])
+                if PhoneMusicVault.shared.importLocalFileURL(fileURL, playlistId: targetPid) != nil {
+                    added += 1
+                }
+            }
+            self.emitImportEvent([
+                "type": "done",
+                "added": added,
+                "total": total,
+                "albumName": targetAlbumLabel
+            ])
         }
     }
 
