@@ -10,6 +10,7 @@ import {
 } from "../hooks/useNovaMusicController";
 import { api } from "../lib/api";
 import type { SpeakerStatus } from "../lib/types";
+import { AppleMusicScrubber } from "./AppleMusicScrubber";
 import type { VizMode } from "./NovaControlCenter";
 import { DynamicSpeakerIcon } from "./NovaWidgets";
 
@@ -831,7 +832,8 @@ export function NovaMusicPanel({
   };
 
   const isPlaying = Boolean(speaker?.playing && !speaker?.paused);
-  const dur = speaker?.duration_s ?? 0;
+  const matchedDur = music.library.tracks.find((t) => t.id === (speaker?.track_id || music.currentTrack?.id))?.duration_s ?? 0;
+  const dur = speaker?.duration_s && speaker.duration_s > 0 ? speaker.duration_s : matchedDur || (music.currentTrack?.duration_s ?? 0);
   const rawElapsed = speaker?.elapsed_s ?? 0;
   const [smoothElapsed, setSmoothElapsed] = useState(rawElapsed);
   const snapElapsedRef = useRef<{ base: number; ts: number }>({ base: rawElapsed, ts: performance.now() });
@@ -852,7 +854,6 @@ export function NovaMusicPanel({
   }, [isPlaying, dur]);
 
   const elapsed = isPlaying ? smoothElapsed : rawElapsed;
-  const pct = dur > 0 ? Math.min(100, (elapsed / dur) * 100) : 0;
   const displayTitle = speaker?.loaded ? speaker.title : music.currentTrack?.name ?? "No track loaded";
   const displayArtist = speaker?.loaded ? speaker.artist ?? "—" : music.currentTrack?.artist ?? "—";
 
@@ -1172,27 +1173,31 @@ export function NovaMusicPanel({
             </div>
           )}
 
-        {/* Scrubber */}
-        <div className="nv-time-row">
-          <span className="nv-time">{formatMusicTime(elapsed)}</span>
-          <div className="nv-progress-wrap">
-            <div className="nv-progress-fill" style={{ width: `${pct}%` }} />
-            <input
-              type="range"
-              className="nv-progress-range"
-              min={0}
-              max={100}
-              step={0.2}
-              disabled={!speaker?.loaded || dur <= 0}
-              value={pct}
-              onChange={(e) => {
-                if (dur <= 0) return;
-                music.seekTo((Number(e.target.value) / 100) * dur);
-              }}
-            />
-          </div>
-          <span className="nv-time">{formatMusicTime(dur)}</span>
-        </div>
+        {/* Authentic Apple Music Touch-Drag Scrubber */}
+        <AppleMusicScrubber
+          value={elapsed}
+          max={dur}
+          disabled={dur <= 0}
+          fillClassName="bg-gradient-to-r from-sky-300 via-white to-white"
+          leftLabel={formatMusicTime(elapsed)}
+          rightLabel={formatMusicTime(dur)}
+          formatPreview={(sec) => formatMusicTime(sec)}
+          onChangeLive={(sec) => {
+            snapElapsedRef.current = { base: sec, ts: performance.now() };
+            setSmoothElapsed(sec);
+          }}
+          onCommit={(sec) => {
+            snapElapsedRef.current = { base: sec, ts: performance.now() };
+            setSmoothElapsed(sec);
+            if (!speaker?.loaded && music.activeTracks.length > 0) {
+              void music.playTrackIndex(Math.max(0, music.trackIdx)).then(() => {
+                window.setTimeout(() => music.seekTo(sec), 250);
+              });
+            } else {
+              music.seekTo(sec);
+            }
+          }}
+        />
 
         {/* 5-Button Transport Controls */}
         <div className="nv-controls">
@@ -1248,7 +1253,7 @@ export function NovaMusicPanel({
           </button>
         </div>
 
-        {/* Apple iOS 26 Liquid Glass Volume + Responsive 3-Wave Speaker Icon */}
+        {/* Apple iOS 26 Clear Liquid Glass Volume Bar */}
         <div className="nv-volume-row">
           <button
             type="button"
@@ -1258,27 +1263,14 @@ export function NovaMusicPanel({
           >
             <DynamicSpeakerIcon volume={0} muted={music.volume === 0} size={13} />
           </button>
-          <div className="nova-range-wrap nova-range-wrap--compact flex-1">
-            <div className="nova-range-track">
-              <div
-                className="nova-range-fill"
-                style={{ width: `calc(${music.volume}% + ${(0.5 - music.volume / 100) * 24}px)` }}
-              />
-            </div>
-            <input
-              type="range"
-              className="nova-range-input"
-              min={0}
-              max={100}
-              value={music.volume}
-              onChange={(e) => music.changeVolume(Number(e.target.value))}
-            />
-            <div
-              className="nova-range-thumb"
-              style={{ left: `calc(${music.volume}% + ${(0.5 - music.volume / 100) * 24}px)` }}
-              aria-hidden="true"
-            />
-          </div>
+          <AppleMusicScrubber
+            value={music.volume}
+            max={100}
+            fillClassName="bg-gradient-to-r from-sky-300 via-white to-white"
+            onChangeLive={(v) => music.changeVolume(Math.round(v))}
+            onCommit={(v) => music.changeVolume(Math.round(v))}
+            className="flex-1"
+          />
           <button
             type="button"
             onClick={() => music.changeVolume(music.volume < 34 ? 50 : music.volume < 67 ? 85 : 100)}

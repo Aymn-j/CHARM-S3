@@ -374,7 +374,7 @@ export function DarkroomTab({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 lg:h-full min-h-0 items-stretch flex-1">
             {/* Viewport */}
             <div className="md:col-span-7 nova-panel flex flex-col md:h-full min-h-0 overflow-hidden">
-              <div className="shrink-0 px-3.5 py-2 border-b border-white/10 bg-black/25 flex items-center justify-between gap-2">
+              <div className="shrink-0 px-3.5 py-2.5 border-b border-white/[0.08] bg-white/[0.02] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs text-white/70 min-w-0">
                   <span className="hidden md:inline font-mono text-white/55 num">
                     {selectedPhoto.width}×{selectedPhoto.height}

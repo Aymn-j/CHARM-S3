@@ -643,28 +643,48 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     /// audio track (MP3, M4A, WhatsApp audio, FLAC, AAC, WAV, MP4).
     /// Using canonical 24 kHz mono WAV strips embedded ID3v2 album art (eliminating MP3 cover-art clicks!)
     /// and hits the ESP32-S3's zero-math 1:1 WAV fast path — identical to our rock-solid Voice Note pipeline!
-    func espStreamData(tid: String) -> (Data, String)? {
+    func espStreamData(tid: String, startSeconds: Double = 0) -> (Data, String)? {
         guard let srcURL = trackFileURL(tid: tid) else { return nil }
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_\(tid).wav")
+        var fullWav: Data? = nil
         if FileManager.default.fileExists(atPath: cacheURL.path),
            let cached = try? Data(contentsOf: cacheURL, options: .mappedIfSafe),
            cached.count > 100 {
-            return (cached, "audio/wav")
-        }
-        try? FileManager.default.removeItem(at: cacheURL)
-        do {
-            try transcodeToWav24k(srcURL: srcURL, dstURL: cacheURL)
-            if let d = try? Data(contentsOf: cacheURL, options: .mappedIfSafe), d.count > 100 {
-                return (d, "audio/wav")
+            fullWav = cached
+        } else {
+            try? FileManager.default.removeItem(at: cacheURL)
+            do {
+                try transcodeToWav24k(srcURL: srcURL, dstURL: cacheURL)
+                if let d = try? Data(contentsOf: cacheURL, options: .mappedIfSafe), d.count > 100 {
+                    fullWav = d
+                }
+            } catch {}
+            if fullWav == nil,
+               srcURL.pathExtension.lowercased() == "wav",
+               let d = try? Data(contentsOf: srcURL, options: .mappedIfSafe), d.count > 100 {
+                fullWav = d
             }
-        } catch {}
-
-        // Safe fallback if file is already canonical WAV
-        if srcURL.pathExtension.lowercased() == "wav",
-           let d = try? Data(contentsOf: srcURL, options: .mappedIfSafe), d.count > 100 {
-            return (d, "audio/wav")
         }
-        return nil
+        guard let wav = fullWav else { return nil }
+        if startSeconds > 0.15 && wav.count > 44 + 4800 {
+            let pcmTotal = wav.count - 44
+            let rawOff = Int(startSeconds * 24000.0) * 2
+            let byteOff = max(0, min(pcmTotal - 4800, (rawOff / 2) * 2))
+            if byteOff > 0 {
+                let sliceLen = pcmTotal - byteOff
+                var sliced = Data(capacity: 44 + sliceLen)
+                let dataSize = UInt32(min(sliceLen, Int(UInt32.max - 36)))
+                let chunkSize = UInt32(36 + dataSize)
+                func appendLE32(_ v: UInt32) { var x = v.littleEndian; sliced.append(Data(bytes: &x, count: 4)) }
+                func appendLE16(_ v: UInt16) { var x = v.littleEndian; sliced.append(Data(bytes: &x, count: 2)) }
+                sliced.append(Data("RIFF".utf8)); appendLE32(chunkSize); sliced.append(Data("WAVEfmt ".utf8))
+                appendLE32(16); appendLE16(1); appendLE16(1); appendLE32(24000); appendLE32(48000); appendLE16(2); appendLE16(16)
+                sliced.append(Data("data".utf8)); appendLE32(dataSize)
+                sliced.append(wav[(44 + byteOff)...])
+                return (sliced, "audio/wav")
+            }
+        }
+        return (wav, "audio/wav")
     }
 
     /// Transcodes any iOS-readable audio (M4A, AAC, FLAC, MP4, CAF, WAV, WhatsApp audio) to a guaranteed
@@ -842,6 +862,9 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         } else if let sp = streamPlayer, activeNow {
             let ct = sp.currentTime()
             if ct.isNumeric && ct.seconds.isFinite { elapsed = ct.seconds }
+            if let itemDur = sp.currentItem?.duration, itemDur.isNumeric && itemDur.seconds.isFinite && itemDur.seconds > 0 {
+                dur = itemDur.seconds
+            }
             phaseTick += 0.38
             for i in 0..<16 {
                 let u = Double(i) / 15.0

@@ -697,10 +697,18 @@ export default function App() {
   const fmpFloatingVisible = liveAudioEnabled && music.fmpView !== "docked" && !music.fmpHidden;
 
   return (
-    <div className="relative min-h-screen flex flex-col">
+    <div
+      className={`relative flex flex-col ${
+        tab === "camera" ? "h-[100dvh] overflow-hidden md:h-auto md:min-h-screen md:overflow-visible" : "min-h-screen"
+      }`}
+    >
       <NovaAmbientBackdrop theme={theme} auroraOn={auroraOn} />
 
-      <div className="relative z-10 flex flex-col min-h-screen">
+      <div
+        className={`relative z-10 flex flex-col ${
+          tab === "camera" ? "h-[100dvh] overflow-hidden md:h-auto md:min-h-screen md:overflow-visible" : "min-h-screen"
+        }`}
+      >
         <NovaHeader
           tab={tab}
           setTab={setTab}
@@ -846,8 +854,10 @@ export default function App() {
 
         <main
           key={tab}
-          className={`ios-tab-stage mx-auto max-w-7xl w-full flex-1 px-3 sm:px-6 py-2.5 md:pb-4 flex flex-col min-h-0 ${
-            tab === "camera" ? "pb-24" : "pb-36"
+          className={`ios-tab-stage mx-auto max-w-7xl w-full flex-1 sm:px-6 md:py-2.5 md:pb-4 flex flex-col min-h-0 ${
+            tab === "camera"
+              ? "px-2.5 pt-1.5 pb-[calc(62px+env(safe-area-inset-bottom))] overflow-hidden md:overflow-visible"
+              : "px-3 py-2.5 pb-36"
           }`}
         >
           {tab === "camera" ? (
@@ -1007,8 +1017,8 @@ export default function App() {
         onToast={flashToast}
       />
 
-      {/* iOS 26 Progressive Soft Scroll-Edge Glass Veil above native floating tab bar */}
-      {!karaokeOpen && !intercomOpen && (
+      {/* iOS 26 Progressive Soft Scroll-Edge Glass Veil above native floating tab bar (scrolling tabs only) */}
+      {!karaokeOpen && !intercomOpen && tab !== "camera" && (
         <div className="ios26-scroll-edge-bottom md:hidden" aria-hidden="true" />
       )}
 

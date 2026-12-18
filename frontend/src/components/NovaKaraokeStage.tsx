@@ -4,10 +4,9 @@ import {
   Download,
   EyeOff,
   ListMusic,
-  Maximize2,
   Mic,
   MicOff,
-  Minimize2,
+  MoreHorizontal,
   Music,
   Palette,
   Pause,
@@ -28,6 +27,7 @@ import { formatMusicTime, trackGradient, type NovaMusicController } from "../hoo
 import { api } from "../lib/api";
 import { triggerHaptic } from "../lib/haptics";
 import type { SpeakerEqMode, SpeakerStatus, TrackLyrics } from "../lib/types";
+import { AppleMusicScrubber } from "./AppleMusicScrubber";
 import { DynamicSpeakerIcon } from "./NovaWidgets";
 
 export type KaraokeSkin =
@@ -673,13 +673,16 @@ export function NovaKaraokeStage({
   }, [skin]);
 
   const isPlaying = Boolean(speaker?.playing && !speaker?.paused);
-  const dur = speaker?.duration_s ?? 0;
+  const activeTid = speaker?.loaded ? (speaker.track_id || music.currentTrack?.id) : music.currentTrack?.id;
+  const matchedTrack = activeTid ? music.library.tracks.find((t) => t.id === activeTid) : undefined;
+  const dur =
+    speaker?.duration_s && speaker.duration_s > 0
+      ? speaker.duration_s
+      : matchedTrack?.duration_s || (music.currentTrack?.duration_s ?? 0);
   const elapsed = speaker?.elapsed_s ?? 0;
   const pct = dur > 0 ? Math.min(100, (smoothElapsed / dur) * 100) : 0;
   const title = speaker?.loaded ? speaker.title : music.currentTrack?.name ?? "No track loaded";
   const artist = speaker?.loaded ? speaker.artist ?? "—" : music.currentTrack?.artist ?? "—";
-  const activeTid = speaker?.loaded ? (speaker.track_id || music.currentTrack?.id) : music.currentTrack?.id;
-  const matchedTrack = activeTid ? music.library.tracks.find((t) => t.id === activeTid) : undefined;
   const hasCover = Boolean(speaker?.has_cover || matchedTrack?.has_cover || music.currentTrack?.has_cover);
   const coverUrl = activeTid && hasCover ? api.musicCoverUrl(activeTid, music.coverVer) : null;
   const gradient = trackGradient(title);
@@ -1259,53 +1262,40 @@ export function NovaKaraokeStage({
         </div>
       )}
 
-      {/* Top Luminous Apple iOS 26 Liquid Glass Stage HUD (Zero Dark Shading!) */}
+      {/* Top Apple Music iOS 26 Stage Header — Guaranteed Uncrushed Title + Only 2 Clear Glass Icons */}
       {!ambientClean && (
         <header
-          className="relative z-20 flex flex-col gap-2.5 px-4 sm:px-6 pb-2.5 bg-gradient-to-b from-black/28 via-black/10 to-transparent text-white"
-          style={{ paddingTop: "calc(env(safe-area-inset-top) + 10px)" }}
+          className="relative z-20 flex flex-col gap-2.5 px-5 sm:px-7 pb-2 bg-gradient-to-b from-black/32 via-black/10 to-transparent text-white"
+          style={{ paddingTop: "calc(env(safe-area-inset-top) + 8px)" }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {/* Apple Sheet Grabber */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("light");
+              onClose();
+            }}
+            aria-label="Dismiss Stage"
+            className="mx-auto w-10 h-1 rounded-full bg-white/28 hover:bg-white/45 transition cursor-pointer border-0"
+          />
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
               <div
-                className="h-11 w-11 rounded-2xl overflow-hidden border border-white/35 flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.38)]"
+                className="h-12 w-12 rounded-[14px] overflow-hidden border border-white/20 flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.42)]"
                 style={{ background: !coverUrl ? gradient : undefined }}
               >
-                {coverUrl ? <img src={coverUrl} alt="" className="h-full w-full object-cover" /> : <Music size={17} className="text-white/80" />}
+                {coverUrl ? <img src={coverUrl} alt="" className="h-full w-full object-cover" /> : <Music size={18} className="text-white/80" />}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-bold text-white truncate drop-shadow-sm">{title}</div>
-                <div className="text-[11.5px] text-white/65 truncate">
-                  {artist !== "—" ? artist : lyricsData?.synced ? "Synced Lyrics" : "Stage Mode"}
+                <div className="text-[16px] font-bold text-white truncate tracking-tight leading-snug">{title}</div>
+                <div className="text-[12.5px] text-white/60 truncate leading-snug">
+                  {artist !== "—" ? artist : lyricsData?.synced ? "Synced Lyrics" : KARAOKE_SKINS.find((s) => s.key === skin)?.label ?? "Stage"}
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic("selection");
-                  setStylesOpen((v) => !v);
-                  setToolsOpen(false);
-                }}
-                className={`lg-morph-pill h-9 px-3 text-[11.5px] font-semibold ${stylesOpen ? "is-active" : ""}`}
-                title="14 Viral Stage Themes"
-              >
-                <Palette size={13} />
-                <span className="max-w-[78px] truncate">{KARAOKE_SKINS.find((s) => s.key === skin)?.label ?? "Theme"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic("selection");
-                  setScrollLyricsMode((v) => !v);
-                }}
-                className={`lg-morph-pill h-9 w-9 justify-center p-0 ${isScrollRiverActive ? "is-active" : ""}`}
-                title="Scrollable Tap-to-Seek Lyrics"
-              >
-                <ListMusic size={15} />
-              </button>
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1313,32 +1303,10 @@ export function NovaKaraokeStage({
                   setToolsOpen((o) => !o);
                   setStylesOpen(false);
                 }}
-                className={`lg-morph-pill h-9 px-2.5 text-[11.5px] font-semibold ${
-                  toolsOpen || micArmed ? "is-active" : ""
-                }`}
-                title="Lyrics, Sound EQ & Mic Tools"
+                className={`lg-morph-pill h-9 w-9 justify-center p-0 ${toolsOpen || micArmed ? "is-active" : ""}`}
+                title="Lyrics, Sound EQ & Sing Mic"
               >
-                <Sparkles size={13} />
-                <span className="hidden xs:inline sm:inline">Tools</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic("light");
-                  setAmbientClean(true);
-                }}
-                title="Isolate Lyrics (Zen Focus)"
-                className="lg-morph-pill h-9 w-9 justify-center p-0"
-              >
-                <EyeOff size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
-                className="hidden sm:inline-flex lg-morph-pill h-9 w-9 justify-center p-0"
-              >
-                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                <MoreHorizontal size={17} />
               </button>
               <button
                 type="button"
@@ -1349,50 +1317,10 @@ export function NovaKaraokeStage({
                 title="Close Stage"
                 className="lg-morph-pill h-9 w-9 justify-center p-0"
               >
-                <X size={16} />
+                <X size={17} />
               </button>
             </div>
           </div>
-
-          {/* Morph-Expanding Floating Crystal Liquid Glass 14-Theme Visual Gallery */}
-          {stylesOpen && (
-            <div className="lg-morph-popover p-3 max-h-[46vh] overflow-y-auto no-scrollbar">
-              <div className="flex items-center justify-between px-1 pb-2">
-                <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/75">
-                  Stage Themes ({KARAOKE_SKINS.length})
-                </span>
-                <span className="text-[10.5px] text-white/55">Tap any theme</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                {KARAOKE_SKINS.map((s) => {
-                  const active = skin === s.key;
-                  return (
-                    <button
-                      key={s.key}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic("selection");
-                        setSkin(s.key);
-                        setStylesOpen(false);
-                      }}
-                      className={`lg-morph-pill rounded-[18px] h-auto px-3 py-2.5 flex items-center gap-2.5 text-left ${
-                        active ? "is-active" : ""
-                      }`}
-                    >
-                      <span
-                        className="h-7 w-7 rounded-full shrink-0 border border-white/55 shadow-inner"
-                        style={{ background: s.swatch }}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[12px] font-bold text-white truncate">{s.label}</span>
-                        <span className="block text-[10px] text-white/65 truncate">{s.desc}</span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </header>
       )}
 
@@ -1540,17 +1468,14 @@ export function NovaKaraokeStage({
             )}
           </div>
         ) : skin === "chrome_y2k" ? (
-          /* Chrome Y2K — Viral Metallic Liquid Chrome Typography + Beat Stomp */
-          <div className="w-full max-w-5xl flex flex-col items-center text-center space-y-6 px-3">
-            <div className="lg-morph-pill h-7 px-3.5 text-[10px] font-mono uppercase tracking-[0.26em] text-fuchsia-100/90">
-              ✦ CHROME · {String(Math.max(1, syncView.idx + 1)).padStart(2, "0")} ✦
-            </div>
+          /* Chrome Y2K — Pure Editorial Metallic Liquid Chrome Typography + Beat Stomp */
+          <div className="w-full max-w-5xl flex flex-col items-center text-center space-y-7 px-4">
             {syncView.prev1 && (
               <button
                 type="button"
                 dir="auto"
                 onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
-                className="text-sm sm:text-lg font-mono uppercase tracking-widest text-slate-300/35 hover:text-white/75 bg-transparent border-0 cursor-pointer max-w-2xl truncate"
+                className="text-base sm:text-xl font-semibold tracking-wide text-slate-200/32 hover:text-white/75 bg-transparent border-0 cursor-pointer max-w-2xl"
               >
                 {syncView.prev1.text}
               </button>
@@ -1558,11 +1483,11 @@ export function NovaKaraokeStage({
             <div
               key={`y2k-${syncView.idx}-${syncView.cur}`}
               dir="auto"
-              style={{ transform: `scale(${(1 + lowEnergy * 0.075).toFixed(3)})` }}
-              className={`ks-chrome-text ks-poster-slam font-black uppercase tracking-[-0.03em] leading-[1.02] transition-transform duration-100 ${
+              style={{ transform: `scale(${(1 + lowEnergy * 0.065).toFixed(3)})` }}
+              className={`ks-chrome-text ks-poster-slam font-black uppercase tracking-[-0.03em] leading-[1.04] transition-transform duration-100 ${
                 isArabicText(syncView.cur ?? title)
                   ? "ks-arabic-script text-4xl sm:text-6xl leading-[1.85]"
-                  : "text-4xl sm:text-7xl md:text-[86px] italic"
+                  : "text-[38px] sm:text-7xl md:text-[88px] italic"
               }`}
             >
               {syncView.cur ?? title}
@@ -1572,7 +1497,7 @@ export function NovaKaraokeStage({
                 type="button"
                 dir="auto"
                 onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
-                className="text-base sm:text-xl font-bold tracking-wide text-fuchsia-200/50 hover:text-white bg-transparent border-0 cursor-pointer max-w-2xl"
+                className="text-lg sm:text-2xl font-semibold tracking-wide text-fuchsia-100/45 hover:text-white bg-transparent border-0 cursor-pointer max-w-2xl"
               >
                 {syncView.next1.text}
               </button>
@@ -1703,16 +1628,16 @@ export function NovaKaraokeStage({
           </div>
         ) : skin === "tokyo_rain" ? (
           /* Tokyo Rain — Viral Lo-Fi Raindrop Window + Neon City Reflections */
-          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-3">
-            <div className="lg-morph-pill h-7 px-3.5 text-[10.5px] font-mono tracking-[0.22em] text-sky-100/90">
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-4">
+            <span className="text-[11px] font-mono tracking-[0.28em] text-sky-200/55 uppercase">
               東京 · {nowClock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-            </div>
+            </span>
             {syncView.prev1 && (
               <button
                 type="button"
                 dir="auto"
                 onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
-                className="text-base sm:text-xl text-sky-100/38 hover:text-white/80 bg-transparent border-0 cursor-pointer"
+                className="text-base sm:text-xl text-sky-100/36 hover:text-white/80 bg-transparent border-0 cursor-pointer"
               >
                 {syncView.prev1.text}
               </button>
@@ -1720,10 +1645,10 @@ export function NovaKaraokeStage({
             <div
               key={`rain-${syncView.idx}-${syncView.cur}`}
               dir="auto"
-              className={`ks-cinema-breathe font-bold text-white drop-shadow-[0_0_28px_rgba(56,189,248,0.52)] ${
+              className={`ks-cinema-breathe font-bold text-white drop-shadow-[0_0_28px_rgba(56,189,248,0.48)] ${
                 isArabicText(syncView.cur ?? title)
                   ? "ks-arabic-script text-4xl sm:text-6xl leading-[1.85]"
-                  : "text-3xl sm:text-5xl md:text-6xl tracking-tight leading-[1.18]"
+                  : "text-[34px] sm:text-5xl md:text-6xl tracking-tight leading-[1.16]"
               }`}
             >
               {syncView.cur ?? title}
@@ -2379,13 +2304,59 @@ export function NovaKaraokeStage({
         )}
       </main>
 
-      {/* Bottom Luminous Crystal Liquid Glass Stage Deck (Zero Dark Shading!) */}
+      {/* Bottom Authentic Apple Music iOS 26 Stage Deck */}
       {!ambientClean && (
         <footer
-          className="relative z-20 bg-gradient-to-t from-black/38 via-black/14 to-transparent px-4 sm:px-6 pt-2 space-y-3 text-white"
-          style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 14px)" }}
+          className="relative z-20 bg-gradient-to-t from-black/52 via-black/18 to-transparent px-5 sm:px-8 pt-1 space-y-3 text-white"
+          style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }}
         >
-          {/* Morph-Expanding Floating Crystal Liquid Glass Tools Card */}
+          {/* Floating Upward-Expanding Clear Liquid Glass 14-Theme Gallery */}
+          {stylesOpen && (
+            <div className="lg-morph-popover p-3 max-h-[42vh] overflow-y-auto no-scrollbar">
+              <div className="flex items-center justify-between px-1 pb-2">
+                <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/70">
+                  Stage Themes ({KARAOKE_SKINS.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStylesOpen(false)}
+                  className="text-[11px] font-semibold text-white/55 hover:text-white cursor-pointer bg-transparent border-0"
+                >
+                  Done
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                {KARAOKE_SKINS.map((s) => {
+                  const active = skin === s.key;
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        setSkin(s.key);
+                        setStylesOpen(false);
+                      }}
+                      className={`lg-morph-pill rounded-[16px] h-auto px-2.5 py-2 flex items-center gap-2.5 text-left ${
+                        active ? "is-active" : ""
+                      }`}
+                    >
+                      <span
+                        className="h-6 w-6 rounded-full shrink-0 border border-white/40"
+                        style={{ background: s.swatch }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12px] font-bold text-white truncate">{s.label}</span>
+                        <span className="block text-[10px] text-white/55 truncate">{s.desc}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Morph-Expanding Floating Clear Liquid Glass Tools Card */}
           {toolsOpen && (
             <div className="lg-morph-popover p-3 space-y-2.5">
               <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar">
@@ -2393,7 +2364,7 @@ export function NovaKaraokeStage({
                   type="button"
                   onClick={() => void toggleMicArm()}
                   className={`shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold ${
-                    micArmed ? "border-emerald-300/75 bg-emerald-400/25 text-emerald-50" : ""
+                    micArmed ? "is-active text-emerald-100" : ""
                   }`}
                 >
                   {micArmed ? <Mic size={13} /> : <MicOff size={13} />}
@@ -2402,7 +2373,7 @@ export function NovaKaraokeStage({
 
                 {micArmed && (
                   <>
-                    <div className="shrink-0 flex items-center gap-2 rounded-full border border-white/28 bg-white/[0.12] px-2.5 py-1">
+                    <div className="shrink-0 flex items-center gap-2 rounded-full border border-white/18 bg-white/[0.06] px-2.5 py-1">
                       <div className="w-16 h-1.5 rounded-full bg-white/15 overflow-hidden">
                         <div
                           className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-rose-400 transition-all duration-75"
@@ -2417,7 +2388,7 @@ export function NovaKaraokeStage({
                       type="button"
                       onClick={toggleMicRecord}
                       className={`shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold ${
-                        micRecording ? "border-rose-300/80 bg-rose-500/35 text-rose-50 animate-pulse" : ""
+                        micRecording ? "is-active text-rose-100 animate-pulse" : ""
                       }`}
                     >
                       {micRecording ? <Square size={11} /> : <Sparkles size={12} />}
@@ -2428,15 +2399,15 @@ export function NovaKaraokeStage({
 
                 {activeTid && (
                   <>
-                    <div className="shrink-0 inline-flex items-center rounded-full border border-white/28 bg-white/[0.12] text-[10.5px] font-mono overflow-hidden">
-                      <button type="button" onClick={() => void adjustOffset(-0.5)} className="px-2.5 py-1.5 hover:bg-white/15 cursor-pointer">
+                    <div className="shrink-0 inline-flex items-center rounded-full border border-white/16 bg-white/[0.05] text-[10.5px] font-mono overflow-hidden">
+                      <button type="button" onClick={() => void adjustOffset(-0.5)} className="px-2.5 py-1.5 hover:bg-white/10 cursor-pointer">
                         -0.5s
                       </button>
-                      <button type="button" onClick={() => void adjustOffset(0, true)} className="px-2 py-1.5 border-x border-white/20 text-sky-100 hover:bg-white/15 cursor-pointer">
+                      <button type="button" onClick={() => void adjustOffset(0, true)} className="px-2 py-1.5 border-x border-white/14 text-sky-200 hover:bg-white/10 cursor-pointer">
                         <RotateCcw size={10} className="inline mr-1" />
                         {(lyricsData?.offset_s ?? 0) === 0 ? "0s" : `${(lyricsData?.offset_s ?? 0) > 0 ? "+" : ""}${lyricsData?.offset_s}s`}
                       </button>
-                      <button type="button" onClick={() => void adjustOffset(0.5)} className="px-2.5 py-1.5 hover:bg-white/15 cursor-pointer">
+                      <button type="button" onClick={() => void adjustOffset(0.5)} className="px-2.5 py-1.5 hover:bg-white/10 cursor-pointer">
                         +0.5s
                       </button>
                     </div>
@@ -2456,10 +2427,17 @@ export function NovaKaraokeStage({
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="hidden sm:inline-flex shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold"
+                >
+                  {isFullscreen ? "Exit Full" : "Fullscreen"}
+                </button>
               </div>
 
               {micTakeUrl && (
-                <div className="flex items-center gap-2 rounded-full border border-white/30 bg-white/[0.12] px-3 py-1">
+                <div className="flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-3 py-1">
                   <audio controls src={micTakeUrl} className="h-6 flex-1 min-w-0" />
                   <a
                     href={micTakeUrl}
@@ -2485,7 +2463,7 @@ export function NovaKaraokeStage({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={`Search lyrics (${title})`}
-                    className="flex-1 rounded-full border border-white/35 bg-white/[0.12] px-3.5 py-2 text-xs text-white placeholder:text-white/55 focus:outline-none focus:border-white/75"
+                    className="flex-1 rounded-full border border-white/24 bg-white/[0.06] px-3.5 py-2 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-white/55"
                   />
                   <button type="submit" className="lg-morph-pill is-active h-9 px-4 text-xs font-semibold">
                     <RefreshCw size={12} /> Match
@@ -2511,109 +2489,169 @@ export function NovaKaraokeStage({
             </div>
           )}
 
-          {/* Row 1: Full-Width Apple Scrubber */}
-          <div className="flex items-center gap-3">
-            <span className="font-mono text-[11.5px] text-white/65 num w-10">{formatMusicTime(smoothElapsed)}</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={0.2}
-              disabled={!speaker?.loaded || dur <= 0}
-              value={pct}
-              onChange={(e) => {
-                if (dur > 0) music.seekTo((Number(e.target.value) / 100) * dur);
-              }}
-              className="flex-1 accent-white cursor-pointer"
-            />
-            <span className="font-mono text-[11.5px] text-white/65 num w-10 text-right">{formatMusicTime(dur)}</span>
-          </div>
+          {/* Row 1: Silky Apple Music Expanding Touch-Drag Scrubber */}
+          <AppleMusicScrubber
+            value={smoothElapsed}
+            max={dur}
+            disabled={dur <= 0}
+            fillClassName="bg-white/92"
+            leftLabel={formatMusicTime(smoothElapsed)}
+            rightLabel={dur > 0 ? `-${formatMusicTime(Math.max(0, dur - smoothElapsed))}` : "0:00"}
+            formatPreview={(sec) => formatMusicTime(sec)}
+            onChangeLive={(sec) => {
+              lastPollRef.current = { tid: activeTid ?? null, elapsed: sec, ts: performance.now() };
+              setSmoothElapsed(sec);
+            }}
+            onCommit={(sec) => {
+              lastPollRef.current = { tid: activeTid ?? null, elapsed: sec, ts: performance.now() };
+              setSmoothElapsed(sec);
+              if (!speaker?.loaded && music.activeTracks.length > 0) {
+                void music.playTrackIndex(Math.max(0, music.trackIdx)).then(() => {
+                  window.setTimeout(() => music.seekTo(sec), 250);
+                });
+              } else {
+                music.seekTo(sec);
+              }
+            }}
+          />
 
-          {/* Row 2: Centered Apple Music Transport + 1-Tap Vocal Cut Sing Pill */}
-          <div className="flex items-center justify-between gap-2">
+          {/* Row 2: Perfectly Symmetric Apple Music Transport */}
+          <div className="flex items-center justify-between max-w-md mx-auto">
             <button
               type="button"
-              onClick={() => music.changeEq(music.eqMode === "karaoke_cut" ? "flat" : "karaoke_cut")}
-              className={`ios26-glass-pill h-9 px-3 text-[11.5px] font-semibold shrink-0 ${
+              onClick={() => {
+                triggerHaptic("selection");
+                music.toggleShuffle();
+              }}
+              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 ${music.shuffleOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
+              title="Shuffle"
+            >
+              <Shuffle size={18} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                music.playPrev();
+              }}
+              disabled={music.activeTracks.length === 0}
+              className="p-2.5 rounded-full text-white/92 hover:text-white cursor-pointer transition active:scale-90 disabled:opacity-35"
+              title="Previous"
+            >
+              <SkipBack size={26} fill="currentColor" />
+            </button>
+
+            <button
+              type="button"
+              disabled={!streamActive || music.busy}
+              onClick={() => {
+                triggerHaptic("medium");
+                void music.togglePlayPause();
+              }}
+              className="flex h-15 w-15 items-center justify-center rounded-full bg-white text-black shadow-[0_8px_28px_rgba(255,255,255,0.28)] active:scale-92 transition cursor-pointer disabled:opacity-40"
+              title={isPlaying ? "Pause" : "Play"}
+            >
+              {isPlaying ? <Pause size={26} fill="currentColor" /> : <Play size={26} fill="currentColor" style={{ marginLeft: 3 }} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                music.playNext();
+              }}
+              disabled={music.activeTracks.length === 0}
+              className="p-2.5 rounded-full text-white/92 hover:text-white cursor-pointer transition active:scale-90 disabled:opacity-35"
+              title="Next"
+            >
+              <SkipForward size={26} fill="currentColor" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                music.toggleRepeat();
+              }}
+              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 ${music.repeatOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
+              title="Repeat"
+            >
+              <Repeat size={18} />
+            </button>
+          </div>
+
+          {/* Row 3: Sleek Apple Music Volume Bar */}
+          <div className="flex items-center gap-3 max-w-md mx-auto">
+            <button
+              type="button"
+              onClick={() => music.changeVolume(music.volume === 0 ? lastVolRef.current || 80 : 0)}
+              className="text-white/65 hover:text-white cursor-pointer shrink-0"
+              title={music.volume === 0 ? "Unmute" : "Mute"}
+            >
+              <DynamicSpeakerIcon volume={music.volume} muted={music.volume === 0} size={15} />
+            </button>
+            <AppleMusicScrubber
+              value={music.volume}
+              max={100}
+              fillClassName="bg-white/85"
+              onChangeLive={(v) => music.changeVolume(Math.round(v))}
+              onCommit={(v) => music.changeVolume(Math.round(v))}
+              className="flex-1"
+            />
+            <span className="font-mono text-[11px] text-white/52 num w-8 text-right">{music.volume}%</span>
+          </div>
+
+          {/* Row 4: Apple Music Minimalist Bottom Utility Bar (Themes · Scroll Lyrics · Sing · Zen) */}
+          <div className="flex items-center justify-between gap-2 max-w-md mx-auto pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                setStylesOpen((v) => !v);
+                setToolsOpen(false);
+              }}
+              className={`lg-morph-pill flex-1 justify-center h-9 px-3 text-[11.5px] font-semibold ${stylesOpen ? "is-active" : ""}`}
+              title="Choose Stage Theme"
+            >
+              <Palette size={14} className="shrink-0" />
+              <span className="truncate">{KARAOKE_SKINS.find((s) => s.key === skin)?.label ?? "Theme"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                setScrollLyricsMode((v) => !v);
+              }}
+              className={`lg-morph-pill h-9 px-3.5 text-[11.5px] font-semibold shrink-0 ${isScrollRiverActive ? "is-active" : ""}`}
+              title="Scrollable Tap-to-Seek Lyrics"
+            >
+              <ListMusic size={14} /> Lyrics
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                music.changeEq(music.eqMode === "karaoke_cut" ? "flat" : "karaoke_cut");
+              }}
+              className={`lg-morph-pill h-9 px-3.5 text-[11.5px] font-semibold shrink-0 ${
                 music.eqMode === "karaoke_cut" ? "is-active" : ""
               }`}
               title="Toggle Karaoke Vocal Cut"
             >
-              <Mic size={13} /> {music.eqMode === "karaoke_cut" ? "Sing ON" : "Sing"}
+              <Mic size={14} /> Sing
             </button>
-
-            <div className="flex items-center justify-center gap-4">
-              <button
-                type="button"
-                onClick={music.playPrev}
-                disabled={music.activeTracks.length === 0}
-                className="p-2.5 rounded-full text-white/90 hover:text-white cursor-pointer transition active:scale-90 disabled:opacity-35"
-                title="Previous"
-              >
-                <SkipBack size={22} fill="currentColor" />
-              </button>
-              <button
-                type="button"
-                disabled={!streamActive || music.busy}
-                onClick={() => void music.togglePlayPause()}
-                className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-black shadow-[0_8px_30px_rgba(255,255,255,0.34)] hover:scale-105 active:scale-92 transition cursor-pointer disabled:opacity-40"
-                title={isPlaying ? "Pause" : "Play"}
-              >
-                {isPlaying ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" style={{ marginLeft: 2 }} />}
-              </button>
-              <button
-                type="button"
-                onClick={music.playNext}
-                disabled={music.activeTracks.length === 0}
-                className="p-2.5 rounded-full text-white/90 hover:text-white cursor-pointer transition active:scale-90 disabled:opacity-35"
-                title="Next"
-              >
-                <SkipForward size={22} fill="currentColor" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={music.toggleShuffle}
-                className={`p-2 rounded-full cursor-pointer transition active:scale-90 ${music.shuffleOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
-                title="Shuffle"
-              >
-                <Shuffle size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={music.toggleRepeat}
-                className={`p-2 rounded-full cursor-pointer transition active:scale-90 ${music.repeatOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
-                title="Repeat"
-              >
-                <Repeat size={16} />
-              </button>
-            </div>
-          </div>
-
-          {/* Row 3: Full-Width Apple Volume Bar */}
-          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => music.changeVolume(music.volume === 0 ? lastVolRef.current || 80 : 0)}
-              className="text-white/75 hover:text-white cursor-pointer shrink-0"
-              title={music.volume === 0 ? "Unmute" : "Mute"}
+              onClick={() => {
+                triggerHaptic("light");
+                setAmbientClean(true);
+              }}
+              className="lg-morph-pill h-9 w-9 justify-center p-0 shrink-0"
+              title="Isolate Lyrics (Zen Focus)"
             >
-              <DynamicSpeakerIcon volume={music.volume} muted={music.volume === 0} size={17} />
+              <EyeOff size={15} />
             </button>
-            <div className="fmp-panel-vol-wrap flex-1">
-              <div className="fmp-panel-vol-fill" style={{ width: `${music.volume}%` }} />
-              <input
-                type="range"
-                className="fmp-panel-vol-slider"
-                min={0}
-                max={100}
-                value={music.volume}
-                onChange={(e) => music.changeVolume(Number(e.target.value))}
-              />
-            </div>
-            <span className="font-mono text-[11.5px] text-white/60 num w-9 text-right">{music.volume}%</span>
           </div>
         </footer>
       )}

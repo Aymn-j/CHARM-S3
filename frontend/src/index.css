@@ -679,18 +679,18 @@ body {
   width: min(352px, calc(100vw - 24px));
   max-height: calc(100dvh - 88px);
   overflow-y: auto;
-  background: rgba(11, 10, 15, 0.96);
-  backdrop-filter: blur(48px) saturate(190%);
-  -webkit-backdrop-filter: blur(48px) saturate(190%);
-  border: 1px solid var(--border);
-  border-top-color: var(--specular);
-  border-radius: 22px;
+  background: rgba(12, 16, 28, 0.72);
+  backdrop-filter: blur(38px) saturate(200%);
+  -webkit-backdrop-filter: blur(38px) saturate(200%);
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  border-top-color: rgba(255, 255, 255, 0.36);
+  border-radius: 26px;
   padding: 14px;
-  box-shadow: 0 24px 68px rgba(0, 0, 0, 0.85), 0 0 0 0.5px var(--specular-soft) inset;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: ccDropIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: ccDropIn 240ms cubic-bezier(0.22, 1.24, 0.36, 1) forwards;
 }
 @keyframes ccDropIn {
   from { opacity: 0; transform: scale(0.94) translateY(-6px); }
@@ -977,11 +977,11 @@ body {
 
 /* ─── NOVA OS V51 Music Deck Panel Styles (Harmonized with Active Theme) ─── */
 .nova-music-panel {
-  --nv-surface: rgba(255, 255, 255, 0.055);
-  --nv-surface-2: rgba(255, 255, 255, 0.09);
-  --nv-surface-3: rgba(255, 255, 255, 0.13);
-  --nv-border: var(--border);
-  --nv-border-soft: var(--border-soft);
+  --nv-surface: rgba(255, 255, 255, 0.042);
+  --nv-surface-2: rgba(255, 255, 255, 0.065);
+  --nv-surface-3: rgba(255, 255, 255, 0.11);
+  --nv-border: rgba(255, 255, 255, 0.14);
+  --nv-border-soft: rgba(255, 255, 255, 0.08);
   --nv-text: var(--text);
   --nv-text-2: var(--text-2);
   --nv-text-3: var(--text-3);
@@ -992,18 +992,15 @@ body {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--surface);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--border);
-  border-top-color: var(--specular);
-  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.042);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  border-top-color: rgba(255, 255, 255, 0.28);
+  border-radius: 26px;
   color: var(--text);
   overflow: hidden;
-  box-shadow:
-    0 0 0 0.5px var(--specular-soft) inset,
-    0 20px 52px rgba(0, 0, 0, 0.52),
-    0 4px 16px rgba(0, 0, 0, 0.30);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.30);
 }
 
 .nv-panel-header {
@@ -1309,13 +1306,14 @@ body {
   max-height: 280px;
   overflow-y: auto;
   z-index: 80;
-  background: rgba(14, 15, 22, 0.96);
-  backdrop-filter: blur(26px) saturate(180%);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  border: 1px solid rgba(var(--accent-rgb), 0.42);
-  border-radius: 14px;
-  padding: 10px 11px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
+  background: rgba(12, 16, 28, 0.76);
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  border-top-color: rgba(255, 255, 255, 0.40);
+  border-radius: 22px;
+  padding: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.56);
 }
 .nv-eq-divider {
   width: 1px;
@@ -1391,13 +1389,13 @@ body {
   max-height: 195px;
   overflow-y: auto;
   z-index: 60;
-  background: rgba(16, 16, 22, 0.94);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid rgba(var(--accent-rgb), 0.34);
-  border-radius: 8px;
-  padding: 4px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  background: rgba(12, 16, 28, 0.78);
+  backdrop-filter: blur(34px) saturate(200%);
+  -webkit-backdrop-filter: blur(34px) saturate(200%);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  border-radius: 16px;
+  padding: 5px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.52);
 }
 .nv-pl-pick-opt {
   display: block;

@@ -471,7 +471,8 @@ final class CharmStudioRouter: @unchecked Sendable {
         // LAN Audio Relay routes for ESP32-S3 wireless playback (port 4020, zero ESP32 storage!)
         if req.path.hasPrefix("/esp-stream/music/") {
             let tid = String(req.path.dropFirst("/esp-stream/music/".count)).removingPercentEncoding ?? ""
-            if let (data, mime) = PhoneMusicVault.shared.espStreamData(tid: tid) {
+            let seekS = Double(req.query["seek"] ?? "0") ?? 0.0
+            if let (data, mime) = PhoneMusicVault.shared.espStreamData(tid: tid, startSeconds: seekS) {
                 return .bytes(data, contentType: mime)
             }
             return .text("Track not found", status: 404)
@@ -997,8 +998,28 @@ final class CharmStudioRouter: @unchecked Sendable {
             return .json(["speaker": activeSpeakerStatusJSON()])
         }
         if path == "/api/speaker/seek" {
-            if let pos = jsonBody["pos_s"] as? Double { PhoneMusicVault.shared.seek(to: pos) }
-            return .json(["speaker": PhoneMusicVault.shared.speakerStatusJSON()])
+            let pos = (jsonBody["pos_s"] as? NSNumber)?.doubleValue ?? 0.0
+            lock.lock()
+            let espOn = espSpeakerStreaming
+            let tid = espLastTrackId
+            let title = espLastTitle
+            let artist = espLastArtist
+            let durS = espLastDurationS
+            lock.unlock()
+            if espOn && !tid.isEmpty, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
+                let clamped = durS > 0 ? max(0.0, min(durS - 0.5, pos)) : max(0.0, pos)
+                let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
+                let seekParam = String(format: "%.2f", clamped)
+                let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)?seek=\(seekParam)"
+                CharmLocalHTTPServer.shared.ensureLanAudioRelayReady()
+                _ = try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
+                lock.lock()
+                espPlayStartDate = Date().addingTimeInterval(-clamped)
+                lock.unlock()
+            } else {
+                PhoneMusicVault.shared.seek(to: pos)
+            }
+            return .json(["speaker": activeSpeakerStatusJSON()])
         }
         if path == "/api/speaker/volume" {
             if let v = jsonBody["volume"] as? Int {

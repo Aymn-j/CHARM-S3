@@ -317,16 +317,8 @@ export function ViewfinderTab({
       {/* ════════════════════════════════════════════════════════════════════════
           MOBILE APPLE iOS 26 CAMERA VIEW (1-Screen Full-Bleed, Zero Scroll Clutter)
           ════════════════════════════════════════════════════════════════════════ */}
-      <div className="md:hidden flex flex-col flex-1 min-h-0">
-        <div
-          className="relative rounded-[30px] overflow-hidden bg-[#04050a] border border-white/16 border-t-white/30 shadow-[0_24px_60px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.22)] flex flex-col"
-          style={{
-            height: status?.ios_native
-              ? "calc(100dvh - 184px - env(safe-area-inset-top) - env(safe-area-inset-bottom))"
-              : "calc(100dvh - 196px)",
-            minHeight: "450px",
-          }}
-        >
+      <div className="md:hidden flex flex-col flex-1 min-h-0 h-full">
+        <div className="relative flex-1 min-h-0 rounded-[32px] overflow-hidden bg-[#030409] border border-white/12 border-t-white/24 shadow-[0_20px_54px_rgba(0,0,0,0.62)] flex flex-col">
           {/* Full-Bleed Live Optical Viewport */}
           <div
             onClick={(e) => {
