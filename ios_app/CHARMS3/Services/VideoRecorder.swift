@@ -31,7 +31,9 @@ actor NativeVideoRecorder {
             AVVideoWidthKey: w,
             AVVideoHeightKey: h,
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 2_400_000,
+                AVVideoAverageBitRateKey: 2_800_000,
+                AVVideoExpectedSourceFrameRateKey: 20,
+                AVVideoMaxKeyFrameIntervalKey: 20,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
             ]
         ]

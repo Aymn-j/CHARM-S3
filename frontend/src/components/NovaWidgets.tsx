@@ -80,7 +80,7 @@ export function NovaSlider({
   const [dragging, setDragging] = useState(false);
   const span = Math.max(1e-6, max - min);
   const pct = Math.max(0, Math.min(100, ((value - min) / span) * 100));
-  const thumbW = compact ? 24 : 28;
+  const thumbW = compact ? 28 : 32;
   const thumbX = `calc(${pct}% + ${(0.5 - pct / 100) * thumbW}px)`;
   const hasCenterZero = min < 0 && max > 0;
   const zeroPct = hasCenterZero ? Math.max(0, Math.min(100, ((0 - min) / span) * 100)) : 0;

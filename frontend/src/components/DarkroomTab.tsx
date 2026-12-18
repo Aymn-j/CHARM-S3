@@ -3,6 +3,7 @@ import { BarChart2, Columns, Download, Focus, Grid, Image as ImageIcon, Mic, Pla
 import { api } from "../lib/api";
 import { processRawFileOnDevice } from "../lib/phoneIsp";
 import type { AiQuality, AspectRatio, EditParams, FrameStyle, PhotoItem } from "../lib/types";
+import { ApplePhotosVideoPlayer } from "./ApplePhotosVideoPlayer";
 import { FilmDial } from "./FilmDial";
 import { NovaSlider } from "./NovaWidgets";
 
@@ -447,14 +448,11 @@ export function DarkroomTab({
                   }
                 />
                 {(selectedPhoto.mode === "video" || selectedPhoto.mode === "timelapse") && !showOrig && !compareSplit && (
-                  <video
+                  <ApplePhotosVideoPlayer
                     key={`${selectedPhoto.id}_${imgVer}`}
                     src={api.fileUrl(selectedPhoto.id, "live_mp4", imgVer)}
                     poster={api.fileUrl(selectedPhoto.id, "rendered", imgVer)}
-                    controls
-                    playsInline
                     loop={selectedPhoto.mode === "timelapse"}
-                    className="w-full h-full object-contain bg-black"
                   />
                 )}
                 {compareSplit && !showOrig && !(playingLive && selectedPhoto.has_live) && (

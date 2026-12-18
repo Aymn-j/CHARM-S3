@@ -4,6 +4,7 @@ import { BellRing, Lock, Mic, PhoneCall, PhoneOff, Radio, Unlock, Volume2, X } f
 import { api } from "../lib/api";
 import { triggerHaptic } from "../lib/haptics";
 import type { StatusResp } from "../lib/types";
+import { LiquidGlassSegment } from "./LiquidGlassSegment";
 
 interface IntercomSheetProps {
   open: boolean;
@@ -513,36 +514,19 @@ export function IntercomSheet({
         <div className="rounded-[22px] bg-white/[0.06] border border-white/14 border-t-white/26 px-4 py-3 space-y-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold text-white/90">ESP32 Button</span>
-            <div className="ios26-sliding-seg grid-cols-2 w-[212px] p-[3px]">
-              <span
-                className={`ios26-sliding-thumb ${buttonMode ? "is-emerald" : ""}`}
-                style={{
-                  width: "calc(50% - 3px)",
-                  transform: `translate3d(${buttonMode ? "100%" : "0%"}, 0, 0)`,
-                }}
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                disabled={btnModeBusy || !canCall}
-                onClick={() => void handleToggleButtonMode(false)}
-                className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
-                  !buttonMode ? "text-white" : "text-white/55"
-                }`}
-              >
-                2× Tap Call
-              </button>
-              <button
-                type="button"
-                disabled={btnModeBusy || !canCall}
-                onClick={() => void handleToggleButtonMode(true)}
-                className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
-                  buttonMode ? "text-emerald-200" : "text-white/55"
-                }`}
-              >
-                1-Press Call
-              </button>
-            </div>
+            <LiquidGlassSegment
+              className="w-[218px]"
+              tone={buttonMode ? "emerald" : "default"}
+              buttonHeightClass="h-8"
+              textSizeClass="text-[11px]"
+              disabled={btnModeBusy || !canCall}
+              value={buttonMode ? "one" : "two"}
+              options={[
+                { key: "two", label: "2× Tap Call" },
+                { key: "one", label: "1-Press Call", activeClass: "text-emerald-200" },
+              ]}
+              onChange={(k) => void handleToggleButtonMode(k === "one")}
+            />
           </div>
           <p className="text-[11px] text-white/55 leading-snug">
             {buttonMode

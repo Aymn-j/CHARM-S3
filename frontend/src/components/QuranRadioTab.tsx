@@ -36,6 +36,7 @@ import type {
   TrackLyrics,
 } from "../lib/types";
 
+import { LiquidGlassSegment } from "./LiquidGlassSegment";
 import { DynamicSpeakerIcon } from "./NovaWidgets";
 
 const RADIO_EQ_QUICK: { key: SpeakerEqMode; label: string }[] = [
@@ -664,40 +665,25 @@ export function QuranRadioTab({
 
   return (
     <div className="flex flex-col gap-3 flex-1 min-h-0">
-      {/* Mobile Apple iOS 26 Sliding Liquid Glass 3-Way Switcher (zero endless scroll on iPhone!) */}
+      {/* Mobile Apple iOS 26 Draggable Liquid Glass Bubble 3-Way Switcher */}
       <div className="lg:hidden shrink-0">
-        <div className="ios26-sliding-seg grid-cols-3 w-full p-1">
-          <span
-            className={`ios26-sliding-thumb ${mobileQuranTab === "radio" ? "is-emerald" : ""}`}
-            style={{
-              width: "calc((100% - 8px) / 3)",
-              transform: `translate3d(${(mobileQuranTab === "home" ? 0 : mobileQuranTab === "mushaf" ? 1 : 2) * 100}%, 0, 0)`,
-            }}
-            aria-hidden="true"
-          />
-          {(
-            [
-              ["home", "Quran"],
-              ["mushaf", "Read"],
-              ["radio", `Radio (${stations.length})`],
-            ] as const
-          ).map(([k, lbl]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => {
-                setMobileQuranTab(k);
-                if (k === "mushaf") setRightPane("mushaf");
-                if (k === "radio") setRightPane("radio");
-              }}
-              className={`relative z-[2] h-10 rounded-full text-[12.5px] font-semibold transition-colors cursor-pointer ${
-                mobileQuranTab === k ? (k === "radio" ? "text-emerald-200" : "text-white") : "text-white/65"
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
+        <LiquidGlassSegment
+          className="w-full"
+          tone={mobileQuranTab === "radio" ? "emerald" : "default"}
+          buttonHeightClass="h-10"
+          textSizeClass="text-[12.5px]"
+          value={mobileQuranTab}
+          options={[
+            { key: "home", label: "Quran" },
+            { key: "mushaf", label: "Read" },
+            { key: "radio", label: `Radio (${stations.length})`, activeClass: "text-emerald-200" },
+          ]}
+          onChange={(k) => {
+            setMobileQuranTab(k);
+            if (k === "mushaf") setRightPane("mushaf");
+            if (k === "radio") setRightPane("radio");
+          }}
+        />
       </div>
 
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[620px] lg:max-h-[920px] items-stretch pb-28 lg:pb-0">
@@ -798,28 +784,18 @@ export function QuranRadioTab({
           {/* Today / Week / Month Stats Switcher (Sliding Liquid Glass Pill!) */}
           <div className="relative rounded-2xl border border-white/12 bg-black/30 p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="ios26-sliding-seg grid-cols-3 w-[186px] p-[3px]">
-                <span
-                  className="ios26-sliding-thumb"
-                  style={{
-                    width: "calc((100% - 6px) / 3)",
-                    transform: `translate3d(${(habitPeriod === "today" ? 0 : habitPeriod === "week" ? 1 : 2) * 100}%, 0, 0)`,
-                  }}
-                  aria-hidden="true"
-                />
-                {(["today", "week", "month"] as const).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setHabitPeriod(p)}
-                    className={`relative z-[2] h-7 rounded-full text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
-                      habitPeriod === p ? "text-white" : "text-white/60"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
+              <LiquidGlassSegment
+                className="w-[196px]"
+                buttonHeightClass="h-7"
+                textSizeClass="text-[11px]"
+                value={habitPeriod}
+                options={[
+                  { key: "today", label: "Today" },
+                  { key: "week", label: "Week" },
+                  { key: "month", label: "Month" },
+                ]}
+                onChange={setHabitPeriod}
+              />
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"

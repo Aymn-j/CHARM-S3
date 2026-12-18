@@ -216,6 +216,21 @@ export default function App() {
   const upgradingIdsRef = useRef<Set<string>>(new Set());
   const prevSentryCountRef = useRef<number | null>(null);
   const prevIntercomRingSeqRef = useRef<number | null>(null);
+  const irLockUntilRef = useRef<number>(0);
+  const irDebounceRef = useRef<number | null>(null);
+
+  const setIrPwmSmooth = useCallback((nextPwm: number) => {
+    const clamped = Math.max(0, Math.min(255, Math.round(nextPwm)));
+    irLockUntilRef.current = Date.now() + 1500;
+    setIrPwm(clamped);
+    if (irDebounceRef.current !== null) {
+      window.clearTimeout(irDebounceRef.current);
+    }
+    irDebounceRef.current = window.setTimeout(() => {
+      irDebounceRef.current = null;
+      void api.cmd(`IR ${clamped}`).catch(() => {});
+    }, 75);
+  }, []);
 
   const flashToast = useCallback((msg: string, darkroom = false) => {
     setToastState({ msg, darkroom });
@@ -269,7 +284,9 @@ export default function App() {
         playBrowserSentryChime();
       }
       prevIntercomRingSeqRef.current = icRingSeq;
-      if (incoming.telemetry?.ir_pwm !== undefined) setIrPwm(incoming.telemetry.ir_pwm);
+      if (incoming.telemetry?.ir_pwm !== undefined && Date.now() > irLockUntilRef.current) {
+        setIrPwm(incoming.telemetry.ir_pwm);
+      }
       return incoming;
     },
     [flashToast, refreshPhotos],
@@ -712,8 +729,7 @@ export default function App() {
           onChangeVolume={music.changeVolume}
           irPwm={irPwm}
           onChangeIrPwm={(v) => {
-            setIrPwm(v);
-            void sendHwCmd(`IR ${v}`);
+            setIrPwmSmooth(v);
           }}
           hifiPriority={hifiPriority}
           onToggleHifi={() => void toggleHifiPriority()}
@@ -855,7 +871,7 @@ export default function App() {
               busyLecture={busyLecture}
               busyCal={busyCal}
               irPwm={irPwm}
-              setIrPwm={setIrPwm}
+              setIrPwm={setIrPwmSmooth}
               hmirror={hmirror}
               setHmirror={setHmirror}
               vflip={vflip}

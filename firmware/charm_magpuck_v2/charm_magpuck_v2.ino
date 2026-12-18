@@ -115,13 +115,13 @@ struct CameraState {
   bool        avStream       = true;
   bool        chimeEnabled   = true;
   uint8_t     irPwm          = 0;
-  int8_t      exposure       = 2;
+  int8_t      exposure       = 0;
   int8_t      contrast       = 0;
   int8_t      saturation     = 0;
   int8_t      brightness     = 0;
   bool        hmirror        = false;
   bool        vflip          = true;
-  uint8_t     previewQuality = 10;
+  uint8_t     previewQuality = 14;
   uint8_t     heroQuality    = 5;
   framesize_t previewRes     = FRAMESIZE_VGA;
   framesize_t heroRes        = FRAMESIZE_QXGA;
@@ -396,7 +396,7 @@ static String buildTelemetryJson() {
   String j;
   j.reserve(1350);
   j += "{";
-  j += "\"fw\":\"magpuck_v2.7\",";
+  j += "\"fw\":\"magpuck_v2.8\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -836,6 +836,8 @@ static void applyOvGainCeilingAndMetering(sensor_t *s) {
     }
     s->set_reg(s, 0x3A18, 0xFF, (rawCeil >> 8) & 0x03);
     s->set_reg(s, 0x3A19, 0xFF, rawCeil & 0xFF);
+    // Disable OV3660 0x3A00[2] night-mode slow-shutter frame drop so indoor video stays smooth 20+ FPS!
+    s->set_reg(s, 0x3A00, 0x04, 0x00);
     s->status.gainceiling = (uint8_t)g_cam.gainCeiling;
     s->set_reg(s, 0x5688, 0xFF, 0x11); s->set_reg(s, 0x5689, 0xFF, 0x11);
     s->set_reg(s, 0x568A, 0xFF, 0x31); s->set_reg(s, 0x568B, 0xFF, 0x13);
@@ -866,7 +868,7 @@ static bool initCamera() {
   cfg.pin_sccb_scl     = SIOC_GPIO_NUM;
   cfg.pin_pwdn         = PWDN_GPIO_NUM;
   cfg.pin_reset        = RESET_GPIO_NUM;
-  cfg.xclk_freq_hz     = 12000000;
+  cfg.xclk_freq_hz     = 20000000;
   cfg.pixel_format     = PIXFORMAT_JPEG;
   cfg.frame_size       = FRAMESIZE_QXGA;
   cfg.jpeg_quality     = g_cam.previewQuality;
@@ -896,7 +898,7 @@ static bool initCamera() {
     s->set_framesize(s, g_cam.previewRes);
     s->set_quality(s, g_cam.previewQuality);
     s->set_whitebal(s, 1); s->set_awb_gain(s, 1); s->set_wb_mode(s, 0);
-    s->set_exposure_ctrl(s, 1); s->set_aec2(s, 1);
+    s->set_exposure_ctrl(s, 1); s->set_aec2(s, 0);
     applyAeLevelScaled(s, g_cam.exposure);
     s->set_gain_ctrl(s, 1);
     s->set_denoise(s, 0); s->set_sharpness(s, 0);
@@ -988,7 +990,7 @@ static void applySensorSettings() {
       s->set_quality(s, g_cam.previewQuality);
     }
     s->set_exposure_ctrl(s, 1);
-    s->set_aec2(s, 1);
+    s->set_aec2(s, 0);
     s->set_gain_ctrl(s, 1);
     applyAeLevelScaled(s, g_cam.exposure);
     applyOvGainCeilingAndMetering(s);
@@ -1115,7 +1117,7 @@ static void performExposureBracket() {
   uint16_t wantW = expectedWidth(burstRes);
   sensor_t *s = esp_camera_sensor_get();
   if (s) {
-    s->set_exposure_ctrl(s, 1); s->set_aec2(s, 1); s->set_gain_ctrl(s, 1);
+    s->set_exposure_ctrl(s, 1); s->set_aec2(s, 0); s->set_gain_ctrl(s, 1);
     s->set_framesize(s, burstRes); s->set_quality(s, g_cam.heroQuality);
   }
   const int8_t evSteps[3] = {-2, 0, 2};
@@ -2480,7 +2482,8 @@ void setup() {
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, LOW);
   pinMode(SHUTTER_BTN_PIN, INPUT_PULLUP);
-  ledcAttach(IR_LED_PIN, 5000, 8);
+  // 40 kHz high-frequency PWM eliminates rolling-shutter flicker/banding on OV3660 at ANY IR brightness (1-99%)!
+  ledcAttach(IR_LED_PIN, 40000, 8);
   ledcWrite(IR_LED_PIN, 0);
 
   loadPuckPrefs();

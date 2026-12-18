@@ -192,6 +192,7 @@ function LectureGlassPlayer({
 import type { NovaMusicController } from "../hooks/useNovaMusicController";
 import { api } from "../lib/api";
 import type { LectureItem, StatusResp } from "../lib/types";
+import { LiquidGlassSegment } from "./LiquidGlassSegment";
 import type { VizMode } from "./NovaControlCenter";
 import { NovaFmpCard } from "./NovaFmpCard";
 import { NovaMusicPanel } from "./NovaMusicPanel";
@@ -295,70 +296,36 @@ export function AudioTab({
 
   return (
     <div className="flex flex-col gap-3 flex-1 min-h-0">
-      {/* Clean Mobile Apple Sliding Liquid Glass Controls: Music | Voice Notes + Speaker Output + Live Intercom */}
+      {/* Interactive Apple iOS 26 Draggable Liquid Glass Bubble Controls */}
       <div className="md:hidden space-y-2.5 shrink-0">
-        <div className="ios26-sliding-seg grid-cols-2 w-full p-1">
-          <span
-            className="ios26-sliding-thumb"
-            style={{
-              width: "calc(50% - 4px)",
-              transform: `translate3d(${mobileAudioTab === "music" ? "0%" : "100%"}, 0, 0)`,
-            }}
-            aria-hidden="true"
-          />
-          <button
-            type="button"
-            onClick={() => setMobileAudioTab("music")}
-            className={`relative z-[2] h-10 rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer ${
-              mobileAudioTab === "music" ? "text-white" : "text-white/65"
-            }`}
-          >
-            Music
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileAudioTab("voice")}
-            className={`relative z-[2] h-10 rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer ${
-              mobileAudioTab === "voice" ? "text-white" : "text-white/65"
-            }`}
-          >
-            Voice Notes {lectures.length > 0 ? `(${lectures.length})` : ""}
-          </button>
-        </div>
+        <LiquidGlassSegment
+          className="w-full"
+          buttonHeightClass="h-10"
+          textSizeClass="text-[13px]"
+          value={mobileAudioTab}
+          options={[
+            { key: "music", label: "Music" },
+            { key: "voice", label: lectures.length > 0 ? `Voice Notes (${lectures.length})` : "Voice Notes" },
+          ]}
+          onChange={setMobileAudioTab}
+        />
 
         {status?.ios_native && (
-          <div className="flex items-center justify-between gap-2 rounded-full bg-white/[0.06] border border-white/16 border-t-white/30 backdrop-blur-2xl px-4 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.20),0_8px_22px_rgba(0,0,0,0.34)]">
+          <div className="flex items-center justify-between gap-2 rounded-full bg-white/[0.06] border border-white/18 border-t-white/36 backdrop-blur-2xl px-4 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_16px_rgba(0,0,0,0.18)]">
             <span className="text-[13px] font-semibold text-white/85">Speaker Output</span>
-            <div className="ios26-sliding-seg grid-cols-2 w-[196px] p-[3px]">
-              <span
-                className={`ios26-sliding-thumb ${curOutput === "esp" ? "is-emerald" : ""}`}
-                style={{
-                  width: "calc(50% - 3px)",
-                  transform: `translate3d(${curOutput === "iphone" ? "0%" : "100%"}, 0, 0)`,
-                }}
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                disabled={switchingOut}
-                onClick={() => void handleSwitchOutput("iphone")}
-                className={`relative z-[2] h-8 rounded-full text-[12px] font-semibold transition-colors duration-200 cursor-pointer ${
-                  curOutput === "iphone" ? "text-white" : "text-white/65"
-                }`}
-              >
-                iPhone
-              </button>
-              <button
-                type="button"
-                disabled={switchingOut}
-                onClick={() => void handleSwitchOutput("esp")}
-                className={`relative z-[2] h-8 rounded-full text-[12px] font-semibold transition-colors duration-200 cursor-pointer ${
-                  curOutput === "esp" ? "text-emerald-200" : "text-white/65"
-                }`}
-              >
-                ESP32 {status?.connected ? "" : "· Off"}
-              </button>
-            </div>
+            <LiquidGlassSegment
+              className="w-[196px]"
+              tone={curOutput === "esp" ? "emerald" : "default"}
+              buttonHeightClass="h-8"
+              textSizeClass="text-[12px]"
+              disabled={switchingOut}
+              value={curOutput}
+              options={[
+                { key: "iphone", label: "iPhone" },
+                { key: "esp", label: status?.connected ? "ESP32" : "ESP32 · Off", activeClass: "text-emerald-200" },
+              ]}
+              onChange={(next) => void handleSwitchOutput(next)}
+            />
           </div>
         )}
 

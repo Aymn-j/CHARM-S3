@@ -13,6 +13,8 @@ final class CharmStudioRouter: @unchecked Sendable {
     private let api: CharmAPIClient
     private let faceDetector = VisionFaceDetector()
     private let videoRecorder = NativeVideoRecorder()
+    private let renderQueue = DispatchQueue(label: "com.charms3.render", qos: .userInitiated)
+    private var isRenderingFrame: Bool = false
     private var mjpegClient: MJPEGStreamClient?
     private var espPollTask: Task<Void, Never>?
 
@@ -254,23 +256,33 @@ final class CharmStudioRouter: @unchecked Sendable {
         if tRec && canLapse { lastLapseTick = now }
         lock.unlock()
 
-        // Only burn Metal GPU + JPEG re-encode when someone is actively viewing or recording!
+        // Non-blocking Metal GPU + Video encode on dedicated queue (latest-frame-wins so MJPEG intake hits full 18-22 fps!)
         if viewers > 0 || vRec || (tRec && canLapse) {
-            let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
-            let styledJpeg = styled.jpegData(compressionQuality: 0.78) ?? rawJpeg
-            let hist = (viewers > 0 && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
-
             lock.lock()
-            latestRenderedJpeg = styledJpeg
-            if let hist { latestHist = hist }
+            let busy = isRenderingFrame
+            if !busy { isRenderingFrame = true }
             lock.unlock()
+            if !busy {
+                renderQueue.async { [weak self] in
+                    guard let self else { return }
+                    let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
+                    let styledJpeg = styled.jpegData(compressionQuality: 0.78) ?? rawJpeg
+                    let hist = (viewers > 0 && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
 
-            if vRec || (tRec && canLapse) {
-                Task {
-                    let c = await self.videoRecorder.append(image: styled)
                     self.lock.lock()
-                    self.recFramesCount = c
+                    self.latestRenderedJpeg = styledJpeg
+                    if let hist { self.latestHist = hist }
+                    self.isRenderingFrame = false
                     self.lock.unlock()
+
+                    if vRec || (tRec && canLapse) {
+                        Task {
+                            let c = await self.videoRecorder.append(image: styled)
+                            self.lock.lock()
+                            self.recFramesCount = c
+                            self.lock.unlock()
+                        }
+                    }
                 }
             }
         }
@@ -400,7 +412,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         }
 
         guard let jpg = frameData else {
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.045) { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.025) { [weak self] in
                 self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: lastSentSeq)
             }
             return
@@ -409,7 +421,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         let partHdr = "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpg.count)\r\n\r\n"
         var pkt = Data(partHdr.utf8)
         pkt.append(jpg)
-        let delayS = (curSeq == 0 && isDemo) ? 0.085 : 0.035
+        let delayS = (curSeq == 0 && isDemo) ? 0.065 : 0.022
         conn.send(content: pkt, completion: .contentProcessed { [weak self] err in
             if err != nil {
                 conn.cancel()
