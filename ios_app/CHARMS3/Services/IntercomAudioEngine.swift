@@ -17,6 +17,8 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
     private var rxSession: URLSession?
     private var rxTask: URLSessionDataTask?
+    private var rxURL: URL?
+    private var rxReconnectCount = 0
     private var rxHeaderRemaining = 44
     private var rxCarryByte: UInt8? = nil
     private var rxQueuedBuffers = 0
@@ -27,6 +29,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     private var txQueue: [Data] = []
     private var txInFlight = false
     private var txURL: URL?
+    private var routeObserver: NSObjectProtocol?
 
     // Continuous-phase resampler + 120 Hz HPF + smooth gate state (zero tap-boundary clicks!)
     private var txResampPhase: Double = 0.0
@@ -44,11 +47,24 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
     private override init() {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 2.5
-        cfg.timeoutIntervalForResource = 4.0
+        cfg.timeoutIntervalForRequest = 3.0
+        cfg.timeoutIntervalForResource = 5.0
         cfg.httpMaximumConnectionsPerHost = 1
+        cfg.httpShouldUsePipelining = false
         self.txSession = URLSession(configuration: cfg)
         super.init()
+    }
+
+    var isCallActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isActive
+    }
+
+    var isCurrentlyTalking: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isActive && isTalking
     }
 
     func start(espHost: String) -> Bool {
@@ -102,6 +118,8 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
         lock.lock()
         self.espBaseHost = normalized
+        self.rxURL = micURL
+        self.rxReconnectCount = 0
         self.txURL = talkURL
         self.engine = eng
         self.playerNode = pNode
@@ -124,12 +142,37 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         self.txLevel = 0
         lock.unlock()
 
-        var req = URLRequest(url: micURL)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        let task = rxSess.dataTask(with: req)
-        lock.lock(); self.rxTask = task; lock.unlock()
-        task.resume()
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: eng,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            let active = self.isActive
+            let e = self.engine
+            let p = self.playerNode
+            self.lock.unlock()
+            if active, let e, !e.isRunning {
+                try? e.start()
+                p?.play()
+            }
+        }
+
+        openRxStreamLocked(url: micURL, session: rxSess)
         return true
+    }
+
+    private func openRxStreamLocked(url: URL, session: URLSession) {
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let task = session.dataTask(with: req)
+        lock.lock()
+        self.rxHeaderRemaining = 44
+        self.rxCarryByte = nil
+        self.rxTask = task
+        lock.unlock()
+        task.resume()
     }
 
     func setTalking(_ wantTalk: Bool) {
@@ -181,6 +224,10 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let rTask = rxTask
         let rSess = rxSession
         let hadTap = tapInstalled
+        let obs = routeObserver
+        routeObserver = nil
+        rxURL = nil
+        rxReconnectCount = 0
         isActive = false
         isTalking = false
         tapInstalled = false
@@ -196,6 +243,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         txInFlight = false
         lock.unlock()
 
+        if let obs { NotificationCenter.default.removeObserver(obs) }
         rTask?.cancel()
         rSess?.invalidateAndCancel()
         if hadTap { eng?.inputNode.removeTap(onBus: 0) }
@@ -318,10 +366,10 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         txGateEnv = gate
         txLevel = lvl
         txAccum.append(pcmChunk)
-        // Ship crisp 60 ms frames (2880 bytes at 24 kHz mono PCM16) strictly in order!
-        while txAccum.count >= 2880 {
-            readyPackets.append(Data(txAccum.prefix(2880)))
-            txAccum.removeFirst(2880)
+        // Ship crisp 100 ms frames (4800 bytes at 24 kHz mono PCM16) strictly in order -> half the Wi-Fi RTT overhead!
+        while txAccum.count >= 4800 {
+            readyPackets.append(Data(txAccum.prefix(4800)))
+            txAccum.removeFirst(4800)
         }
         lock.unlock()
 
@@ -344,9 +392,9 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     private func enqueueTxPacket(_ data: Data) {
         guard !data.isEmpty else { return }
         lock.lock()
-        // Keep queue bounded <= 3 frames (180 ms max) so latency never drifts
-        if txQueue.count >= 3 {
-            txQueue.removeFirst(txQueue.count - 2)
+        // Keep queue bounded <= 5 frames (500 ms max) so Wi-Fi jitter never chops speech
+        if txQueue.count >= 5 {
+            txQueue.removeFirst(txQueue.count - 4)
         }
         txQueue.append(data)
         let shouldKick = !txInFlight
@@ -367,22 +415,50 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let pkt = txQueue.removeFirst()
         lock.unlock()
 
-        var req = URLRequest(url: url, timeoutInterval: 2.0)
+        var req = URLRequest(url: url, timeoutInterval: 2.5)
         req.httpMethod = "POST"
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue("keep-alive", forHTTPHeaderField: "Connection")
         req.httpBody = pkt
         txSession.dataTask(with: req) { [weak self] _, _, _ in
             self?.drainNextTxPacket()
         }.resume()
     }
 
-    // MARK: - Downlink (`URLSessionDataDelegate`: ESP32 Port 82 WAV Stream -> iPhone Speaker)
+    // MARK: - Downlink (`URLSessionDataDelegate`: ESP32 Port 82 WAV Stream -> iPhone Speaker + Auto-Reconnect)
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let active = isActive
+        let sameTask = (rxTask === task)
+        let url = rxURL
+        let sess = rxSession
+        let attempt = rxReconnectCount
+        if active && sameTask && attempt < 25 {
+            rxReconnectCount += 1
+            rxLevel = 0
+        }
+        lock.unlock()
+
+        guard active && sameTask && attempt < 25, let url, let sess else { return }
+        let delayMs = min(1.5, 0.35 + Double(attempt) * 0.12)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delayMs) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillActive = self.isActive && self.rxSession === sess
+            self.lock.unlock()
+            if stillActive {
+                self.openRxStreamLocked(url: url, session: sess)
+            }
+        }
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
         guard isActive, let pNode = playerNode, let pFmt = playFormat else {
             lock.unlock()
             return
         }
+        rxReconnectCount = 0
         var slice = data
         if rxHeaderRemaining > 0 {
             let skip = min(rxHeaderRemaining, slice.count)
@@ -409,8 +485,8 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let sampleCount = pcm.count / 2
         guard sampleCount > 0 else { return }
 
-        // Prevent drift if Wi-Fi bursts multiple frames
-        if queued > 5 { return }
+        // Smooth 280 ms jitter cushion so Wi-Fi bursts never chop words mid-sentence
+        if queued > 14 { return }
 
         guard let buf = AVAudioPCMBuffer(pcmFormat: pFmt, frameCapacity: AVAudioFrameCount(sampleCount)),
               let dst = buf.floatChannelData?[0] else { return }

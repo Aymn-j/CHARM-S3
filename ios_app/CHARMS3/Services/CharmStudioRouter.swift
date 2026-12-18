@@ -161,8 +161,12 @@ final class CharmStudioRouter: @unchecked Sendable {
         espPollTask?.cancel()
         espPollTask = Task {
             while !Task.isCancelled {
-                await pollEspOnce()
-                try? await Task.sleep(nanoseconds: 950_000_000)
+                // Yield ESP32 Port 80 completely while user is speaking on Two-Way Intercom!
+                if !IntercomAudioEngine.shared.isCurrentlyTalking {
+                    await pollEspOnce()
+                }
+                let sleepNs: UInt64 = IntercomAudioEngine.shared.isCallActive ? 2_400_000_000 : 950_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
             }
         }
     }
@@ -1189,6 +1193,14 @@ final class CharmStudioRouter: @unchecked Sendable {
             guard isConn else {
                 return .json(["detail": "Connect to CHARM-MAGPUCK Wi-Fi to start Live Intercom."], status: 503)
             }
+            // Pause hidden background MJPEG video stream while call is live so 100% of ESP32 Wi-Fi AP radio serves crystal-clear voice!
+            lock.lock()
+            let pausedMjpeg = mjpegClient
+            mjpegClient = nil
+            mjpegRunning = false
+            lock.unlock()
+            pausedMjpeg?.stop()
+
             if let url = URL(string: "\(host)/api/intercom/start") {
                 var r = URLRequest(url: url, timeoutInterval: 4.0)
                 r.httpMethod = "POST"
@@ -1200,11 +1212,17 @@ final class CharmStudioRouter: @unchecked Sendable {
         }
         if path == "/api/intercom/stop" && method == "POST" {
             IntercomAudioEngine.shared.stop()
-            lock.lock(); let host = espHost; lock.unlock()
+            lock.lock()
+            let host = espHost
+            let shouldResumeCam = activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive
+            lock.unlock()
             if let url = URL(string: "\(host)/api/intercom/stop") {
                 var r = URLRequest(url: url, timeoutInterval: 3.0)
                 r.httpMethod = "POST"
                 _ = try? await URLSession.shared.data(for: r)
+            }
+            if shouldResumeCam {
+                startMjpegIntake()
             }
             return .json(["intercom": intercomStatusJSON()])
         }

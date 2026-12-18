@@ -246,12 +246,12 @@ export function IntercomSheet({
     return () => window.clearInterval(id);
   }, [open, isConnected]);
 
-  // Fast 180 ms audio level refresh while Intercom Sheet is open
+  // Smooth 260 ms local audio level refresh while Intercom Sheet is open (zero ESP32 Port 80 load on iOS!)
   useEffect(() => {
     if (!open || !isConnected) return;
     const id = window.setInterval(() => {
       void onRefreshStatus();
-    }, 180);
+    }, 260);
     return () => window.clearInterval(id);
   }, [open, isConnected, onRefreshStatus]);
 

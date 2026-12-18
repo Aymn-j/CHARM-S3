@@ -162,6 +162,7 @@ export interface NovaMusicController {
   renameTrack: (tid: string, name: string, artist: string) => Promise<void>;
   moveTrackToAlbum: (tid: string, toPid: string, copy?: boolean) => Promise<void>;
   moveTrack: (idx: number, dir: -1 | 1) => Promise<void>;
+  reorderTrack: (fromIdx: number, toIdx: number) => Promise<void>;
   removeTrack: (idx: number) => Promise<void>;
   randomizeOrder: () => Promise<void>;
   reloadLibrary: () => Promise<void>;
@@ -740,21 +741,36 @@ export function useNovaMusicController({
     [activePlaylist?.id, library.playlists, onToast],
   );
 
+  const reorderTrack = useCallback(
+    async (fromIdx: number, toIdx: number) => {
+      if (!activePlaylist) return;
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= activePlaylist.track_ids.length || toIdx >= activePlaylist.track_ids.length) {
+        return;
+      }
+      const ids = [...activePlaylist.track_ids];
+      const [moved] = ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, moved);
+      // Instant optimistic update for butter-smooth 120Hz drop
+      setLibrary((prev) => ({
+        ...prev,
+        playlists: prev.playlists.map((p) => (p.id === activePlaylist.id ? { ...p, track_ids: ids } : p)),
+      }));
+      if (trackIdx === fromIdx) setTrackIdx(toIdx);
+      try {
+        const r = await api.musicUpdatePlaylist(activePlaylist.id, { track_ids: ids });
+        setLibrary(r.library);
+      } catch {
+        void loadLibrary();
+      }
+    },
+    [activePlaylist, trackIdx, loadLibrary],
+  );
+
   const moveTrack = useCallback(
     async (idx: number, dir: -1 | 1) => {
-      if (!activePlaylist) return;
-      const to = idx + dir;
-      if (to < 0 || to >= activeTracks.length) return;
-      const ids = [...activePlaylist.track_ids];
-      const [moved] = ids.splice(idx, 1);
-      ids.splice(to, 0, moved);
-      if (isStandaloneMode()) return;
-      const r = await api.musicUpdatePlaylist(activePlaylist.id, { track_ids: ids });
-      setLibrary(r.library);
-      if (trackIdx === idx) setTrackIdx(to);
-      else if (trackIdx === to) setTrackIdx(idx);
+      await reorderTrack(idx, idx + dir);
     },
-    [activePlaylist, activeTracks.length, trackIdx],
+    [reorderTrack],
   );
 
   const removeTrack = useCallback(
@@ -837,6 +853,7 @@ export function useNovaMusicController({
     renameTrack,
     moveTrackToAlbum,
     moveTrack,
+    reorderTrack,
     removeTrack,
     randomizeOrder,
     reloadLibrary,

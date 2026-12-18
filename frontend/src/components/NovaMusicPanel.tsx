@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, Captions, Check, ChevronLeft, ChevronRight, FolderInput, FolderUp, Image as ImageIcon, Maximize2, Music, Pencil, SlidersHorizontal, Upload, X, Zap } from "lucide-react";
+import { Activity, Captions, Check, ChevronLeft, ChevronRight, FolderInput, FolderUp, GripVertical, Image as ImageIcon, Maximize2, MoreHorizontal, Music, Pencil, SlidersHorizontal, Trash2, Upload, X, Zap } from "lucide-react";
 import {
   extractMusicErr,
   formatMusicTime,
@@ -9,8 +9,10 @@ import {
   type NovaMusicController,
 } from "../hooks/useNovaMusicController";
 import { api } from "../lib/api";
+import { triggerHaptic } from "../lib/haptics";
 import type { SpeakerStatus } from "../lib/types";
 import { AppleMusicScrubber } from "./AppleMusicScrubber";
+import { IosGlassSheet } from "./IosGlassSheet";
 import type { VizMode } from "./NovaControlCenter";
 import { DynamicSpeakerIcon } from "./NovaWidgets";
 
@@ -90,8 +92,16 @@ export function NovaMusicPanel({
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
   const [editTrackTitle, setEditTrackTitle] = useState("");
   const [editTrackArtist, setEditTrackArtist] = useState("");
-  const [moveMenuTrackId, setMoveMenuTrackId] = useState<string | null>(null);
-  const [moveNewAlbum, setMoveNewAlbum] = useState<{ tid: string; name: string } | null>(null);
+  const [actionSheetTrackIdx, setActionSheetTrackIdx] = useState<number | null>(null);
+
+  // Smooth Apple Music Touch Drag-to-Reorder state
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [dragDeltaY, setDragDeltaY] = useState(0);
+  const dragStartYRef = useRef(0);
+  const dragRowHRef = useRef(56);
+  const dragIdxRef = useRef<number | null>(null);
+  const dragOverRef = useRef<number | null>(null);
   const lastVolRef = useRef(80);
   if (music.volume > 0) lastVolRef.current = music.volume;
 
@@ -119,16 +129,9 @@ export function NovaMusicPanel({
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setPickerOpen(false);
       }
-      if (scopeRef.current && !scopeRef.current.contains(e.target as Node)) {
-        setScopeMenuOpen(false);
-      }
       if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
         setImportMenuOpen(false);
       }
-      if (eqPopoverRef.current && !eqPopoverRef.current.contains(e.target as Node)) {
-        setEqPopoverOpen(false);
-      }
-      setMoveMenuTrackId(null);
     };
     document.addEventListener("click", onDocClick);
     return () => document.removeEventListener("click", onDocClick);
@@ -1333,48 +1336,6 @@ export function NovaMusicPanel({
               >
                 <ChevronRight size={12} />
               </button>
-
-              {eqPopoverOpen && (
-                <div
-                  className="nv-eq-popover space-y-2.5"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="flex items-center justify-between text-[10px] font-mono text-white/60 border-b border-white/10 pb-1.5">
-                    <span>SMART ESP32 SPEAKER EQ (18 PROFILES)</span>
-                    <button
-                      type="button"
-                      onClick={() => setEqPopoverOpen(false)}
-                      className="text-white/50 hover:text-white cursor-pointer"
-                    >
-                      Done
-                    </button>
-                  </div>
-                  {NOVA_EQ_GROUPS.map((grp) => (
-                    <div key={grp.group} className="space-y-1">
-                      <div className="text-[9.5px] font-mono uppercase tracking-wider text-white/45">{grp.group}</div>
-                      <div className="flex flex-wrap gap-1">
-                        {grp.keys.map((k) => {
-                          const chip = NOVA_EQ_CHIPS.find((c) => c.key === k);
-                          if (!chip) return null;
-                          return (
-                            <button
-                              key={k}
-                              type="button"
-                              onClick={() => {
-                                music.changeEq(k);
-                                setEqPopoverOpen(false);
-                              }}
-                              className={`nv-eq-chip ${music.eqMode === k ? "active" : ""}`}
-                            >
-                              {chip.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
 
             {setVizMode && (
@@ -1395,7 +1356,7 @@ export function NovaMusicPanel({
                     setEqPopoverOpen(false);
                     setScopeMenuOpen((o) => !o);
                   }}
-                  title="Choose Audio Signal Scope visualizer (10 modes)"
+                  title="Choose Audio Signal Scope visualizer (14 modes)"
                 >
                   <Activity size={10} />
                   <span>{activeScopeOpt.short}</span>
@@ -1409,35 +1370,6 @@ export function NovaMusicPanel({
                 >
                   <ChevronRight size={12} />
                 </button>
-
-                {scopeMenuOpen && (
-                  <div
-                    className="nv-eq-popover space-y-2"
-                    style={{ width: 295 }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="flex items-center justify-between text-[10px] font-mono text-sky-300 border-b border-white/10 pb-1">
-                      <span>AUDIO SIGNAL SCOPE ({SCOPE_OPTS.length} MODES)</span>
-                      <span className="text-white/40">dB × Hz</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1">
-                      {SCOPE_OPTS.map((opt) => (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          onClick={() => {
-                            setVizMode(opt.key);
-                            setScopeMenuOpen(false);
-                          }}
-                          className={`nv-pl-pick-opt flex items-center justify-between ${vizMode === opt.key ? "active" : ""}`}
-                        >
-                          <span className="truncate">{opt.label}</span>
-                          <span className="text-[9px] opacity-60 shrink-0 ml-1">{opt.short}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -1617,24 +1549,46 @@ export function NovaMusicPanel({
         </div>
       )}
 
-      {/* Playlist Track List (Scrolls independently so Visualizer & Controls stay pinned!) */}
+      {/* Playlist Track List (Clean Apple Music Rows + Smooth Touch Drag-to-Reorder!) */}
       <div className="nv-playlist">
         {music.activeTracks.length === 0 ? (
           <div className="px-4 py-6 text-center text-xs text-slate-400">
-            No tracks in "{music.activePlaylist?.name ?? "My Songs"}". Click <b>+ IMPORT ▾</b> or drag a music folder here.
+            No tracks in "{music.activePlaylist?.name ?? "My Songs"}". Tap <b>+ IMPORT ▾</b> to add songs or a folder.
           </div>
         ) : (
           music.activeTracks.map((t, i) => {
             const isActiveRow = speaker?.track_id === t.id && (speaker?.playing || speaker?.paused);
             const isEditingThis = editingTrackId === t.id;
-            const otherAlbums = music.library.playlists.filter((p) => p.id !== music.activePlaylist?.id);
+            const isBeingDragged = dragIdx === i;
+            let shiftY = 0;
+            if (dragIdx !== null && dragOverIdx !== null && dragIdx !== i) {
+              if (dragIdx < dragOverIdx && i > dragIdx && i <= dragOverIdx) {
+                shiftY = -dragRowHRef.current;
+              } else if (dragIdx > dragOverIdx && i >= dragOverIdx && i < dragIdx) {
+                shiftY = dragRowHRef.current;
+              }
+            }
             return (
-              <div key={t.id}>
+              <div
+                key={t.id}
+                style={{
+                  transform: isBeingDragged
+                    ? `translate3d(0, ${dragDeltaY.toFixed(1)}px, 0) scale(1.02)`
+                    : shiftY !== 0
+                      ? `translate3d(0, ${shiftY}px, 0)`
+                      : undefined,
+                  transition: isBeingDragged ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  zIndex: isBeingDragged ? 30 : undefined,
+                  position: isBeingDragged ? "relative" : undefined,
+                }}
+              >
                 <div
                   onClick={() => {
-                    if (!isEditingThis) void music.playTrackIndex(i);
+                    if (!isEditingThis && dragIdx === null) void music.playTrackIndex(i);
                   }}
-                  className={`nv-track-item ${isActiveRow ? "playing" : ""}`}
+                  className={`nv-track-item ${isActiveRow ? "playing" : ""} ${
+                    isBeingDragged ? "bg-white/[0.12] rounded-2xl shadow-[0_14px_34px_rgba(0,0,0,0.55)] ring-1 ring-white/25" : ""
+                  }`}
                 >
                   <span className="nv-track-num">{t.is_video ? "▶" : i + 1}</span>
                   <div
@@ -1644,152 +1598,100 @@ export function NovaMusicPanel({
                     {t.has_cover ? (
                       <img src={api.musicCoverUrl(t.id, music.coverVer)} alt="" loading="lazy" />
                     ) : (
-                      <Music size={12} className="text-white/55" />
+                      <Music size={13} className="text-white/55" />
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="nv-track-name" title={`${t.artist !== "—" ? `${t.artist} — ` : ""}${t.name}`}>
                       {t.name}
                     </div>
+                    {t.artist && t.artist !== "—" && t.artist !== "iPhone Library" && (
+                      <div className="text-[11px] text-white/48 truncate leading-tight mt-0.5">{t.artist}</div>
+                    )}
                   </div>
                   {Boolean(t.fav) && <span className="nv-track-fav" title="Favorited">♥</span>}
                   <span className="nv-track-dur">{t.duration_s ? formatMusicTime(t.duration_s) : ""}</span>
-                  <div className="nv-track-actions" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className="nv-track-act-btn"
-                      title="Upload custom square cover art"
-                      onClick={() => {
-                        trackCoverInputRef.current = { tid: t.id };
-                        trackCoverFileRef.current?.click();
-                      }}
-                    >
-                      <ImageIcon size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      className="nv-track-act-btn"
-                      title="Rename track & artist"
-                      onClick={() => {
-                        setMoveMenuTrackId(null);
-                        setEditingTrackId(t.id);
-                        setEditTrackTitle(t.name);
-                        setEditTrackArtist(t.artist === "—" ? "" : t.artist);
-                      }}
-                    >
-                      <Pencil size={11} />
-                    </button>
-                    <div className="relative">
-                      <button
-                        type="button"
-                        className="nv-track-act-btn"
-                        title="Shift / move track to another album"
-                        onClick={() => {
-                          setEditingTrackId(null);
-                          setMoveNewAlbum(null);
-                          setMoveMenuTrackId((cur) => (cur === t.id ? null : t.id));
-                        }}
-                      >
-                        <FolderInput size={11} />
-                      </button>
-                      {moveMenuTrackId === t.id && (
-                        <div
-                          className="nv-pl-pick-menu"
-                          style={{
-                            right: 0,
-                            left: "auto",
-                            minWidth: 185,
-                            ...(i >= Math.max(1, music.activeTracks.length - 2)
-                              ? { bottom: "100%", top: "auto", marginBottom: 4 }
-                              : { top: "100%" }),
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="px-2 py-1 text-[9px] font-mono uppercase text-white/45">
-                            Move song to album
-                          </div>
-                          {otherAlbums.map((al) => (
-                            <button
-                              key={al.id}
-                              type="button"
-                              className="nv-pl-pick-opt"
-                              onClick={() => {
-                                setMoveMenuTrackId(null);
-                                void music.moveTrackToAlbum(t.id, al.id, false);
-                              }}
-                            >
-                              → {al.name} ({al.track_ids.length})
-                            </button>
-                          ))}
-                          {moveNewAlbum?.tid === t.id ? (
-                            <div className="p-1 flex items-center gap-1">
-                              <input
-                                type="text"
-                                autoFocus
-                                placeholder="New album…"
-                                value={moveNewAlbum.name}
-                                onChange={(e) => setMoveNewAlbum({ tid: t.id, name: e.target.value })}
-                                onKeyDown={async (e) => {
-                                  if (e.key === "Enter" && moveNewAlbum.name.trim()) {
-                                    const nm = moveNewAlbum.name.trim();
-                                    setMoveNewAlbum(null);
-                                    setMoveMenuTrackId(null);
-                                    const prevIds = new Set(music.library.playlists.map((x) => x.id));
-                                    await music.createPlaylist(nm);
-                                    const latest = await api.musicLibrary();
-                                    const created = latest.playlists.find((x) => !prevIds.has(x.id) || x.name === nm);
-                                    if (created) await music.moveTrackToAlbum(t.id, created.id, false);
-                                  } else if (e.key === "Escape") {
-                                    setMoveNewAlbum(null);
-                                  }
-                                }}
-                                className="nv-pl-name-input flex-1 text-[10px]"
-                              />
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="nv-pl-pick-opt text-sky-300"
-                              onClick={() => setMoveNewAlbum({ tid: t.id, name: "" })}
-                            >
-                              + New Album &amp; Move…
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <span className="nv-track-arrows" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className="nv-track-mv"
-                      disabled={i === 0}
-                      onClick={() => void music.moveTrack(i, -1)}
-                      title="Move up"
-                    >
-                      ▲
-                    </button>
-                    <button
-                      type="button"
-                      className="nv-track-mv"
-                      disabled={i === music.activeTracks.length - 1}
-                      onClick={() => void music.moveTrack(i, 1)}
-                      title="Move down"
-                    >
-                      ▼
-                    </button>
-                  </span>
                   <button
                     type="button"
-                    className="nv-track-del"
-                    title="Remove"
+                    className="nv-track-act-btn h-7 w-7 flex items-center justify-center rounded-full"
+                    title="Track options"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void music.removeTrack(i);
+                      triggerHaptic("selection");
+                      setActionSheetTrackIdx(i);
                     }}
                   >
-                    ✕
+                    <MoreHorizontal size={15} />
                   </button>
+                  <div
+                    role="button"
+                    aria-label="Drag to reorder track"
+                    title="Drag to reorder"
+                    style={{ touchAction: "none" }}
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const rowEl = (e.currentTarget as HTMLElement).closest(".nv-track-item") as HTMLElement | null;
+                      dragRowHRef.current = Math.max(46, rowEl?.getBoundingClientRect().height ?? 56);
+                      dragStartYRef.current = e.clientY;
+                      dragIdxRef.current = i;
+                      dragOverRef.current = i;
+                      setDragIdx(i);
+                      setDragOverIdx(i);
+                      setDragDeltaY(0);
+                      triggerHaptic("medium");
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        /* ignore */
+                      }
+                    }}
+                    onPointerMove={(e) => {
+                      if (dragIdxRef.current === null) return;
+                      e.stopPropagation();
+                      const dy = e.clientY - dragStartYRef.current;
+                      setDragDeltaY(dy);
+                      const steps = Math.round(dy / Math.max(40, dragRowHRef.current));
+                      const nextIdx = Math.max(0, Math.min(music.activeTracks.length - 1, dragIdxRef.current + steps));
+                      if (nextIdx !== dragOverRef.current) {
+                        dragOverRef.current = nextIdx;
+                        setDragOverIdx(nextIdx);
+                        triggerHaptic("selection");
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      if (dragIdxRef.current === null) return;
+                      e.stopPropagation();
+                      const from = dragIdxRef.current;
+                      const to = dragOverRef.current ?? from;
+                      dragIdxRef.current = null;
+                      dragOverRef.current = null;
+                      setDragIdx(null);
+                      setDragOverIdx(null);
+                      setDragDeltaY(0);
+                      try {
+                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        }
+                      } catch {
+                        /* ignore */
+                      }
+                      if (from !== to) {
+                        triggerHaptic("light");
+                        void music.reorderTrack(from, to);
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      dragIdxRef.current = null;
+                      dragOverRef.current = null;
+                      setDragIdx(null);
+                      setDragOverIdx(null);
+                      setDragDeltaY(0);
+                    }}
+                    className="flex h-8 w-7 items-center justify-center text-white/38 hover:text-white/80 cursor-grab active:cursor-grabbing shrink-0 select-none"
+                  >
+                    <GripVertical size={15} />
+                  </div>
                 </div>
                 {isEditingThis && (
                   <div
@@ -1843,6 +1745,157 @@ export function NovaMusicPanel({
         )}
       </div>
       </div>
+
+      {/* Portal Apple iOS 26 Draggable Glass Sheet: EQ Profiles (Zero Bleed-Through!) */}
+      <IosGlassSheet
+        open={eqPopoverOpen}
+        onClose={() => setEqPopoverOpen(false)}
+        title="Speaker Sound EQ"
+        subtitle="18 custom sound profiles"
+      >
+        <div className="space-y-4 pb-2">
+          {NOVA_EQ_GROUPS.map((grp) => (
+            <div key={grp.group} className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-white/50">{grp.group}</div>
+              <div className="flex flex-wrap gap-2">
+                {grp.keys.map((k) => {
+                  const chip = NOVA_EQ_CHIPS.find((c) => c.key === k);
+                  if (!chip) return null;
+                  const active = music.eqMode === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        music.changeEq(k);
+                        setEqPopoverOpen(false);
+                      }}
+                      className={`lg-morph-pill h-9 px-3.5 text-[12px] font-semibold ${active ? "is-active" : ""}`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </IosGlassSheet>
+
+      {/* Portal Apple iOS 26 Draggable Glass Sheet: Audio Signal Scope / Silk Visualizer */}
+      {setVizMode && (
+        <IosGlassSheet
+          open={scopeMenuOpen}
+          onClose={() => setScopeMenuOpen(false)}
+          title="Audio Visualizer"
+          subtitle={`${SCOPE_OPTS.length} live reactive styles`}
+        >
+          <div className="grid grid-cols-2 gap-2 pb-2">
+            {SCOPE_OPTS.map((opt) => {
+              const active = vizMode === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setVizMode(opt.key);
+                    setScopeMenuOpen(false);
+                  }}
+                  className={`lg-morph-pill rounded-[16px] h-auto px-3.5 py-2.5 flex flex-col items-start text-left ${
+                    active ? "is-active" : ""
+                  }`}
+                >
+                  <span className="text-[13px] font-bold text-white truncate w-full">{opt.short}</span>
+                  <span className="text-[10.5px] text-white/55 truncate w-full">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </IosGlassSheet>
+      )}
+
+      {/* Portal Apple iOS 26 Draggable Glass Sheet: Per-Track Options */}
+      {(() => {
+        const idx = actionSheetTrackIdx;
+        const tr = idx !== null ? music.activeTracks[idx] : null;
+        const otherAlbums = music.library.playlists.filter((p) => p.id !== music.activePlaylist?.id);
+        return (
+          <IosGlassSheet
+            open={Boolean(tr)}
+            onClose={() => {
+              setActionSheetTrackIdx(null);
+            }}
+            title={tr?.name ?? "Track"}
+            subtitle={tr?.artist && tr.artist !== "—" ? tr.artist : undefined}
+          >
+            {tr && idx !== null && (
+              <div className="space-y-2.5 pb-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionSheetTrackIdx(null);
+                      trackCoverInputRef.current = { tid: tr.id };
+                      trackCoverFileRef.current?.click();
+                    }}
+                    className="lg-morph-pill rounded-[16px] h-11 justify-center gap-2 text-[12.5px] font-semibold"
+                  >
+                    <ImageIcon size={15} /> Change Cover
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionSheetTrackIdx(null);
+                      setEditingTrackId(tr.id);
+                      setEditTrackTitle(tr.name);
+                      setEditTrackArtist(tr.artist === "—" ? "" : tr.artist);
+                    }}
+                    className="lg-morph-pill rounded-[16px] h-11 justify-center gap-2 text-[12.5px] font-semibold"
+                  >
+                    <Pencil size={15} /> Rename
+                  </button>
+                </div>
+
+                {otherAlbums.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-white/45">Move to Album</div>
+                    <div className="flex flex-wrap gap-2">
+                      {otherAlbums.map((al) => (
+                        <button
+                          key={al.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic("selection");
+                            setActionSheetTrackIdx(null);
+                            void music.moveTrackToAlbum(tr.id, al.id, false);
+                          }}
+                          className="lg-morph-pill h-9 px-3.5 text-[12px] font-semibold"
+                        >
+                          <FolderInput size={13} /> {al.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("warning");
+                    setActionSheetTrackIdx(null);
+                    void music.removeTrack(idx);
+                  }}
+                  className="lg-morph-pill rounded-[16px] w-full h-11 justify-center gap-2 text-[13px] font-semibold text-rose-300 border-rose-400/30 bg-rose-500/12 mt-2"
+                >
+                  <Trash2 size={15} /> Remove Song
+                </button>
+              </div>
+            )}
+          </IosGlassSheet>
+        );
+      })()}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Cpu, Download, Laptop, Mic, Pause, Pencil, PhoneCall, Play, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { AppleMusicScrubber } from "./AppleMusicScrubber";
 
 function fmtSec(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -98,11 +99,8 @@ function LectureGlassPlayer({
     setMuted(!muted);
   };
 
-  const pct = shownDur > 0 ? Math.max(0, Math.min(100, (shownCur / shownDur) * 100)) : 0;
-  const thumbX = `calc(${pct}% + ${(0.5 - pct / 100) * 24}px)`;
-
   return (
-    <div className="rounded-xl bg-white/[0.045] border border-white/12 px-2.5 py-2 flex items-center gap-2 shadow-inner">
+    <div className="rounded-xl bg-white/[0.045] border border-white/12 px-2.5 py-2 flex items-center gap-2.5 shadow-inner">
       <audio
         ref={audioRef}
         preload="metadata"
@@ -125,7 +123,7 @@ function LectureGlassPlayer({
         type="button"
         disabled={outTarget === "esp" && !streamActive}
         onClick={togglePlay}
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
           isActivePlaying
             ? "bg-white text-slate-950 border-white shadow-[0_0_12px_rgba(255,255,255,0.4)]"
             : "bg-white/12 border-white/20 text-white hover:bg-white/22"
@@ -143,30 +141,22 @@ function LectureGlassPlayer({
         {isActivePlaying ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" style={{ marginLeft: 1 }} />}
       </button>
 
-      <div className={`nova-range-wrap nova-range-wrap--compact flex-1 ${dragging ? "is-dragging" : ""}`}>
-        <div className="nova-range-track">
-          <div className="nova-range-fill" style={{ width: thumbX }} />
-        </div>
-        <input
-          type="range"
-          min={0}
-          max={Math.max(1, shownDur)}
-          step={0.05}
-          disabled={outTarget === "esp"}
-          value={shownCur}
-          onPointerDown={() => setDragging(true)}
-          onPointerUp={() => setDragging(false)}
-          onPointerCancel={() => setDragging(false)}
-          onChange={(e) => {
-            const val = Number(e.target.value);
-            setCur(val);
-            if (audioRef.current) audioRef.current.currentTime = val;
-          }}
-          className="nova-range-input"
-          aria-label="Lecture playback progress"
-        />
-        <div className="nova-range-thumb" style={{ left: thumbX }} aria-hidden="true" />
-      </div>
+      <AppleMusicScrubber
+        value={shownCur}
+        max={Math.max(1, shownDur)}
+        disabled={outTarget === "esp"}
+        fillClassName="bg-gradient-to-r from-sky-300 via-white to-white"
+        onChangeLive={(val) => {
+          setDragging(true);
+          setCur(val);
+        }}
+        onCommit={(val) => {
+          setDragging(false);
+          setCur(val);
+          if (audioRef.current) audioRef.current.currentTime = val;
+        }}
+        className="flex-1"
+      />
 
       <span className="text-[10px] font-mono text-white/75 tabular-nums shrink-0 min-w-[54px] text-right">
         {fmtSec(shownCur)}/{fmtSec(shownDur)}

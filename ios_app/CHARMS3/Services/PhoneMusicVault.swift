@@ -77,6 +77,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         loadAll()
         setupRemoteTransportControls()
         setupAudioSessionObservers()
+        repairExistingTracksInBackground()
     }
 
     private func setupAudioSessionObservers() {
@@ -343,6 +344,89 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         )
     }
 
+    /// Auto-heals existing imported songs in the background (extracts missing APIC album covers,
+    /// fixes wrong estimated durations, fills clean ID3 Title/Artist & caches embedded synced lyrics).
+    private func repairExistingTracksInBackground() {
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let snapshot = self.tracks
+            self.lock.unlock()
+            guard !snapshot.isEmpty else { return }
+            var changed = false
+            for tr in snapshot {
+                guard let tid = tr["id"] as? String,
+                      let ext = tr["ext"] as? String else { continue }
+                let fileURL = self.musicDir.appendingPathComponent("\(tid).\(ext)")
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+                let hasCov = (tr["has_cover"] as? Bool) ?? false
+                let curDur = (tr["duration_s"] as? Double) ?? 0
+                let curArtist = (tr["artist"] as? String) ?? ""
+                let curName = (tr["name"] as? String) ?? ""
+                let fSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
+                let looksEstimated = fSize > 0 && abs(curDur - (Double(fSize) / 16000.0)) < 1.5
+                let needsRepair = !hasCov || looksEstimated || curArtist == "iPhone Library" || curArtist.isEmpty || curName.contains("-(")
+                guard needsRepair else { continue }
+
+                let id3 = self.parseRawID3Tags(fileURL: fileURL)
+                let realDur = self.probeAccurateDuration(fileURL: fileURL, fallbackFileSize: fSize)
+                var newCover = hasCov
+                if !hasCov, let art = id3.artwork {
+                    let compact = self.normalizeCoverJPEG(art)
+                    try? compact.write(to: self.coversDir.appendingPathComponent("\(tid).jpg"), options: .atomic)
+                    newCover = true
+                }
+                if let lrc = id3.lyrics, !lrc.isEmpty {
+                    let tName = id3.title ?? curName
+                    let tArt = id3.artist ?? curArtist
+                    let parsed = self.parseLRCPayload(text: lrc, source: "embedded", name: tName, artist: tArt)
+                    self.cacheLyrics(tid: tid, payload: parsed)
+                }
+
+                self.lock.lock()
+                if let idx = self.tracks.firstIndex(where: { ($0["id"] as? String) == tid }) {
+                    if newCover && !hasCov {
+                        self.tracks[idx]["has_cover"] = true
+                        changed = true
+                    }
+                    if realDur > 1.0 && abs(realDur - curDur) > 1.0 {
+                        self.tracks[idx]["duration_s"] = realDur
+                        changed = true
+                    }
+                    if let t = id3.title, !t.isEmpty, curName.contains("-(") || curName.isEmpty {
+                        self.tracks[idx]["name"] = t
+                        changed = true
+                    }
+                    if let a = id3.artist, !a.isEmpty, curArtist == "iPhone Library" || curArtist == "—" || curArtist.isEmpty {
+                        self.tracks[idx]["artist"] = a
+                        changed = true
+                    }
+                }
+                self.lock.unlock()
+            }
+            if changed {
+                self.lock.lock()
+                self.saveLibraryLocked()
+                self.lock.unlock()
+            }
+        }
+    }
+
+    private func probeAccurateDuration(fileURL: URL, fallbackFileSize: Int) -> Double {
+        if let af = try? AVAudioFile(forReading: fileURL), af.processingFormat.sampleRate >= 8000, af.length > 0 {
+            let secs = Double(af.length) / af.processingFormat.sampleRate
+            if secs.isFinite && secs > 0.5 {
+                return (secs * 10).rounded() / 10
+            }
+        }
+        let asset = AVURLAsset(url: fileURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let cmDur = asset.duration
+        if cmDur.isNumeric && cmDur.seconds.isFinite && cmDur.seconds > 0.5 {
+            return (cmDur.seconds * 10).rounded() / 10
+        }
+        return max(1.0, (Double(fallbackFileSize) / 32000.0 * 10).rounded() / 10)
+    }
+
     private func finalizeImportedFile(
         tid: String,
         dstURL: URL,
@@ -354,36 +438,44 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         isVideo: Bool,
         playlistId: String
     ) -> ([String: Any], [String: Any]) {
-        var durS: Double = max(1.0, Double(fileSize) / 16000.0)
         var hasCover = false
         let stemName = (filename as NSString).deletingPathExtension
         var finalName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var finalArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
-        let usedFallbackName = finalName.isEmpty || finalName == stemName
+        let usedFallbackName = finalName.isEmpty || finalName == stemName || finalName.contains("-(")
         let usedFallbackArtist = finalArtist.isEmpty || finalArtist == "iPhone Library" || finalArtist == "Local" || finalArtist == "—"
         if finalName.isEmpty { finalName = stemName }
         if finalArtist.isEmpty { finalArtist = "iPhone Library" }
 
-        // Extract real duration, embedded ID3/MP4 Title, Artist, resized 320x320 Cover Art & Synced Lyrics
-        let asset = AVURLAsset(url: dstURL)
-        let cmDur = asset.duration
-        if cmDur.isNumeric && cmDur.seconds.isFinite && cmDur.seconds > 0.5 {
-            durS = (cmDur.seconds * 10).rounded() / 10
+        // 1) Fast exact binary ID3v2.3/v2.4 extraction (TIT2, TPE1, APIC cover art, USLT synced lyrics)
+        let id3 = parseRawID3Tags(fileURL: dstURL)
+        if let art = id3.artwork {
+            let compact = normalizeCoverJPEG(art)
+            try? compact.write(to: coversDir.appendingPathComponent("\(tid).jpg"), options: .atomic)
+            hasCover = true
         }
-        for item in asset.commonMetadata {
-            if item.commonKey == .commonKeyArtwork, let imgData = item.dataValue {
-                let compact = normalizeCoverJPEG(imgData)
-                try? compact.write(to: coversDir.appendingPathComponent("\(tid).jpg"), options: .atomic)
-                hasCover = true
-            } else if item.commonKey == .commonKeyTitle, usedFallbackName,
-                      let t = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-                finalName = t
-            } else if item.commonKey == .commonKeyArtist, usedFallbackArtist,
-                      let a = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
-                finalArtist = a
+        if usedFallbackName, let t = id3.title, !t.isEmpty { finalName = t }
+        if usedFallbackArtist, let a = id3.artist, !a.isEmpty { finalArtist = a }
+
+        // 2) Exact duration (AVAudioFile -> precise AVURLAsset) + AVURLAsset fallback for M4A/MP4/FLAC
+        let durS = probeAccurateDuration(fileURL: dstURL, fallbackFileSize: fileSize)
+        let asset = AVURLAsset(url: dstURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        if !hasCover || usedFallbackName || usedFallbackArtist {
+            for item in asset.commonMetadata {
+                if !hasCover, item.commonKey == .commonKeyArtwork, let imgData = item.dataValue {
+                    let compact = normalizeCoverJPEG(imgData)
+                    try? compact.write(to: coversDir.appendingPathComponent("\(tid).jpg"), options: .atomic)
+                    hasCover = true
+                } else if item.commonKey == .commonKeyTitle, usedFallbackName, (id3.title ?? "").isEmpty,
+                          let t = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                    finalName = t
+                } else if item.commonKey == .commonKeyArtist, usedFallbackArtist, (id3.artist ?? "").isEmpty,
+                          let a = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+                    finalArtist = a
+                }
             }
         }
-        if let embeddedRaw = extractEmbeddedLyrics(from: asset, fileURL: dstURL) {
+        if let embeddedRaw = id3.lyrics ?? extractEmbeddedLyrics(from: asset, fileURL: dstURL) {
             let parsed = parseLRCPayload(text: embeddedRaw, source: "embedded", name: finalName, artist: finalArtist)
             cacheLyrics(tid: tid, payload: parsed)
         }
@@ -1249,19 +1341,39 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return nil
     }
 
-    /// Pure-Swift ID3v2.3 / ID3v2.4 USLT frame reader so embedded synced lyrics ALWAYS load 100% offline.
-    private func extractRawID3USLT(fileURL: URL) -> String? {
-        guard let fh = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+    /// Pure-Swift single-pass ID3v2.3 / ID3v2.4 parser: reliably reads TIT2 (title), TPE1 (artist),
+    /// APIC (album cover JPEG/PNG), and USLT (synced/unsynced lyrics) even on large 1.5 MB tags!
+    private func parseRawID3Tags(fileURL: URL) -> (title: String?, artist: String?, artwork: Data?, lyrics: String?) {
+        guard let fh = try? FileHandle(forReadingFrom: fileURL) else { return (nil, nil, nil, nil) }
         defer { try? fh.close() }
-        guard let hdr = try? fh.read(upToCount: 10), hdr.count == 10 else { return nil }
+        guard let hdr = try? fh.read(upToCount: 10), hdr.count == 10 else { return (nil, nil, nil, nil) }
         let b = [UInt8](hdr)
-        guard b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 else { return nil } // "ID3"
+        guard b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 else { return (nil, nil, nil, nil) } // "ID3"
         let major = b[3]
-        guard major == 3 || major == 4 else { return nil }
+        guard major == 3 || major == 4 else { return (nil, nil, nil, nil) }
         let tagSize = (Int(b[6] & 0x7F) << 21) | (Int(b[7] & 0x7F) << 14) | (Int(b[8] & 0x7F) << 7) | Int(b[9] & 0x7F)
-        let readCap = min(tagSize, 4 * 1024 * 1024)
-        guard readCap > 10, let body = try? fh.read(upToCount: readCap) else { return nil }
+        let readCap = min(tagSize, 6 * 1024 * 1024)
+        guard readCap > 10, let body = try? fh.read(upToCount: readCap) else { return (nil, nil, nil, nil) }
         let bytes = [UInt8](body)
+
+        func decodeText(_ enc: UInt8, _ slice: ArraySlice<UInt8>) -> String? {
+            let data = Data(slice)
+            let raw: String?
+            switch enc {
+            case 0: raw = String(data: data, encoding: .isoLatin1)
+            case 1: raw = String(data: data, encoding: .utf16)
+            case 2: raw = String(data: data, encoding: .utf16BigEndian)
+            default: raw = String(data: data, encoding: .utf8)
+            }
+            let cleaned = raw?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0")))
+            return (cleaned?.isEmpty == false) ? cleaned : nil
+        }
+
+        var title: String? = nil
+        var artist: String? = nil
+        var artwork: Data? = nil
+        var lyrics: String? = nil
+
         var pos = 0
         while pos + 10 <= bytes.count {
             if bytes[pos] == 0 { break }
@@ -1274,9 +1386,45 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             }
             pos += 10
             if fsize <= 0 || pos + fsize > bytes.count { break }
-            if fid == "USLT", fsize > 5 {
+
+            if fid == "TIT2", fsize > 1, title == nil {
+                title = decodeText(bytes[pos], bytes[(pos + 1)..<(pos + fsize)])
+            } else if fid == "TPE1", fsize > 1, artist == nil {
+                artist = decodeText(bytes[pos], bytes[(pos + 1)..<(pos + fsize)])
+            } else if fid == "APIC", fsize > 16, artwork == nil {
+                let end = pos + fsize
                 let enc = bytes[pos]
-                let frameSlice = bytes[(pos + 4)..<(pos + fsize)] // skip 1B encoding + 3B lang
+                var p = pos + 1
+                // Skip MIME string (null-terminated)
+                while p < end && bytes[p] != 0 { p += 1 }
+                p += 2 // skip null + picture type byte
+                // Skip description string
+                if enc == 1 || enc == 2 {
+                    while p + 1 < end {
+                        if bytes[p] == 0 && bytes[p + 1] == 0 { p += 2; break }
+                        p += 2
+                    }
+                } else {
+                    while p < end && bytes[p] != 0 { p += 1 }
+                    p += 1
+                }
+                if p < end {
+                    artwork = Data(bytes[p..<end])
+                } else {
+                    // Fallback: locate JPEG (FF D8 FF) or PNG (89 50 4E 47) magic inside APIC frame
+                    var scan = pos
+                    while scan + 4 < end {
+                        if (bytes[scan] == 0xFF && bytes[scan + 1] == 0xD8 && bytes[scan + 2] == 0xFF) ||
+                           (bytes[scan] == 0x89 && bytes[scan + 1] == 0x50 && bytes[scan + 2] == 0x4E && bytes[scan + 3] == 0x47) {
+                            artwork = Data(bytes[scan..<end])
+                            break
+                        }
+                        scan += 1
+                    }
+                }
+            } else if fid == "USLT", fsize > 5, lyrics == nil {
+                let enc = bytes[pos]
+                let frameSlice = bytes[(pos + 4)..<(pos + fsize)]
                 var descEnd = frameSlice.startIndex
                 if enc == 1 || enc == 2 {
                     while descEnd + 1 < frameSlice.endIndex {
@@ -1296,22 +1444,16 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
                     }
                 }
                 if descEnd < frameSlice.endIndex {
-                    let payloadData = Data(frameSlice[descEnd..<frameSlice.endIndex])
-                    let decoded: String?
-                    switch enc {
-                    case 0: decoded = String(data: payloadData, encoding: .isoLatin1)
-                    case 1: decoded = String(data: payloadData, encoding: .utf16)
-                    case 2: decoded = String(data: payloadData, encoding: .utf16BigEndian)
-                    default: decoded = String(data: payloadData, encoding: .utf8)
-                    }
-                    if let txt = decoded, !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        return txt
-                    }
+                    lyrics = decodeText(enc, frameSlice[descEnd..<frameSlice.endIndex])
                 }
             }
             pos += fsize
         }
-        return nil
+        return (title, artist, artwork, lyrics)
+    }
+
+    private func extractRawID3USLT(fileURL: URL) -> String? {
+        parseRawID3Tags(fileURL: fileURL).lyrics
     }
 
     func importLyricsLRC(tid: String, text: String) -> [String: Any] {

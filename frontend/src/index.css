@@ -1393,16 +1393,16 @@ button, [role="button"], a {
   top: calc(100% + 5px);
   left: 0;
   min-width: 100%;
-  max-height: 195px;
+  max-height: 220px;
   overflow-y: auto;
-  z-index: 60;
-  background: rgba(12, 16, 28, 0.78);
-  backdrop-filter: blur(34px) saturate(200%);
-  -webkit-backdrop-filter: blur(34px) saturate(200%);
-  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  z-index: 90;
+  background: rgba(11, 15, 26, 0.92);
+  backdrop-filter: blur(36px) saturate(190%);
+  -webkit-backdrop-filter: blur(36px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
   border-radius: 16px;
   padding: 5px;
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
 }
 .nv-pl-pick-opt {
   display: block;
@@ -3384,12 +3384,12 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   display: flex;
   flex-direction: column;
   border-radius: 32px 32px 0 0;
-  background: rgba(14, 18, 30, 0.76);
-  border: 0.5px solid rgba(255, 255, 255, 0.18);
-  border-top-color: rgba(255, 255, 255, 0.34);
+  background: rgba(11, 15, 26, 0.90);
+  border: 0.5px solid rgba(255, 255, 255, 0.20);
+  border-top-color: rgba(255, 255, 255, 0.36);
   border-bottom: none;
-  backdrop-filter: blur(42px) saturate(200%);
-  -webkit-backdrop-filter: blur(42px) saturate(200%);
+  backdrop-filter: blur(44px) saturate(190%);
+  -webkit-backdrop-filter: blur(44px) saturate(190%);
   box-shadow: 0 -18px 56px rgba(0, 0, 0, 0.55);
   animation: iosSheetSlideUp 340ms cubic-bezier(0.22, 1.16, 0.36, 1) both;
 }
