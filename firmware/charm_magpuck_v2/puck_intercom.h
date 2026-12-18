@@ -24,6 +24,7 @@ extern void clearSpkRing();
 
 static httpd_handle_t g_audioHttpd = nullptr;
 static volatile bool g_intercomClientOpen = false;
+static uint32_t g_lastIntercomChimeMs = 0;
 
 // Pleasant two-tone doorbell / call chime (E5 -> C5) routed through Core 0 speaker ring
 static void playIntercomRingChime() {
@@ -49,12 +50,42 @@ static void playIntercomRingChime() {
 }
 
 static void triggerIntercomRing() {
+  uint32_t now = millis();
   g_puck.intercomActive = true;
   g_puck.intercomRinging = true;
   g_puck.intercomRingSeq++;
-  g_puck.intercomRingMs = millis();
-  g_puck.intercomTxUntilMs = millis() + 650UL; // Don't echo the chime itself back to mic
+  g_puck.intercomRingMs = now;
+  g_lastIntercomChimeMs = now;
+  g_puck.intercomTxUntilMs = now + 650UL; // Don't echo the chime itself back to mic
   playIntercomRingChime();
+}
+
+#ifndef STATUS_LED_PIN
+#define STATUS_LED_PIN 3
+#endif
+
+// Replays doorbell chime every 2.6s continuously until answered, declined, or 30s timeout!
+static void pollIntercomRingChime() {
+  if (!g_puck.intercomRinging) return;
+  if (g_intercomClientOpen) {
+    g_puck.intercomRinging = false;
+    return;
+  }
+  uint32_t now = millis();
+  if (now - g_puck.intercomRingMs > 30000UL) {
+    g_puck.intercomRinging = false;
+    g_puck.intercomActive = false;
+    digitalWrite(STATUS_LED_PIN, LOW);
+    return;
+  }
+  if (now - g_lastIntercomChimeMs >= 2600UL) {
+    g_lastIntercomChimeMs = now;
+    g_puck.intercomTxUntilMs = now + 650UL;
+    digitalWrite(STATUS_LED_PIN, HIGH);
+    playIntercomRingChime();
+    delay(45);
+    digitalWrite(STATUS_LED_PIN, LOW);
+  }
 }
 
 static void stopIntercomSession() {

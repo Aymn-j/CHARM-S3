@@ -488,21 +488,40 @@ export default function App() {
 
   useEffect(() => {
     const cleanupHaptics = installGlobalIosHaptics();
-    const w = window as unknown as { __charmSetTab?: (t: "camera" | "darkroom" | "lecture" | "quran") => void };
+    const w = window as unknown as {
+      __charmSetTab?: (t: "camera" | "darkroom" | "lecture" | "quran") => void;
+      __charmOpenIntercom?: () => void;
+    };
     w.__charmSetTab = (nextTab) => {
       if (nextTab === "camera" || nextTab === "darkroom" || nextTab === "lecture" || nextTab === "quran") {
         setTab(nextTab);
       }
     };
+    w.__charmOpenIntercom = () => {
+      setKaraokeOpen(false);
+      setIntercomOpen(true);
+      triggerHaptic("medium");
+    };
     return () => {
       cleanupHaptics();
       delete w.__charmSetTab;
+      delete w.__charmOpenIntercom;
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
       }
     };
   }, []);
+
+  // Repeating gentle iPhone haptic ring pulse while hardware call button is ringing
+  useEffect(() => {
+    if (!status?.intercom?.ringing || intercomOpen) return;
+    triggerHaptic("success");
+    const id = window.setInterval(() => {
+      triggerHaptic("medium");
+    }, 2600);
+    return () => window.clearInterval(id);
+  }, [status?.intercom?.ringing, intercomOpen]);
 
   useEffect(() => {
     syncNativeIosChrome({ tab, photos: photos.length });

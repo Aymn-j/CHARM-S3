@@ -61,7 +61,9 @@
 #define SIOC_GPIO_NUM    9
 
 #define IR_LED_PIN      47
+#ifndef STATUS_LED_PIN
 #define STATUS_LED_PIN   3
+#endif
 #define SHUTTER_BTN_PIN  0
 
 #define DAC_BCLK_PIN    45
@@ -2562,6 +2564,7 @@ void loop() {
   }
   pollSerialCommands(false);
   pollHardwareShutterButton();
+  pollIntercomRingChime();
   pollBlePresenceIfNeeded();
   pollStandaloneMotionSentry();
   pollWifiHealthWatchdog();

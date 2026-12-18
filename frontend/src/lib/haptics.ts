@@ -76,15 +76,15 @@ const INTERACTIVE_GLASS_SELECTOR = [
  */
 export function installGlobalIosHaptics(): () => void {
   let activeEl: HTMLElement | null = null;
+  let activeRect: DOMRect | null = null;
   let startX = 0;
   let startY = 0;
   let allowMagneticDrag = false;
 
-  const updateTouchCoords = (el: HTMLElement, ev: PointerEvent) => {
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
-    const xPct = Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100));
-    const yPct = Math.max(0, Math.min(100, ((ev.clientY - r.top) / r.height) * 100));
+  const updateTouchCoords = (el: HTMLElement, rect: DOMRect, clientX: number, clientY: number) => {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
     el.style.setProperty("--tg-x", `${xPct.toFixed(1)}%`);
     el.style.setProperty("--tg-y", `${yPct.toFixed(1)}%`);
   };
@@ -103,6 +103,7 @@ export function installGlobalIosHaptics(): () => void {
     if (!el || (el as HTMLButtonElement).disabled) return;
 
     activeEl = el;
+    activeRect = el.getBoundingClientRect();
     startX = ev.clientX;
     startY = ev.clientY;
     // Allow rubber-band magnetic finger drag on glass pills, HUD controls & buttons (not inside segmented sliders or range inputs)
@@ -113,7 +114,7 @@ export function installGlobalIosHaptics(): () => void {
       !el.classList.contains("tg-shutter-ring") &&
       !el.classList.contains("no-magnetic-drag");
 
-    updateTouchCoords(el, ev);
+    updateTouchCoords(el, activeRect, ev.clientX, ev.clientY);
     el.style.setProperty("--tg-dx", "0px");
     el.style.setProperty("--tg-dy", "0px");
     el.classList.add("is-tg-pressed");
@@ -145,8 +146,8 @@ export function installGlobalIosHaptics(): () => void {
   };
 
   const onPointerMove = (ev: PointerEvent) => {
-    if (!activeEl) return;
-    updateTouchCoords(activeEl, ev);
+    if (!activeEl || !activeRect) return;
+    updateTouchCoords(activeEl, activeRect, ev.clientX, ev.clientY);
     if (!allowMagneticDrag) return;
     const rawDx = ev.clientX - startX;
     const rawDy = ev.clientY - startY;
@@ -166,6 +167,7 @@ export function installGlobalIosHaptics(): () => void {
       activeEl.style.setProperty("--tg-dx", "0px");
       activeEl.style.setProperty("--tg-dy", "0px");
       activeEl = null;
+      activeRect = null;
       allowMagneticDrag = false;
     }
   };

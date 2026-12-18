@@ -32,6 +32,12 @@ import { DynamicSpeakerIcon } from "./NovaWidgets";
 
 export type KaraokeSkin =
   | "apple_glow"
+  | "paper_editorial"
+  | "aurora_silk"
+  | "golden_hour"
+  | "sakura_drift"
+  | "cassette_88"
+  | "obsidian_minimal"
   | "liquid_prism"
   | "chrome_y2k"
   | "viral_flash"
@@ -47,7 +53,13 @@ export type KaraokeSkin =
   | "ambient_night";
 
 const KARAOKE_SKINS: { key: KaraokeSkin; label: string; desc: string; swatch: string }[] = [
-  { key: "apple_glow", label: "XO Velvet", desc: "Apple Music Blur + Scrollable River", swatch: "linear-gradient(135deg,#f43f5e,#8b5cf6)" },
+  { key: "apple_glow", label: "XO Velvet", desc: "Apple Music Liquid Sweep + Scroll River", swatch: "linear-gradient(135deg,#f43f5e,#8b5cf6)" },
+  { key: "paper_editorial", label: "Paper Editorial", desc: "Warm Fine-Art Ivory Paper + Ink Sweep", swatch: "linear-gradient(135deg,#faf7f0,#d6cbb8,#1c1917)" },
+  { key: "aurora_silk", label: "Aurora Silk", desc: "Drifting Northern Lights + Pearl Sweep", swatch: "linear-gradient(135deg,#10b981,#38bdf8,#8b5cf6)" },
+  { key: "golden_hour", label: "Golden Hour", desc: "Warm Amber Sunset Glow + Serif Sweep", swatch: "linear-gradient(135deg,#fb923c,#f43f5e,#451a03)" },
+  { key: "sakura_drift", label: "Sakura Drift", desc: "Falling Blossom Petals + Twilight Sky", swatch: "linear-gradient(135deg,#fbcfe8,#f472b6,#1e1b4b)" },
+  { key: "cassette_88", label: "Cassette 88", desc: "Translucent Hi-Fi Deck + Spinning Reels", swatch: "linear-gradient(135deg,#f59e0b,#27272a,#09090b)" },
+  { key: "obsidian_minimal", label: "Obsidian", desc: "Pure OLED Black Keynote + Hairline", swatch: "linear-gradient(135deg,#ffffff,#3f3f46,#000000)" },
   { key: "liquid_prism", label: "Liquid Prism", desc: "iOS 26 Spatial Glass Cards + Caustics", swatch: "linear-gradient(135deg,#38bdf8,#f472b6,#fde047)" },
   { key: "chrome_y2k", label: "Chrome Y2K", desc: "Viral Metallic Chrome + Beat Stomp", swatch: "linear-gradient(135deg,#f8fafc,#94a3b8,#e879f9)" },
   { key: "viral_flash", label: "Viral Flash", desc: "Noir ↔ Cream Paper Editorial Flip", swatch: "linear-gradient(135deg,#111111 50%,#f7f5f0 50%)" },
@@ -133,7 +145,7 @@ function AmbientMotesCanvas({
   energy,
   active,
 }: {
-  mode: "noor" | "bokeh" | "amber" | "stars" | "rain" | "prism";
+  mode: "noor" | "bokeh" | "amber" | "stars" | "rain" | "prism" | "sakura";
   energy: number;
   active: boolean;
 }) {
@@ -145,7 +157,16 @@ function AmbientMotesCanvas({
     if (!active) return;
     let raf = 0;
     let lastTs = 0;
-    const count = mode === "bokeh" || mode === "prism" ? 16 : mode === "rain" ? 54 : mode === "stars" ? 64 : 34;
+    const count =
+      mode === "bokeh" || mode === "prism"
+        ? 16
+        : mode === "rain"
+          ? 54
+          : mode === "stars"
+            ? 64
+            : mode === "sakura"
+              ? 36
+              : 34;
     const pts = Array.from({ length: count }, (_, i) => ({
       x: ((i * 73.13) % 100) / 100,
       y: ((i * 41.79) % 100) / 100,
@@ -156,17 +177,23 @@ function AmbientMotesCanvas({
             ? 28 + (i % 5) * 22
             : mode === "rain"
               ? 12 + (i % 5) * 8
-              : 0.9 + (i % 4) * 0.8,
+              : mode === "sakura"
+                ? 3.2 + (i % 4) * 1.4
+                : 0.9 + (i % 4) * 0.8,
       vy:
         mode === "rain"
           ? 0.0085 + (i % 6) * 0.0024
-          : mode === "stars"
-            ? 0.00012 + (i % 4) * 0.00008
-            : (mode === "bokeh" || mode === "prism" ? 0.00016 : 0.00034) * (0.6 + (i % 5) * 0.22),
+          : mode === "sakura"
+            ? 0.0011 + (i % 5) * 0.00038
+            : mode === "stars"
+              ? 0.00012 + (i % 4) * 0.00008
+              : (mode === "bokeh" || mode === "prism" ? 0.00016 : 0.00034) * (0.6 + (i % 5) * 0.22),
       vx:
         mode === "rain"
           ? -0.0014
-          : (i % 2 === 0 ? 1 : -1) * (0.00009 + (i % 3) * 0.00006),
+          : mode === "sakura"
+            ? -0.00045 - (i % 3) * 0.00016
+            : (i % 2 === 0 ? 1 : -1) * (0.00009 + (i % 3) * 0.00006),
       phase: i * 0.85,
       tint: i % 4,
     }));
@@ -236,6 +263,41 @@ function AmbientMotesCanvas({
           ctx.moveTo(px, py);
           ctx.lineTo(px - p.r * 0.22, py + p.r);
           ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (mode === "sakura") {
+        ctx.globalCompositeOperation = "source-over";
+        for (const p of pts) {
+          p.y += p.vy * (1 + e * 0.45);
+          p.x += p.vx + Math.sin(t * 1.15 + p.phase) * 0.00075;
+          if (p.y > 1.06) {
+            p.y = -0.06;
+            p.x = (p.x + 0.43) % 1;
+          }
+          if (p.x < -0.06) p.x = 1.06;
+          if (p.x > 1.06) p.x = -0.06;
+          const px = p.x * w;
+          const py = p.y * h;
+          const rot = t * (0.6 + p.tint * 0.18) + p.phase;
+          const flutter = 0.55 + 0.45 * Math.abs(Math.cos(t * 1.8 + p.phase));
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(rot);
+          ctx.fillStyle =
+            p.tint === 0
+              ? `rgba(255, 228, 236, ${(0.76 * flutter).toFixed(3)})`
+              : p.tint === 1
+                ? `rgba(251, 182, 206, ${(0.68 * flutter).toFixed(3)})`
+                : p.tint === 2
+                  ? `rgba(244, 114, 182, ${(0.44 * flutter).toFixed(3)})`
+                  : `rgba(255, 241, 242, ${(0.82 * flutter).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.r * 1.35, p.r * 0.65 * flutter, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
         ctx.restore();
         return;
@@ -649,6 +711,70 @@ export function NovaKaraokeStage({
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const userScrollPauseUntilRef = useRef<number>(0);
 
+  // Interactive Apple Music Swipe-Down-to-Dismiss Sheet Gesture
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetDragging, setSheetDragging] = useState(false);
+  const [sheetDismissing, setSheetDismissing] = useState(false);
+  const sheetStartYRef = useRef(0);
+  const sheetStartTsRef = useRef(0);
+
+  useEffect(() => {
+    if (open) {
+      setSheetDragY(0);
+      setSheetDragging(false);
+      setSheetDismissing(false);
+    }
+  }, [open]);
+
+  const dismissStageSmooth = useCallback(() => {
+    triggerHaptic("light");
+    setSheetDismissing(true);
+    setSheetDragging(false);
+    window.setTimeout(() => {
+      onClose();
+      setSheetDismissing(false);
+      setSheetDragY(0);
+    }, 220);
+  }, [onClose]);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest("button, input, a")) return;
+    sheetStartYRef.current = e.clientY;
+    sheetStartTsRef.current = performance.now();
+    setSheetDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!sheetDragging) return;
+    const dy = Math.max(0, e.clientY - sheetStartYRef.current);
+    setSheetDragY(dy);
+  };
+
+  const handleHeaderPointerEnd = (e: React.PointerEvent<HTMLElement>) => {
+    if (!sheetDragging) return;
+    const dy = Math.max(0, e.clientY - sheetStartYRef.current);
+    const dt = Math.max(16, performance.now() - sheetStartTsRef.current);
+    const velocity = dy / dt;
+    setSheetDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    if (dy > 110 || (dy > 44 && velocity > 0.55)) {
+      dismissStageSmooth();
+    } else {
+      setSheetDragY(0);
+    }
+  };
+
   // Host-Mic Karaoke Singing Engine state
   const [micArmed, setMicArmed] = useState(false);
   const [micRecording, setMicRecording] = useState(false);
@@ -698,12 +824,19 @@ export function NovaKaraokeStage({
 
   useEffect(() => {
     if (!open || !isPlaying) return;
-    const id = window.setInterval(() => {
+    let raf = 0;
+    let lastEmit = 0;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (document.hidden) return;
+      if (now - lastEmit < 16) return;
+      lastEmit = now;
       const snap = lastPollRef.current;
-      const dt = Math.min(0.9, Math.max(0, (performance.now() - snap.ts) / 1000));
+      const dt = Math.min(1.1, Math.max(0, (performance.now() - snap.ts) / 1000));
       setSmoothElapsed(snap.elapsed + dt);
-    }, 60);
-    return () => window.clearInterval(id);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   }, [open, isPlaying]);
 
   useEffect(() => {
@@ -1056,36 +1189,63 @@ export function NovaKaraokeStage({
     skin === "viral_flash" &&
     !isInterludeLine(syncView.cur) &&
     ((syncView.words.length > 0 && syncView.words.length <= 2) || (syncView.idx >= 0 && syncView.idx % 4 === 3));
+  const isLightStage = skin === "paper_editorial" || isViralPaper;
+  const sheetScale = sheetDragY > 0 ? Math.max(0.95, 1 - sheetDragY / 3800) : 1;
 
   return createPortal(
     <div
       ref={stageRef}
-      className={`fixed inset-0 z-[999] flex flex-col overflow-hidden select-none transition-colors duration-300 ${
-        skin === "viral_flash"
-          ? isViralPaper
-            ? "ks-viral-paper"
-            : "ks-viral-noir"
-          : skin === "ambient_night"
-            ? "bg-[#040306] text-white"
-            : skin === "retro_vinyl"
-              ? "bg-[#110a06] text-white"
-              : skin === "quran_noor"
-                ? "bg-[#050d0c] text-white"
-                : skin === "starlight_drift"
-                  ? "bg-[#020514] text-white"
-                  : skin === "tokyo_rain"
-                    ? "bg-[#060916] text-white"
-                    : skin === "chrome_y2k"
-                      ? "bg-[#090a12] text-white"
-                      : skin === "kinetic_poster"
-                        ? "bg-[#09090b] text-white"
-                        : skin === "polaroid_reel"
-                          ? "bg-[#100d0b] text-white"
-                          : skin === "liquid_prism"
-                            ? "bg-[#080b18] text-white"
-                            : skin === "lyric_web"
-                              ? "bg-[#05060c] text-white"
-                              : "bg-[#07080e] text-white"
+      style={{
+        transform: sheetDismissing
+          ? "translate3d(0, 100%, 0)"
+          : sheetDragY > 0
+            ? `translate3d(0, ${sheetDragY}px, 0) scale(${sheetScale.toFixed(4)})`
+            : undefined,
+        borderRadius: sheetDragY > 4 ? "32px 32px 0 0" : undefined,
+        transition: sheetDragging
+          ? "none"
+          : "transform 340ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 260ms ease, background-color 300ms ease",
+      }}
+      className={`ks-stage-sheet fixed inset-0 z-[999] flex flex-col overflow-hidden select-none ${
+        isLightStage ? "ks-light-hud" : ""
+      } ${
+        skin === "paper_editorial"
+          ? "ks-paper-sheet"
+          : skin === "viral_flash"
+            ? isViralPaper
+              ? "ks-viral-paper"
+              : "ks-viral-noir"
+            : skin === "obsidian_minimal"
+              ? "bg-[#000000] text-white"
+              : skin === "aurora_silk"
+                ? "bg-[#040c12] text-white"
+                : skin === "golden_hour"
+                  ? "bg-[#140909] text-white"
+                  : skin === "sakura_drift"
+                    ? "bg-[#110c1e] text-white"
+                    : skin === "cassette_88"
+                      ? "bg-[#0c0b0e] text-white"
+                      : skin === "ambient_night"
+                        ? "bg-[#040306] text-white"
+                        : skin === "retro_vinyl"
+                          ? "bg-[#110a06] text-white"
+                          : skin === "quran_noor"
+                            ? "bg-[#050d0c] text-white"
+                            : skin === "starlight_drift"
+                              ? "bg-[#020514] text-white"
+                              : skin === "tokyo_rain"
+                                ? "bg-[#060916] text-white"
+                                : skin === "chrome_y2k"
+                                  ? "bg-[#090a12] text-white"
+                                  : skin === "kinetic_poster"
+                                    ? "bg-[#09090b] text-white"
+                                    : skin === "polaroid_reel"
+                                      ? "bg-[#100d0b] text-white"
+                                      : skin === "liquid_prism"
+                                        ? "bg-[#080b18] text-white"
+                                        : skin === "lyric_web"
+                                          ? "bg-[#05060c] text-white"
+                                          : "bg-[#07080e] text-white"
       }`}
     >
       {/* Dynamic Skin Backdrops */}
@@ -1108,8 +1268,73 @@ export function NovaKaraokeStage({
           aria-hidden="true"
         />
       )}
-      {!coverUrl && skin !== "ambient_night" && skin !== "quran_noor" && skin !== "viral_flash" && skin !== "lyric_web" && skin !== "starlight_drift" && skin !== "kinetic_poster" && (
-        <div className="pointer-events-none absolute inset-0 opacity-45" style={{ background: gradient }} aria-hidden="true" />
+      {!coverUrl &&
+        skin !== "ambient_night" &&
+        skin !== "quran_noor" &&
+        skin !== "viral_flash" &&
+        skin !== "lyric_web" &&
+        skin !== "starlight_drift" &&
+        skin !== "kinetic_poster" &&
+        skin !== "paper_editorial" &&
+        skin !== "aurora_silk" &&
+        skin !== "golden_hour" &&
+        skin !== "sakura_drift" &&
+        skin !== "cassette_88" &&
+        skin !== "obsidian_minimal" && (
+          <div className="pointer-events-none absolute inset-0 opacity-45" style={{ background: gradient }} aria-hidden="true" />
+        )}
+      {skin === "aurora_silk" && (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-16 ks-aurora-ribbon"
+            style={{
+              background:
+                "radial-gradient(ellipse 68% 42% at 28% 34%, rgba(16, 185, 129, 0.28) 0%, transparent 62%), radial-gradient(ellipse 64% 48% at 76% 62%, rgba(56, 189, 248, 0.26) 0%, transparent 64%), radial-gradient(ellipse 52% 40% at 52% 24%, rgba(139, 92, 246, 0.22) 0%, transparent 60%)",
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-16 ks-aurora-ribbon"
+            style={{
+              animationDelay: "-5.5s",
+              background:
+                "radial-gradient(ellipse 58% 36% at 68% 36%, rgba(45, 212, 191, 0.22) 0%, transparent 62%), radial-gradient(ellipse 50% 42% at 24% 72%, rgba(168, 85, 247, 0.18) 0%, transparent 65%)",
+            }}
+            aria-hidden="true"
+          />
+        </>
+      )}
+      {skin === "golden_hour" && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(circle at 50% 78%, rgba(251, 146, 60, ${(0.34 + lowEnergy * 0.18).toFixed(2)}) 0%, rgba(244, 63, 94, 0.20) 36%, rgba(42, 15, 24, 0.92) 78%)`,
+          }}
+          aria-hidden="true"
+        />
+      )}
+      {skin === "sakura_drift" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                "radial-gradient(circle at 26% 24%, rgba(244, 114, 182, 0.20) 0%, transparent 52%), radial-gradient(circle at 76% 74%, rgba(129, 140, 248, 0.20) 0%, transparent 58%), linear-gradient(180deg, #161028 0%, #1d1230 52%, #130c22 100%)",
+            }}
+            aria-hidden="true"
+          />
+          <AmbientMotesCanvas mode="sakura" energy={midEnergy} active={open} />
+        </>
+      )}
+      {skin === "cassette_88" && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(circle at 50% 42%, rgba(245, 158, 11, 0.12) 0%, rgba(24, 24, 27, 0.92) 58%, #09090b 100%)",
+          }}
+          aria-hidden="true"
+        />
       )}
       {skin === "liquid_prism" && (
         <>
@@ -1262,34 +1487,45 @@ export function NovaKaraokeStage({
         </div>
       )}
 
-      {/* Top Apple Music iOS 26 Stage Header — Guaranteed Uncrushed Title + Only 2 Clear Glass Icons */}
+      {/* Top Apple Music iOS 26 Stage Header — Swipe Down Anywhere Here to Dismiss Smoothly */}
       {!ambientClean && (
         <header
-          className="relative z-20 flex flex-col gap-2.5 px-5 sm:px-7 pb-2 bg-gradient-to-b from-black/32 via-black/10 to-transparent text-white"
+          onPointerDown={handleHeaderPointerDown}
+          onPointerMove={handleHeaderPointerMove}
+          onPointerUp={handleHeaderPointerEnd}
+          onPointerCancel={handleHeaderPointerEnd}
+          className={`relative z-20 flex flex-col gap-2.5 px-5 sm:px-7 pb-2 touch-none ${
+            isLightStage
+              ? "bg-gradient-to-b from-stone-900/[0.06] via-transparent to-transparent text-stone-900"
+              : "bg-gradient-to-b from-black/32 via-black/10 to-transparent text-white"
+          }`}
           style={{ paddingTop: "calc(env(safe-area-inset-top) + 8px)" }}
         >
           {/* Apple Sheet Grabber */}
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic("light");
-              onClose();
-            }}
+            onClick={dismissStageSmooth}
             aria-label="Dismiss Stage"
-            className="mx-auto w-10 h-1 rounded-full bg-white/28 hover:bg-white/45 transition cursor-pointer border-0"
+            className={`mx-auto w-10 h-1 rounded-full transition cursor-pointer border-0 ${
+              isLightStage ? "bg-stone-900/25 hover:bg-stone-900/45" : "bg-white/28 hover:bg-white/45"
+            }`}
           />
 
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <div
-                className="h-12 w-12 rounded-[14px] overflow-hidden border border-white/20 flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.42)]"
+                className={`h-12 w-12 rounded-[14px] overflow-hidden border flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.28)] ${
+                  isLightStage ? "border-stone-900/12" : "border-white/20"
+                }`}
                 style={{ background: !coverUrl ? gradient : undefined }}
               >
                 {coverUrl ? <img src={coverUrl} alt="" className="h-full w-full object-cover" /> : <Music size={18} className="text-white/80" />}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-[16px] font-bold text-white truncate tracking-tight leading-snug">{title}</div>
-                <div className="text-[12.5px] text-white/60 truncate leading-snug">
+                <div className={`text-[16px] font-bold truncate tracking-tight leading-snug ${isLightStage ? "text-stone-900" : "text-white"}`}>
+                  {title}
+                </div>
+                <div className={`text-[12.5px] truncate leading-snug ${isLightStage ? "text-stone-600" : "text-white/60"}`}>
                   {artist !== "—" ? artist : lyricsData?.synced ? "Synced Lyrics" : KARAOKE_SKINS.find((s) => s.key === skin)?.label ?? "Stage"}
                 </div>
               </div>
@@ -1310,10 +1546,7 @@ export function NovaKaraokeStage({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  triggerHaptic("light");
-                  onClose();
-                }}
+                onClick={dismissStageSmooth}
                 title="Close Stage"
                 className="lg-morph-pill h-9 w-9 justify-center p-0"
               >
@@ -1372,17 +1605,30 @@ export function NovaKaraokeStage({
                         void music.seekTo(ln.t);
                       }}
                       style={{
-                        filter: isCur ? "none" : dist === 1 ? "blur(0.35px)" : dist === 2 ? "blur(1.0px)" : "blur(1.8px)",
-                        opacity: isCur ? 1 : dist === 1 ? (isPast ? 0.38 : 0.56) : dist === 2 ? 0.28 : 0.16,
-                        transform: isCur ? "scale(1.025)" : "scale(0.97)",
+                        opacity: isCur ? 1 : dist === 1 ? (isPast ? 0.36 : 0.56) : dist === 2 ? 0.26 : 0.14,
+                        transform: isCur ? "translate3d(0, 0, 0) scale(1.02)" : "translate3d(0, 0, 0) scale(0.975)",
+                        willChange: "transform, opacity",
                       }}
-                      className={`block w-full text-left border-0 cursor-pointer transition-all duration-300 origin-left ${
+                      className={`block w-full text-left border-0 cursor-pointer transition-[transform,opacity] duration-300 ease-out origin-left ${
                         isPrism && isCur
                           ? "ks-prism-card rounded-[24px] px-5 py-4"
                           : "bg-transparent px-1 py-1"
                       } ${isAr ? "ks-arabic-script text-right origin-right" : ""}`}
                     >
                       <span
+                        style={
+                          isCur && !isAr && !isChrome
+                            ? ({
+                                "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                                "--sweep-lit": isLightStage ? "#1c1917" : isGold ? "#fef3c7" : "#ffffff",
+                                "--sweep-dim": isLightStage
+                                  ? "rgba(28, 25, 23, 0.28)"
+                                  : isGold
+                                    ? "rgba(254, 243, 199, 0.34)"
+                                    : "rgba(255, 255, 255, 0.34)",
+                              } as React.CSSProperties)
+                            : undefined
+                        }
                         className={`block font-extrabold tracking-tight leading-[1.22] ${
                           isAr
                             ? isCur
@@ -1394,15 +1640,19 @@ export function NovaKaraokeStage({
                         } ${
                           isCur && isChrome
                             ? "ks-chrome-text"
-                            : isGold
-                              ? "text-amber-50 drop-shadow-[0_4px_24px_rgba(251,191,36,0.34)]"
-                              : "text-white drop-shadow-[0_4px_24px_rgba(255,255,255,0.28)]"
+                            : isCur && !isAr
+                              ? "ks-liquid-sweep"
+                              : isLightStage
+                                ? "text-stone-900"
+                                : isGold
+                                  ? "text-amber-50"
+                                  : "text-white"
                         }`}
                       >
                         {ln.text}
                       </span>
                       {isCur && ln.translation && (
-                        <span className="mt-1.5 block text-sm sm:text-base font-medium text-white/78 leading-relaxed">
+                        <span className={`mt-1.5 block text-sm sm:text-base font-medium leading-relaxed ${isLightStage ? "text-stone-600" : "text-white/78"}`}>
                           {ln.translation}
                         </span>
                       )}
@@ -1415,6 +1665,317 @@ export function NovaKaraokeStage({
                 Tap Tools to search or import synced .LRC lyrics for this song.
               </div>
             )}
+          </div>
+        ) : skin === "paper_editorial" ? (
+          /* Paper Editorial — Museum Fine-Art Warm Ivory Sheet + Charcoal Ink Liquid Sweep */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-4">
+            <div className="flex items-center gap-3 text-[10.5px] font-serif uppercase tracking-[0.26em] text-stone-500">
+              <span className="h-[1px] w-8 bg-stone-400/50" />
+              <span className="truncate max-w-[220px]">{title}</span>
+              <span className="h-[1px] w-8 bg-stone-400/50" />
+            </div>
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="font-serif text-base sm:text-xl text-stone-500/55 hover:text-stone-800 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            {isInterludeLine(syncView.cur) ? (
+              <div className="flex items-center justify-center gap-2 py-6">
+                <span className="h-2 w-2 rounded-full bg-stone-700/45 animate-pulse" />
+                <span className="h-2 w-2 rounded-full bg-stone-700/45 animate-pulse" style={{ animationDelay: "160ms" }} />
+                <span className="h-2 w-2 rounded-full bg-stone-700/45 animate-pulse" style={{ animationDelay: "320ms" }} />
+              </div>
+            ) : (
+              <div
+                key={`paper-${syncView.idx}-${syncView.cur}`}
+                dir="auto"
+                style={
+                  !isArabicText(syncView.cur ?? title)
+                    ? ({
+                        "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                        "--sweep-lit": "#1c1917",
+                        "--sweep-dim": "rgba(28, 25, 23, 0.24)",
+                      } as React.CSSProperties)
+                    : undefined
+                }
+                className={`ks-paper-glide ${
+                  isArabicText(syncView.cur ?? title)
+                    ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85] text-stone-900"
+                    : "ks-liquid-sweep ks-viral-font text-[34px] sm:text-5xl md:text-6xl font-bold tracking-[-0.015em] leading-[1.18]"
+                }`}
+              >
+                {syncView.cur ?? title}
+              </div>
+            )}
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="font-serif text-lg sm:text-2xl text-stone-600/60 hover:text-stone-900 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "aurora_silk" ? (
+          /* Aurora Silk — Slow Drifting Northern Lights + Luminous Pearl Liquid Sweep */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-4">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-base sm:text-xl text-teal-100/38 hover:text-teal-50/85 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            {isInterludeLine(syncView.cur) ? (
+              <div className="ks-interlude-dots py-5">
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              <div
+                key={`aurora-${syncView.idx}-${syncView.cur}`}
+                dir="auto"
+                style={
+                  !isArabicText(syncView.cur ?? title)
+                    ? ({
+                        "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                        "--sweep-lit": "#f0fdfa",
+                        "--sweep-dim": "rgba(153, 246, 228, 0.28)",
+                      } as React.CSSProperties)
+                    : undefined
+                }
+                className={`ks-paper-glide ${
+                  isArabicText(syncView.cur ?? title)
+                    ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85] text-teal-50"
+                    : "ks-liquid-sweep text-[34px] sm:text-5xl md:text-6xl font-extrabold tracking-tight leading-[1.15]"
+                }`}
+              >
+                {syncView.cur ?? title}
+              </div>
+            )}
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-lg sm:text-2xl text-cyan-100/48 hover:text-white transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "golden_hour" ? (
+          /* Golden Hour — Warm Sunset Horizon + Dreamy Serif Liquid Sweep */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-4">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="font-serif text-base sm:text-xl text-orange-100/38 hover:text-orange-50/85 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`gold-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              style={
+                !isArabicText(syncView.cur ?? title)
+                  ? ({
+                      "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                      "--sweep-lit": "#fff7ed",
+                      "--sweep-dim": "rgba(253, 186, 116, 0.30)",
+                    } as React.CSSProperties)
+                  : undefined
+              }
+              className={`ks-paper-glide ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85] text-orange-50"
+                  : "ks-liquid-sweep font-serif text-[34px] sm:text-5xl md:text-6xl font-bold tracking-tight leading-[1.18]"
+              }`}
+            >
+              {syncView.cur ?? title}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="font-serif text-lg sm:text-2xl text-rose-100/48 hover:text-orange-50 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "sakura_drift" ? (
+          /* Sakura Drift — Falling Blossom Petals + Twilight Sky */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-4">
+            <span className="text-[11px] font-mono tracking-[0.28em] text-pink-200/60 uppercase">
+              ✿ · {title}
+            </span>
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-base sm:text-xl text-pink-100/36 hover:text-pink-50/85 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`sakura-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              style={
+                !isArabicText(syncView.cur ?? title)
+                  ? ({
+                      "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                      "--sweep-lit": "#fff1f2",
+                      "--sweep-dim": "rgba(251, 207, 232, 0.30)",
+                    } as React.CSSProperties)
+                  : undefined
+              }
+              className={`ks-paper-glide ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85] text-pink-50"
+                  : "ks-liquid-sweep text-[32px] sm:text-5xl md:text-6xl font-bold tracking-tight leading-[1.18]"
+              }`}
+            >
+              {syncView.cur ?? title}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-lg sm:text-2xl text-pink-100/46 hover:text-white transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "cassette_88" ? (
+          /* Cassette 88 — Translucent Hi-Fi Tape Deck + Dual Spinning Spools */
+          <div className="w-full max-w-4xl flex flex-col items-center justify-center gap-7 px-4">
+            <div className="w-full max-w-[330px] rounded-[20px] border border-white/14 bg-zinc-900/75 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+              <div className="flex items-center justify-between text-[10px] font-mono tracking-[0.2em] uppercase text-amber-300/75 pb-2.5 border-b border-white/10">
+                <span>SIDE A · TYPE II</span>
+                <span className="num">{formatMusicTime(smoothElapsed)}</span>
+              </div>
+              <div className="my-3.5 rounded-[12px] bg-black/75 border border-white/10 px-5 py-4 flex items-center justify-between gap-4">
+                {[0, 1].map((spool) => (
+                  <svg
+                    key={spool}
+                    viewBox="0 0 64 64"
+                    className="h-14 w-14 ks-reel-spin"
+                    style={{ animationPlayState: isPlaying ? "running" : "paused" }}
+                  >
+                    <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="2.5" />
+                    <circle cx="32" cy="32" r="14" fill="rgba(245,158,11,0.16)" stroke="rgba(251,191,36,0.72)" strokeWidth="2" />
+                    <line x1="32" y1="18" x2="32" y2="25" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+                    <line x1="32" y1="39" x2="32" y2="46" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+                    <line x1="18" y1="32" x2="25" y2="32" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+                    <line x1="39" y1="32" x2="46" y2="32" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+                  </svg>
+                ))}
+              </div>
+              <div className="text-center text-xs font-semibold text-white/85 truncate">{title}</div>
+            </div>
+
+            <div className="text-center space-y-3 max-w-2xl">
+              <div
+                key={`tape-${syncView.idx}-${syncView.cur}`}
+                dir="auto"
+                style={
+                  !isArabicText(syncView.cur ?? title)
+                    ? ({
+                        "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                        "--sweep-lit": "#fef3c7",
+                        "--sweep-dim": "rgba(254, 243, 199, 0.28)",
+                      } as React.CSSProperties)
+                    : undefined
+                }
+                className={`ks-paper-glide ${
+                  isArabicText(syncView.cur ?? title)
+                    ? "ks-arabic-script text-3xl sm:text-5xl font-bold leading-[1.8] text-amber-50"
+                    : "ks-liquid-sweep text-2xl sm:text-4xl font-bold tracking-tight leading-snug"
+                }`}
+              >
+                {syncView.cur ?? title}
+              </div>
+              {syncView.next1 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                  className="text-sm sm:text-lg text-zinc-400 hover:text-amber-100 transition bg-transparent border-0 cursor-pointer"
+                >
+                  {syncView.next1.text}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : skin === "obsidian_minimal" ? (
+          /* Obsidian — Pure OLED Pitch-Black Apple Keynote Minimalism + Hairline */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-7 px-4">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-base sm:text-xl font-medium text-white/24 hover:text-white/75 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`obs-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              style={
+                !isArabicText(syncView.cur ?? title)
+                  ? ({
+                      "--sweep-pct": `${(isPlaying ? syncView.linePct : 100).toFixed(1)}%`,
+                      "--sweep-lit": "#ffffff",
+                      "--sweep-dim": "rgba(255, 255, 255, 0.20)",
+                    } as React.CSSProperties)
+                  : undefined
+              }
+              className={`ks-paper-glide ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85] text-white"
+                  : "ks-liquid-sweep text-[36px] sm:text-6xl md:text-7xl font-bold tracking-[-0.03em] leading-[1.1]"
+              }`}
+            >
+              {syncView.cur ?? title}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-lg sm:text-2xl font-medium text-white/36 hover:text-white/85 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+            <div className="w-44 h-[1.5px] rounded-full bg-white/12 overflow-hidden">
+              <div
+                className="h-full bg-white/90"
+                style={{ width: `${pct.toFixed(2)}%` }}
+              />
+            </div>
           </div>
         ) : skin === "liquid_prism" ? (
           /* Liquid Prism — iOS 26 / VisionOS Floating Spatial Crystal Glass Lyric Cards */
@@ -2075,11 +2636,11 @@ export function NovaKaraokeStage({
                             void music.seekTo(ln.t);
                           }}
                           style={{
-                            filter: isCur ? "none" : dist === 1 ? "blur(0.45px)" : dist === 2 ? "blur(1.2px)" : "blur(2px)",
-                            opacity: isCur ? 1 : dist === 1 ? (isPast ? 0.34 : 0.50) : dist === 2 ? 0.24 : 0.14,
-                            transform: isCur ? "scale(1.03)" : "scale(0.97)",
+                            opacity: isCur ? 1 : dist === 1 ? (isPast ? 0.34 : 0.54) : dist === 2 ? 0.24 : 0.13,
+                            transform: isCur ? "translate3d(0, 0, 0) scale(1.025)" : "translate3d(0, 0, 0) scale(0.975)",
+                            willChange: "transform, opacity",
                           }}
-                          className={`block w-full text-left bg-transparent border-0 cursor-pointer transition-all duration-300 origin-left ${
+                          className={`block w-full text-left bg-transparent border-0 cursor-pointer transition-[transform,opacity] duration-300 ease-out origin-left ${
                             isAr ? "ks-arabic-script text-right origin-right" : ""
                           }`}
                         >
@@ -2094,13 +2655,22 @@ export function NovaKaraokeStage({
                               <span className="text-lg text-white/35">• • •</span>
                             )
                           ) : isCur && !isAr ? (
-                            <span className="inline-flex flex-wrap gap-x-2.5 gap-y-1 text-[30px] sm:text-5xl font-black tracking-tight leading-[1.15] drop-shadow-[0_4px_26px_rgba(255,255,255,0.34)]">
+                            <span className="inline-flex flex-wrap gap-x-2.5 gap-y-1 text-[30px] sm:text-5xl font-black tracking-tight leading-[1.15]">
                               {words.map((w, wi) => {
-                                const lit = wi <= syncView.litFloat || !isPlaying;
+                                const wordPct = !isPlaying
+                                  ? 100
+                                  : Math.max(0, Math.min(100, (syncView.litFloat - wi) * 100));
                                 return (
                                   <span
                                     key={`${wi}-${w}`}
-                                    className={`transition-colors duration-200 ${lit ? "text-white" : "text-white/38"}`}
+                                    className="ks-liquid-sweep"
+                                    style={
+                                      {
+                                        "--sweep-pct": `${wordPct.toFixed(1)}%`,
+                                        "--sweep-lit": "#ffffff",
+                                        "--sweep-dim": "rgba(255, 255, 255, 0.34)",
+                                      } as React.CSSProperties
+                                    }
                                   >
                                     {w}
                                   </span>
@@ -2307,20 +2877,26 @@ export function NovaKaraokeStage({
       {/* Bottom Authentic Apple Music iOS 26 Stage Deck */}
       {!ambientClean && (
         <footer
-          className="relative z-20 bg-gradient-to-t from-black/52 via-black/18 to-transparent px-5 sm:px-8 pt-1 space-y-3 text-white"
+          className={`relative z-20 px-5 sm:px-8 pt-1 space-y-3 ${
+            isLightStage
+              ? "bg-gradient-to-t from-stone-900/[0.08] via-stone-900/[0.02] to-transparent text-stone-900"
+              : "bg-gradient-to-t from-black/52 via-black/18 to-transparent text-white"
+          }`}
           style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }}
         >
-          {/* Floating Upward-Expanding Clear Liquid Glass 14-Theme Gallery */}
+          {/* Floating Upward-Expanding Clear Liquid Glass 20-Theme Gallery */}
           {stylesOpen && (
-            <div className="lg-morph-popover p-3 max-h-[42vh] overflow-y-auto no-scrollbar">
+            <div className="lg-morph-popover p-3 max-h-[44vh] overflow-y-auto no-scrollbar">
               <div className="flex items-center justify-between px-1 pb-2">
-                <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/70">
+                <span className={`text-[11px] font-bold uppercase tracking-[0.16em] ${isLightStage ? "text-stone-700" : "text-white/70"}`}>
                   Stage Themes ({KARAOKE_SKINS.length})
                 </span>
                 <button
                   type="button"
                   onClick={() => setStylesOpen(false)}
-                  className="text-[11px] font-semibold text-white/55 hover:text-white cursor-pointer bg-transparent border-0"
+                  className={`text-[11px] font-semibold cursor-pointer bg-transparent border-0 ${
+                    isLightStage ? "text-stone-600 hover:text-stone-900" : "text-white/55 hover:text-white"
+                  }`}
                 >
                   Done
                 </button>
@@ -2342,12 +2918,12 @@ export function NovaKaraokeStage({
                       }`}
                     >
                       <span
-                        className="h-6 w-6 rounded-full shrink-0 border border-white/40"
+                        className={`h-6 w-6 rounded-full shrink-0 border ${isLightStage ? "border-stone-900/20" : "border-white/40"}`}
                         style={{ background: s.swatch }}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[12px] font-bold text-white truncate">{s.label}</span>
-                        <span className="block text-[10px] text-white/55 truncate">{s.desc}</span>
+                        <span className={`block text-[12px] font-bold truncate ${isLightStage ? "text-stone-900" : "text-white"}`}>{s.label}</span>
+                        <span className={`block text-[10px] truncate ${isLightStage ? "text-stone-600" : "text-white/55"}`}>{s.desc}</span>
                       </span>
                     </button>
                   );
@@ -2494,7 +3070,8 @@ export function NovaKaraokeStage({
             value={smoothElapsed}
             max={dur}
             disabled={dur <= 0}
-            fillClassName="bg-white/92"
+            lightMode={isLightStage}
+            fillClassName={isLightStage ? "bg-stone-900/85" : "bg-white/92"}
             leftLabel={formatMusicTime(smoothElapsed)}
             rightLabel={dur > 0 ? `-${formatMusicTime(Math.max(0, dur - smoothElapsed))}` : "0:00"}
             formatPreview={(sec) => formatMusicTime(sec)}
@@ -2523,7 +3100,15 @@ export function NovaKaraokeStage({
                 triggerHaptic("selection");
                 music.toggleShuffle();
               }}
-              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 ${music.shuffleOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
+              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 ${
+                music.shuffleOn
+                  ? isLightStage
+                    ? "text-sky-700"
+                    : "text-sky-300"
+                  : isLightStage
+                    ? "text-stone-600 hover:text-stone-900"
+                    : "text-white/50 hover:text-white"
+              }`}
               title="Shuffle"
             >
               <Shuffle size={18} />
@@ -2536,7 +3121,9 @@ export function NovaKaraokeStage({
                 music.playPrev();
               }}
               disabled={music.activeTracks.length === 0}
-              className="p-2.5 rounded-full text-white/92 hover:text-white cursor-pointer transition active:scale-90 disabled:opacity-35"
+              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 disabled:opacity-35 ${
+                isLightStage ? "text-stone-900 hover:text-black" : "text-white/92 hover:text-white"
+              }`}
               title="Previous"
             >
               <SkipBack size={26} fill="currentColor" />
@@ -2549,7 +3136,11 @@ export function NovaKaraokeStage({
                 triggerHaptic("medium");
                 void music.togglePlayPause();
               }}
-              className="flex h-15 w-15 items-center justify-center rounded-full bg-white text-black shadow-[0_8px_28px_rgba(255,255,255,0.28)] active:scale-92 transition cursor-pointer disabled:opacity-40"
+              className={`flex h-15 w-15 items-center justify-center rounded-full active:scale-92 transition cursor-pointer disabled:opacity-40 ${
+                isLightStage
+                  ? "bg-stone-900 text-stone-50 shadow-[0_8px_24px_rgba(28,25,23,0.28)]"
+                  : "bg-white text-black shadow-[0_8px_28px_rgba(255,255,255,0.28)]"
+              }`}
               title={isPlaying ? "Pause" : "Play"}
             >
               {isPlaying ? <Pause size={26} fill="currentColor" /> : <Play size={26} fill="currentColor" style={{ marginLeft: 3 }} />}
@@ -2562,7 +3153,9 @@ export function NovaKaraokeStage({
                 music.playNext();
               }}
               disabled={music.activeTracks.length === 0}
-              className="p-2.5 rounded-full text-white/92 hover:text-white cursor-pointer transition active:scale-90 disabled:opacity-35"
+              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 disabled:opacity-35 ${
+                isLightStage ? "text-stone-900 hover:text-black" : "text-white/92 hover:text-white"
+              }`}
               title="Next"
             >
               <SkipForward size={26} fill="currentColor" />
@@ -2574,7 +3167,15 @@ export function NovaKaraokeStage({
                 triggerHaptic("selection");
                 music.toggleRepeat();
               }}
-              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 ${music.repeatOn ? "text-sky-300" : "text-white/50 hover:text-white"}`}
+              className={`p-2.5 rounded-full cursor-pointer transition active:scale-90 ${
+                music.repeatOn
+                  ? isLightStage
+                    ? "text-sky-700"
+                    : "text-sky-300"
+                  : isLightStage
+                    ? "text-stone-600 hover:text-stone-900"
+                    : "text-white/50 hover:text-white"
+              }`}
               title="Repeat"
             >
               <Repeat size={18} />
@@ -2586,7 +3187,7 @@ export function NovaKaraokeStage({
             <button
               type="button"
               onClick={() => music.changeVolume(music.volume === 0 ? lastVolRef.current || 80 : 0)}
-              className="text-white/65 hover:text-white cursor-pointer shrink-0"
+              className={`cursor-pointer shrink-0 ${isLightStage ? "text-stone-700 hover:text-stone-900" : "text-white/65 hover:text-white"}`}
               title={music.volume === 0 ? "Unmute" : "Mute"}
             >
               <DynamicSpeakerIcon volume={music.volume} muted={music.volume === 0} size={15} />
@@ -2594,12 +3195,15 @@ export function NovaKaraokeStage({
             <AppleMusicScrubber
               value={music.volume}
               max={100}
-              fillClassName="bg-white/85"
+              lightMode={isLightStage}
+              fillClassName={isLightStage ? "bg-stone-800/85" : "bg-white/85"}
               onChangeLive={(v) => music.changeVolume(Math.round(v))}
               onCommit={(v) => music.changeVolume(Math.round(v))}
               className="flex-1"
             />
-            <span className="font-mono text-[11px] text-white/52 num w-8 text-right">{music.volume}%</span>
+            <span className={`font-mono text-[11px] num w-8 text-right ${isLightStage ? "text-stone-700" : "text-white/52"}`}>
+              {music.volume}%
+            </span>
           </div>
 
           {/* Row 4: Apple Music Minimalist Bottom Utility Bar (Themes · Scroll Lyrics · Sing · Zen) */}

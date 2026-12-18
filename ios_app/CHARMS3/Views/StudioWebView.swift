@@ -21,6 +21,14 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
     private var webView: WKWebView!
     private var activeDownloadURL: URL?
     private var isSyncingFromJS = false
+    private var isWebLoaded = false
+
+    // Persistent pre-warmed Apple Taptic Engine generators (< 2ms haptic latency!)
+    private let selectionHaptic = UISelectionFeedbackGenerator()
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private let heavyHaptic = UIImpactFeedbackGenerator(style: .heavy)
+    private let notifyHaptic = UINotificationFeedbackGenerator()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -73,12 +81,32 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         wv.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
         wv.scrollView.showsHorizontalScrollIndicator = false
         wv.scrollView.bounces = true
+        wv.scrollView.delaysContentTouches = false
+        wv.scrollView.canCancelContentTouches = true
+        wv.scrollView.decelerationRate = .normal
         wv.allowsBackForwardNavigationGestures = false
         wv.allowsLinkPreview = false
         wv.translatesAutoresizingMaskIntoConstraints = false
         self.webView = wv
 
+        selectionHaptic.prepare()
+        lightHaptic.prepare()
+        mediumHaptic.prepare()
+
         attachWebView(to: vcs[0])
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleOpenIntercomNotification),
+            name: SentryNotificationManager.openIntercomNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleOpenDarkroomNotification),
+            name: SentryNotificationManager.openDarkroomNotification,
+            object: nil
+        )
 
         CharmLocalHTTPServer.shared.whenReady { [weak self] in
             guard let self else { return }
@@ -115,36 +143,30 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "charmHaptic" {
             let kind = (message.body as? String) ?? "light"
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 switch kind {
                 case "selection":
-                    let gen = UISelectionFeedbackGenerator()
-                    gen.prepare()
-                    gen.selectionChanged()
+                    self.selectionHaptic.selectionChanged()
+                    self.selectionHaptic.prepare()
                 case "medium":
-                    let gen = UIImpactFeedbackGenerator(style: .medium)
-                    gen.prepare()
-                    gen.impactOccurred()
+                    self.mediumHaptic.impactOccurred()
+                    self.mediumHaptic.prepare()
                 case "heavy":
-                    let gen = UIImpactFeedbackGenerator(style: .heavy)
-                    gen.prepare()
-                    gen.impactOccurred()
+                    self.heavyHaptic.impactOccurred()
+                    self.heavyHaptic.prepare()
                 case "success":
-                    let gen = UINotificationFeedbackGenerator()
-                    gen.prepare()
-                    gen.notificationOccurred(.success)
+                    self.notifyHaptic.notificationOccurred(.success)
+                    self.notifyHaptic.prepare()
                 case "warning":
-                    let gen = UINotificationFeedbackGenerator()
-                    gen.prepare()
-                    gen.notificationOccurred(.warning)
+                    self.notifyHaptic.notificationOccurred(.warning)
+                    self.notifyHaptic.prepare()
                 case "error":
-                    let gen = UINotificationFeedbackGenerator()
-                    gen.prepare()
-                    gen.notificationOccurred(.error)
+                    self.notifyHaptic.notificationOccurred(.error)
+                    self.notifyHaptic.prepare()
                 default:
-                    let gen = UIImpactFeedbackGenerator(style: .light)
-                    gen.prepare()
-                    gen.impactOccurred()
+                    self.lightHaptic.impactOccurred()
+                    self.lightHaptic.prepare()
                 }
             }
             return
@@ -232,6 +254,52 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         activeDownloadURL = nil
         DispatchQueue.main.async { [weak self] in
             self?.presentShareSheet(items: [fileURL])
+        }
+    }
+
+    private func triggerJSAction(_ jsCheck: String, _ jsInvoke: String, retriesLeft: Int = 8) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let wv = self.webView else { return }
+            wv.evaluateJavaScript("Boolean(\(jsCheck))") { [weak self] result, _ in
+                if let ready = result as? Bool, ready {
+                    wv.evaluateJavaScript(jsInvoke, completionHandler: nil)
+                } else if retriesLeft > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                        self?.triggerJSAction(jsCheck, jsInvoke, retriesLeft: retriesLeft - 1)
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func handleOpenIntercomNotification() {
+        guard isWebLoaded else { return }
+        _ = SentryNotificationManager.shared.consumePendingAction()
+        triggerJSAction("typeof window.__charmOpenIntercom === 'function'", "window.__charmOpenIntercom();")
+    }
+
+    @objc private func handleOpenDarkroomNotification() {
+        guard isWebLoaded else { return }
+        _ = SentryNotificationManager.shared.consumePendingAction()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let vcs = self.viewControllers, vcs.count > 1 {
+                self.selectedIndex = 1
+                self.attachWebView(to: vcs[1])
+            }
+            self.triggerJSAction("typeof window.__charmSetTab === 'function'", "window.__charmSetTab('darkroom');")
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isWebLoaded = true
+        guard let pending = SentryNotificationManager.shared.consumePendingAction() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            if pending == "intercom" {
+                self?.triggerJSAction("typeof window.__charmOpenIntercom === 'function'", "window.__charmOpenIntercom();")
+            } else if pending == "darkroom" {
+                self?.handleOpenDarkroomNotification()
+            }
         }
     }
 

@@ -8,6 +8,7 @@ interface AppleMusicScrubberProps {
   onChangeLive?: (val: number) => void;
   onCommit: (val: number) => void;
   fillClassName?: string;
+  lightMode?: boolean;
   leftLabel?: string;
   rightLabel?: string;
   formatPreview?: (val: number) => string;
@@ -27,6 +28,7 @@ export function AppleMusicScrubber({
   onChangeLive,
   onCommit,
   fillClassName = "bg-white",
+  lightMode = false,
   leftLabel,
   rightLabel,
   formatPreview,
@@ -126,8 +128,14 @@ export function AppleMusicScrubber({
         className={`relative flex items-center h-8 w-full ${disabled || max <= 0 ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}
       >
         <div
-          className={`relative w-full rounded-full overflow-hidden bg-white/16 transition-all duration-200 ${
-            dragging ? "h-[9px] bg-white/24 shadow-[0_0_16px_rgba(255,255,255,0.22)]" : "h-[5px]"
+          className={`relative w-full rounded-full overflow-hidden transition-all duration-200 ${
+            lightMode
+              ? dragging
+                ? "h-[9px] bg-stone-900/22"
+                : "h-[5px] bg-stone-900/14"
+              : dragging
+                ? "h-[9px] bg-white/24 shadow-[0_0_16px_rgba(255,255,255,0.22)]"
+                : "h-[5px] bg-white/16"
           }`}
         >
           <div
@@ -138,8 +146,12 @@ export function AppleMusicScrubber({
       </div>
 
       {(leftLabel !== undefined || rightLabel !== undefined) && (
-        <div className="flex items-center justify-between -mt-1 px-0.5 text-[11px] font-mono tabular-nums text-white/58">
-          <span className={dragging ? "text-white font-semibold" : ""}>
+        <div
+          className={`flex items-center justify-between -mt-1 px-0.5 text-[11px] font-mono tabular-nums ${
+            lightMode ? "text-stone-600" : "text-white/58"
+          }`}
+        >
+          <span className={dragging ? (lightMode ? "text-stone-950 font-semibold" : "text-white font-semibold") : ""}>
             {dragging && formatPreview ? formatPreview(effectiveVal) : leftLabel}
           </span>
           <span>{rightLabel}</span>

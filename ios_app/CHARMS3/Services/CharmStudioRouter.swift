@@ -1692,6 +1692,9 @@ final class CharmStudioRouter: @unchecked Sendable {
             try? await api.sendHardwareCommand("CHIME 1")
             _ = PhoneMusicVault.shared.playDemoChime(volume: 95)
 
+        case "intercom_stop":
+            _ = await invokeLocalJSON(path: "/api/intercom/stop")
+
         case "speaker_toggle":
             lock.lock(); let espOn = espSpeakerStreaming; lock.unlock()
             if espOn {
