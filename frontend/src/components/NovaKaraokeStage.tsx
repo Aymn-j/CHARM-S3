@@ -3,11 +3,13 @@ import { createPortal } from "react-dom";
 import {
   Download,
   EyeOff,
+  ListMusic,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
   Music,
+  Palette,
   Pause,
   Play,
   RefreshCw,
@@ -24,12 +26,19 @@ import {
 } from "lucide-react";
 import { formatMusicTime, trackGradient, type NovaMusicController } from "../hooks/useNovaMusicController";
 import { api } from "../lib/api";
+import { triggerHaptic } from "../lib/haptics";
 import type { SpeakerEqMode, SpeakerStatus, TrackLyrics } from "../lib/types";
 import { DynamicSpeakerIcon } from "./NovaWidgets";
 
 export type KaraokeSkin =
   | "apple_glow"
+  | "liquid_prism"
+  | "chrome_y2k"
   | "viral_flash"
+  | "tokyo_rain"
+  | "starlight_drift"
+  | "polaroid_reel"
+  | "kinetic_poster"
   | "lyric_web"
   | "quran_noor"
   | "liquid_ink"
@@ -37,15 +46,21 @@ export type KaraokeSkin =
   | "neon_karaoke"
   | "ambient_night";
 
-const KARAOKE_SKINS: { key: KaraokeSkin; label: string; desc: string }[] = [
-  { key: "apple_glow", label: "XO Velvet", desc: "Split Cover + Spring Blur Lyrics" },
-  { key: "viral_flash", label: "Viral Flash", desc: "Noir ↔ Cream Paper Editorial Flip" },
-  { key: "lyric_web", label: "Lyric Web", desc: "Disassembled Word Spider-Web" },
-  { key: "quran_noor", label: "Noor · Verse", desc: "Sacred Gold & Arabic Calligraphy" },
-  { key: "liquid_ink", label: "Liquid Ink", desc: "3D Word Choreography + Bokeh" },
-  { key: "retro_vinyl", label: "Amber Vinyl", desc: "Candlelight Turntable + Serif" },
-  { key: "neon_karaoke", label: "Neon Pulse", desc: "Word-by-Word Elastic Wave" },
-  { key: "ambient_night", label: "After Hours", desc: "Cinema Subtitles + Ember" },
+const KARAOKE_SKINS: { key: KaraokeSkin; label: string; desc: string; swatch: string }[] = [
+  { key: "apple_glow", label: "XO Velvet", desc: "Apple Music Blur + Scrollable River", swatch: "linear-gradient(135deg,#f43f5e,#8b5cf6)" },
+  { key: "liquid_prism", label: "Liquid Prism", desc: "iOS 26 Spatial Glass Cards + Caustics", swatch: "linear-gradient(135deg,#38bdf8,#f472b6,#fde047)" },
+  { key: "chrome_y2k", label: "Chrome Y2K", desc: "Viral Metallic Chrome + Beat Stomp", swatch: "linear-gradient(135deg,#f8fafc,#94a3b8,#e879f9)" },
+  { key: "viral_flash", label: "Viral Flash", desc: "Noir ↔ Cream Paper Editorial Flip", swatch: "linear-gradient(135deg,#111111 50%,#f7f5f0 50%)" },
+  { key: "tokyo_rain", label: "Tokyo Rain", desc: "Lo-Fi Raindrop Window + Neon Bokeh", swatch: "linear-gradient(135deg,#0ea5e9,#ec4899,#0f172a)" },
+  { key: "starlight_drift", label: "Starlight", desc: "Deep-Space Cosmos + Shooting Stars", swatch: "linear-gradient(135deg,#312e81,#38bdf8,#020617)" },
+  { key: "polaroid_reel", label: "Polaroid Reel", desc: "Aesthetic Instant Film + Caption", swatch: "linear-gradient(135deg,#faf8f4,#fb923c,#1f2937)" },
+  { key: "kinetic_poster", label: "Keynote", desc: "Swiss Giant Kinetic Poster Slam", swatch: "linear-gradient(135deg,#ef4444,#ffffff,#09090b)" },
+  { key: "lyric_web", label: "Lyric Web", desc: "Disassembled Word Spider-Web", swatch: "linear-gradient(135deg,#38bdf8,#a855f7)" },
+  { key: "quran_noor", label: "Noor · Verse", desc: "Sacred Gold & Arabic Calligraphy", swatch: "linear-gradient(135deg,#fbbf24,#065f46)" },
+  { key: "liquid_ink", label: "Liquid Ink", desc: "3D Word Choreography + Bokeh", swatch: "linear-gradient(135deg,#fb7185,#38bdf8)" },
+  { key: "retro_vinyl", label: "Amber Vinyl", desc: "Candlelight Turntable + Serif", swatch: "linear-gradient(135deg,#f59e0b,#451a03)" },
+  { key: "neon_karaoke", label: "Neon Pulse", desc: "Word-by-Word Elastic Neon Wave", swatch: "linear-gradient(135deg,#22d3ee,#e879f9)" },
+  { key: "ambient_night", label: "After Hours", desc: "A24 Cinema Subtitles + Ember", swatch: "linear-gradient(135deg,#be123c,#18181b)" },
 ];
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
@@ -118,7 +133,7 @@ function AmbientMotesCanvas({
   energy,
   active,
 }: {
-  mode: "noor" | "bokeh" | "amber";
+  mode: "noor" | "bokeh" | "amber" | "stars" | "rain" | "prism";
   energy: number;
   active: boolean;
 }) {
@@ -130,15 +145,30 @@ function AmbientMotesCanvas({
     if (!active) return;
     let raf = 0;
     let lastTs = 0;
-    const count = mode === "bokeh" ? 18 : 34;
+    const count = mode === "bokeh" || mode === "prism" ? 16 : mode === "rain" ? 54 : mode === "stars" ? 64 : 34;
     const pts = Array.from({ length: count }, (_, i) => ({
       x: ((i * 73.13) % 100) / 100,
       y: ((i * 41.79) % 100) / 100,
-      r: mode === "bokeh" ? 28 + (i % 5) * 22 : 1.1 + (i % 4) * 0.9,
-      vy: (mode === "bokeh" ? 0.00018 : 0.00034) * (0.6 + (i % 5) * 0.22),
-      vx: ((i % 2 === 0 ? 1 : -1) * (0.00009 + (i % 3) * 0.00006)),
+      r:
+        mode === "prism"
+          ? 44 + (i % 4) * 28
+          : mode === "bokeh"
+            ? 28 + (i % 5) * 22
+            : mode === "rain"
+              ? 12 + (i % 5) * 8
+              : 0.9 + (i % 4) * 0.8,
+      vy:
+        mode === "rain"
+          ? 0.0085 + (i % 6) * 0.0024
+          : mode === "stars"
+            ? 0.00012 + (i % 4) * 0.00008
+            : (mode === "bokeh" || mode === "prism" ? 0.00016 : 0.00034) * (0.6 + (i % 5) * 0.22),
+      vx:
+        mode === "rain"
+          ? -0.0014
+          : (i % 2 === 0 ? 1 : -1) * (0.00009 + (i % 3) * 0.00006),
       phase: i * 0.85,
-      tint: i % 3,
+      tint: i % 4,
     }));
 
     const draw = (ts: number) => {
@@ -162,6 +192,96 @@ function AmbientMotesCanvas({
 
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
+
+      if (mode === "rain") {
+        // Soft neon Tokyo bokeh orbs behind glass
+        const bokehColors = [
+          "rgba(56, 189, 248, 0.14)",
+          "rgba(236, 72, 153, 0.13)",
+          "rgba(251, 191, 36, 0.10)",
+          "rgba(168, 85, 247, 0.12)",
+        ];
+        for (let b = 0; b < 8; b++) {
+          const bx = (((b * 0.17 + 0.08) + Math.sin(t * 0.25 + b) * 0.02) % 1) * w;
+          const by = (0.2 + (b % 3) * 0.26) * h;
+          const br = (28 + (b % 4) * 18) * (1 + e * 0.22);
+          const g = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+          g.addColorStop(0, bokehColors[b % 4]);
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Diagonal falling raindrop streaks on glass
+        ctx.lineCap = "round";
+        for (const p of pts) {
+          p.y += p.vy * (1 + e * 0.55);
+          p.x += p.vx;
+          if (p.y > 1.08) {
+            p.y = -0.08;
+            p.x = (p.x + 0.37) % 1;
+          }
+          if (p.x < -0.05) p.x = 1.05;
+          const px = p.x * w;
+          const py = p.y * h;
+          ctx.strokeStyle =
+            p.tint === 0
+              ? "rgba(186, 230, 253, 0.34)"
+              : p.tint === 1
+                ? "rgba(251, 207, 232, 0.26)"
+                : "rgba(255, 255, 255, 0.22)";
+          ctx.lineWidth = p.tint === 0 ? 1.4 : 0.9;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - p.r * 0.22, py + p.r);
+          ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (mode === "stars") {
+        for (const p of pts) {
+          p.y -= p.vy * (1 + e * 1.1);
+          p.x += p.vx * 0.5;
+          if (p.y < -0.02) p.y = 1.02;
+          if (p.x < -0.02) p.x = 1.02;
+          if (p.x > 1.02) p.x = -0.02;
+          const px = p.x * w;
+          const py = p.y * h;
+          const twinkle = 0.28 + 0.72 * Math.abs(Math.sin(t * (1.1 + p.tint * 0.35) + p.phase));
+          const rad = p.r * (1 + e * 0.25);
+          ctx.fillStyle =
+            p.tint === 0
+              ? `rgba(224, 242, 254, ${(0.85 * twinkle).toFixed(3)})`
+              : p.tint === 1
+                ? `rgba(245, 208, 254, ${(0.72 * twinkle).toFixed(3)})`
+                : `rgba(255, 255, 255, ${(0.78 * twinkle).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Occasional gentle shooting meteor
+        const meteorCycle = (t * 0.24) % 1;
+        if (meteorCycle < 0.16) {
+          const mFrac = meteorCycle / 0.16;
+          const mx = (0.18 + mFrac * 0.65) * w;
+          const my = (0.14 + mFrac * 0.28) * h;
+          const grad = ctx.createLinearGradient(mx, my, mx - 54, my - 22);
+          grad.addColorStop(0, "rgba(255,255,255,0.85)");
+          grad.addColorStop(1, "rgba(56,189,248,0)");
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(mx, my);
+          ctx.lineTo(mx - 54, my - 22);
+          ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+
       for (const p of pts) {
         p.y -= p.vy * (1 + e * 1.4);
         p.x += p.vx + Math.sin(t * 0.6 + p.phase) * 0.00012;
@@ -176,14 +296,22 @@ function AmbientMotesCanvas({
         const twinkle = 0.45 + 0.55 * Math.sin(t * 1.5 + p.phase);
         const rad = p.r * (1 + e * 0.28);
 
-        if (mode === "bokeh") {
+        if (mode === "bokeh" || mode === "prism") {
           const g = ctx.createRadialGradient(px, py, 0, px, py, rad);
           const col =
-            p.tint === 0
-              ? `rgba(244, 63, 94, ${(0.11 * twinkle + e * 0.09).toFixed(3)})`
-              : p.tint === 1
-                ? `rgba(56, 189, 248, ${(0.09 * twinkle + e * 0.08).toFixed(3)})`
-                : `rgba(192, 132, 252, ${(0.10 * twinkle + e * 0.08).toFixed(3)})`;
+            mode === "prism"
+              ? p.tint === 0
+                ? `rgba(56, 189, 248, ${(0.16 * twinkle + e * 0.10).toFixed(3)})`
+                : p.tint === 1
+                  ? `rgba(244, 114, 182, ${(0.14 * twinkle + e * 0.10).toFixed(3)})`
+                  : p.tint === 2
+                    ? `rgba(253, 224, 71, ${(0.11 * twinkle + e * 0.08).toFixed(3)})`
+                    : `rgba(167, 139, 250, ${(0.15 * twinkle + e * 0.10).toFixed(3)})`
+              : p.tint === 0
+                ? `rgba(244, 63, 94, ${(0.11 * twinkle + e * 0.09).toFixed(3)})`
+                : p.tint === 1
+                  ? `rgba(56, 189, 248, ${(0.09 * twinkle + e * 0.08).toFixed(3)})`
+                  : `rgba(192, 132, 252, ${(0.10 * twinkle + e * 0.08).toFixed(3)})`;
           g.addColorStop(0, col);
           g.addColorStop(1, "rgba(0,0,0,0)");
           ctx.fillStyle = g;
@@ -213,7 +341,7 @@ function AmbientMotesCanvas({
   return (
     <canvas
       ref={cvRef}
-      className="pointer-events-none absolute inset-0 w-full h-full opacity-85"
+      className="pointer-events-none absolute inset-0 w-full h-full opacity-90"
       aria-hidden="true"
     />
   );
@@ -500,7 +628,7 @@ export function NovaKaraokeStage({
   const [skin, setSkin] = useState<KaraokeSkin>(() => {
     try {
       const s = localStorage.getItem("charm_karaoke_skin");
-      if (s === "cotodama" || s === "kinetic_poster") return "liquid_ink";
+      if (s === "cotodama") return "liquid_ink";
       if (s && KARAOKE_SKINS.some((k) => k.key === s)) return s as KaraokeSkin;
     } catch {
       /* ignore */
@@ -508,6 +636,7 @@ export function NovaKaraokeStage({
     return "apple_glow";
   });
   const [ambientClean, setAmbientClean] = useState(false);
+  const [scrollLyricsMode, setScrollLyricsMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [lyricsData, setLyricsData] = useState<TrackLyrics | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -910,11 +1039,13 @@ export function NovaKaraokeStage({
     };
   }, [lyricsData, smoothElapsed, dur]);
 
+  const isScrollRiverActive = scrollLyricsMode || skin === "apple_glow";
+
   useEffect(() => {
-    if (!open || skin !== "apple_glow" || syncView.idx < 0) return;
+    if (!open || !isScrollRiverActive || syncView.idx < 0) return;
     if (Date.now() < userScrollPauseUntilRef.current) return;
     activeLineRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [open, skin, syncView.idx]);
+  }, [open, isScrollRiverActive, syncView.idx]);
 
   if (!open) return null;
 
@@ -937,13 +1068,25 @@ export function NovaKaraokeStage({
               ? "bg-[#110a06] text-white"
               : skin === "quran_noor"
                 ? "bg-[#050d0c] text-white"
-                : skin === "lyric_web"
-                  ? "bg-[#05060c] text-white"
-                  : "bg-[#07080e] text-white"
+                : skin === "starlight_drift"
+                  ? "bg-[#020514] text-white"
+                  : skin === "tokyo_rain"
+                    ? "bg-[#060916] text-white"
+                    : skin === "chrome_y2k"
+                      ? "bg-[#090a12] text-white"
+                      : skin === "kinetic_poster"
+                        ? "bg-[#09090b] text-white"
+                        : skin === "polaroid_reel"
+                          ? "bg-[#100d0b] text-white"
+                          : skin === "liquid_prism"
+                            ? "bg-[#080b18] text-white"
+                            : skin === "lyric_web"
+                              ? "bg-[#05060c] text-white"
+                              : "bg-[#07080e] text-white"
       }`}
     >
       {/* Dynamic Skin Backdrops */}
-      {coverUrl && (skin === "apple_glow" || skin === "neon_karaoke" || skin === "liquid_ink") && (
+      {coverUrl && (skin === "apple_glow" || skin === "neon_karaoke" || skin === "liquid_ink" || skin === "liquid_prism" || skin === "polaroid_reel") && (
         <div
           className="pointer-events-none absolute inset-0 scale-115 bg-cover bg-center transition-all duration-1000"
           style={{
@@ -951,15 +1094,80 @@ export function NovaKaraokeStage({
             filter:
               skin === "apple_glow"
                 ? "blur(74px) saturate(195%) brightness(0.36)"
-                : skin === "neon_karaoke"
-                  ? "blur(76px) saturate(220%) brightness(0.26)"
-                  : "blur(88px) saturate(175%) brightness(0.24)",
+                : skin === "liquid_prism"
+                  ? "blur(82px) saturate(240%) brightness(0.42)"
+                  : skin === "polaroid_reel"
+                    ? "blur(68px) saturate(160%) brightness(0.28)"
+                    : skin === "neon_karaoke"
+                      ? "blur(76px) saturate(220%) brightness(0.26)"
+                      : "blur(88px) saturate(175%) brightness(0.24)",
           }}
           aria-hidden="true"
         />
       )}
-      {!coverUrl && skin !== "ambient_night" && skin !== "quran_noor" && skin !== "viral_flash" && skin !== "lyric_web" && (
+      {!coverUrl && skin !== "ambient_night" && skin !== "quran_noor" && skin !== "viral_flash" && skin !== "lyric_web" && skin !== "starlight_drift" && skin !== "kinetic_poster" && (
         <div className="pointer-events-none absolute inset-0 opacity-45" style={{ background: gradient }} aria-hidden="true" />
+      )}
+      {skin === "liquid_prism" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 22% 28%, rgba(56,189,248,${(0.26 + lowEnergy * 0.22).toFixed(2)}) 0%, transparent 52%), radial-gradient(circle at 78% 72%, rgba(244,114,182,${(0.24 + midEnergy * 0.20).toFixed(2)}) 0%, transparent 56%)`,
+            }}
+            aria-hidden="true"
+          />
+          <AmbientMotesCanvas mode="prism" energy={lowEnergy + midEnergy * 0.5} active={open} />
+        </>
+      )}
+      {skin === "chrome_y2k" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 50% 45%, rgba(232,121,249,${(0.14 + lowEnergy * 0.28).toFixed(2)}) 0%, rgba(148,163,184,0.12) 42%, rgba(4,5,10,0.96) 80%)`,
+            }}
+            aria-hidden="true"
+          />
+          <div className="pointer-events-none absolute inset-0 ks-y2k-scanlines opacity-55" aria-hidden="true" />
+        </>
+      )}
+      {skin === "starlight_drift" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 50% 42%, rgba(99,102,241,${(0.18 + midEnergy * 0.16).toFixed(2)}) 0%, rgba(14,165,233,0.08) 46%, rgba(2,5,20,0.96) 85%)`,
+            }}
+            aria-hidden="true"
+          />
+          <AmbientMotesCanvas mode="stars" energy={midEnergy} active={open} />
+        </>
+      )}
+      {skin === "tokyo_rain" && (
+        <>
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: "linear-gradient(180deg, rgba(14,165,233,0.14) 0%, rgba(15,23,42,0.55) 55%, rgba(236,72,153,0.16) 100%)",
+            }}
+            aria-hidden="true"
+          />
+          <AmbientMotesCanvas mode="rain" energy={lowEnergy} active={open} />
+        </>
+      )}
+      {skin === "kinetic_poster" && (
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+          aria-hidden="true"
+        >
+          <span
+            className="font-mono font-black text-[42vw] leading-none text-white/[0.035] select-none transition-transform duration-150"
+            style={{ transform: `scale(${(1 + lowEnergy * 0.08).toFixed(3)})` }}
+          >
+            {String(Math.max(1, syncView.idx + 1)).padStart(2, "0")}
+          </span>
+        </div>
       )}
       {skin === "lyric_web" && (
         <div
@@ -1035,39 +1243,39 @@ export function NovaKaraokeStage({
         style={{ display: "none" }}
       />
 
-      {/* Ambient Clean Reveal Corner Pill */}
+      {/* Ambient Clean Reveal Corner Pill (Crystal Liquid Glass) */}
       {ambientClean && (
         <div
-          className="absolute right-4 z-30 flex items-center gap-2 opacity-30 hover:opacity-100 transition-opacity"
+          className="absolute right-4 z-30 flex items-center gap-2 opacity-40 hover:opacity-100 transition-opacity"
           style={{ top: "calc(env(safe-area-inset-top) + 12px)" }}
         >
           <button
             type="button"
             onClick={() => setAmbientClean(false)}
-            className="rounded-full border border-white/25 bg-black/65 backdrop-blur-xl px-3.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+            className="lg-morph-pill h-9 px-4 text-[11.5px] font-semibold text-white cursor-pointer"
           >
             Show Controls
           </button>
         </div>
       )}
 
-      {/* Top iOS 26 Liquid Glass HUD Bar (Ultra-Clean 1-Row + Collapsible Style Picker!) */}
+      {/* Top Luminous Apple iOS 26 Liquid Glass Stage HUD (Zero Dark Shading!) */}
       {!ambientClean && (
         <header
-          className="relative z-20 flex flex-col gap-2.5 px-4 sm:px-6 pb-3 border-b border-white/[0.08] bg-black/38 backdrop-blur-2xl text-white"
+          className="relative z-20 flex flex-col gap-2.5 px-4 sm:px-6 pb-2.5 bg-gradient-to-b from-black/28 via-black/10 to-transparent text-white"
           style={{ paddingTop: "calc(env(safe-area-inset-top) + 10px)" }}
         >
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <div
-                className="h-11 w-11 rounded-2xl overflow-hidden border border-white/25 flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
+                className="h-11 w-11 rounded-2xl overflow-hidden border border-white/35 flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.38)]"
                 style={{ background: !coverUrl ? gradient : undefined }}
               >
-                {coverUrl ? <img src={coverUrl} alt="" className="h-full w-full object-cover" /> : <Music size={17} className="text-white/75" />}
+                {coverUrl ? <img src={coverUrl} alt="" className="h-full w-full object-cover" /> : <Music size={17} className="text-white/80" />}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-bold text-white truncate">{title}</div>
-                <div className="text-[11.5px] text-white/55 truncate">
+                <div className="text-[15px] font-bold text-white truncate drop-shadow-sm">{title}</div>
+                <div className="text-[11.5px] text-white/65 truncate">
                   {artist !== "—" ? artist : lyricsData?.synced ? "Synced Lyrics" : "Stage Mode"}
                 </div>
               </div>
@@ -1077,32 +1285,50 @@ export function NovaKaraokeStage({
               <button
                 type="button"
                 onClick={() => {
+                  triggerHaptic("selection");
                   setStylesOpen((v) => !v);
                   setToolsOpen(false);
                 }}
-                className={`ios26-glass-pill h-9 px-3 text-[11.5px] font-semibold ${stylesOpen ? "is-active" : ""}`}
-                title="Switch Stage Style"
+                className={`lg-morph-pill h-9 px-3 text-[11.5px] font-semibold ${stylesOpen ? "is-active" : ""}`}
+                title="14 Viral Stage Themes"
               >
-                {KARAOKE_SKINS.find((s) => s.key === skin)?.label ?? "Style"}
+                <Palette size={13} />
+                <span className="max-w-[78px] truncate">{KARAOKE_SKINS.find((s) => s.key === skin)?.label ?? "Theme"}</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  triggerHaptic("selection");
+                  setScrollLyricsMode((v) => !v);
+                }}
+                className={`lg-morph-pill h-9 w-9 justify-center p-0 ${isScrollRiverActive ? "is-active" : ""}`}
+                title="Scrollable Tap-to-Seek Lyrics"
+              >
+                <ListMusic size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("selection");
                   setToolsOpen((o) => !o);
                   setStylesOpen(false);
                 }}
-                className={`ios26-glass-pill h-9 px-3 text-[11.5px] font-semibold ${
+                className={`lg-morph-pill h-9 px-2.5 text-[11.5px] font-semibold ${
                   toolsOpen || micArmed ? "is-active" : ""
                 }`}
                 title="Lyrics, Sound EQ & Mic Tools"
               >
-                <Sparkles size={13} /> Tools
+                <Sparkles size={13} />
+                <span className="hidden xs:inline sm:inline">Tools</span>
               </button>
               <button
                 type="button"
-                onClick={() => setAmbientClean(true)}
+                onClick={() => {
+                  triggerHaptic("light");
+                  setAmbientClean(true);
+                }}
                 title="Isolate Lyrics (Zen Focus)"
-                className="ios26-glass-pill h-9 w-9 justify-center p-0"
+                className="lg-morph-pill h-9 w-9 justify-center p-0"
               >
                 <EyeOff size={14} />
               </button>
@@ -1110,40 +1336,61 @@ export function NovaKaraokeStage({
                 type="button"
                 onClick={() => void toggleFullscreen()}
                 title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
-                className="hidden sm:inline-flex ios26-glass-pill h-9 w-9 justify-center p-0"
+                className="hidden sm:inline-flex lg-morph-pill h-9 w-9 justify-center p-0"
               >
                 {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  triggerHaptic("light");
+                  onClose();
+                }}
                 title="Close Stage"
-                className="ios26-glass-pill h-9 w-9 justify-center p-0"
+                className="lg-morph-pill h-9 w-9 justify-center p-0"
               >
                 <X size={16} />
               </button>
             </div>
           </div>
 
-          {/* Collapsible Stage Style Rail (Hidden by default on phone so lyrics stay 100% isolated!) */}
+          {/* Morph-Expanding Floating Crystal Liquid Glass 14-Theme Visual Gallery */}
           {stylesOpen && (
-            <div className="flex items-center gap-2 flex-nowrap overflow-x-auto no-scrollbar -mx-1 px-1 pt-0.5">
-              {KARAOKE_SKINS.map((s) => (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => {
-                    setSkin(s.key);
-                    setStylesOpen(false);
-                  }}
-                  title={s.desc}
-                  className={`shrink-0 whitespace-nowrap ios26-glass-pill h-8 px-3.5 text-[11.5px] font-semibold ${
-                    skin === s.key ? "is-active" : ""
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
+            <div className="lg-morph-popover p-3 max-h-[46vh] overflow-y-auto no-scrollbar">
+              <div className="flex items-center justify-between px-1 pb-2">
+                <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/75">
+                  Stage Themes ({KARAOKE_SKINS.length})
+                </span>
+                <span className="text-[10.5px] text-white/55">Tap any theme</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                {KARAOKE_SKINS.map((s) => {
+                  const active = skin === s.key;
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        setSkin(s.key);
+                        setStylesOpen(false);
+                      }}
+                      className={`lg-morph-pill rounded-[18px] h-auto px-3 py-2.5 flex items-center gap-2.5 text-left ${
+                        active ? "is-active" : ""
+                      }`}
+                    >
+                      <span
+                        className="h-7 w-7 rounded-full shrink-0 border border-white/55 shadow-inner"
+                        style={{ background: s.swatch }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12px] font-bold text-white truncate">{s.label}</span>
+                        <span className="block text-[10px] text-white/65 truncate">{s.desc}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </header>
@@ -1157,7 +1404,342 @@ export function NovaKaraokeStage({
         }}
         className="relative z-10 flex-1 min-h-0 flex items-center justify-center px-4 sm:px-10 py-3 overflow-hidden"
       >
-        {skin === "viral_flash" ? (
+        {scrollLyricsMode && skin !== "apple_glow" ? (
+          /* Universal Scrollable Tap-to-Seek Lyrics Mode — works over ANY of the 14 Stage Themes! */
+          <div className="w-full h-full max-w-4xl flex flex-col items-center justify-center overflow-hidden">
+            {lyricsLoading && !lyricsData ? (
+              <div className="text-xl text-white/65 animate-pulse font-semibold">Syncing live lyrics…</div>
+            ) : lyricsData?.lines && lyricsData.lines.length > 0 ? (
+              <div
+                onTouchStart={() => {
+                  userScrollPauseUntilRef.current = Date.now() + 4000;
+                }}
+                onWheel={() => {
+                  userScrollPauseUntilRef.current = Date.now() + 4000;
+                }}
+                className="w-full h-full overflow-y-auto no-scrollbar px-2 sm:px-6 py-[26vh] space-y-5"
+                style={{
+                  WebkitMaskImage: "linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%)",
+                  maskImage: "linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%)",
+                }}
+              >
+                {lyricsData.lines.map((ln, li) => {
+                  const dist = Math.abs(li - syncView.idx);
+                  const isCur = li === syncView.idx;
+                  const isPast = li < syncView.idx;
+                  const isAr = isArabicText(ln.text);
+                  const isGold = skin === "quran_noor" || skin === "retro_vinyl";
+                  const isChrome = skin === "chrome_y2k";
+                  const isPrism = skin === "liquid_prism";
+                  return (
+                    <button
+                      key={`univ-${li}-${ln.t}`}
+                      ref={isCur ? activeLineRef : undefined}
+                      type="button"
+                      dir="auto"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic("selection");
+                        userScrollPauseUntilRef.current = 0;
+                        void music.seekTo(ln.t);
+                      }}
+                      style={{
+                        filter: isCur ? "none" : dist === 1 ? "blur(0.35px)" : dist === 2 ? "blur(1.0px)" : "blur(1.8px)",
+                        opacity: isCur ? 1 : dist === 1 ? (isPast ? 0.38 : 0.56) : dist === 2 ? 0.28 : 0.16,
+                        transform: isCur ? "scale(1.025)" : "scale(0.97)",
+                      }}
+                      className={`block w-full text-left border-0 cursor-pointer transition-all duration-300 origin-left ${
+                        isPrism && isCur
+                          ? "ks-prism-card rounded-[24px] px-5 py-4"
+                          : "bg-transparent px-1 py-1"
+                      } ${isAr ? "ks-arabic-script text-right origin-right" : ""}`}
+                    >
+                      <span
+                        className={`block font-extrabold tracking-tight leading-[1.22] ${
+                          isAr
+                            ? isCur
+                              ? "text-4xl sm:text-5xl"
+                              : "text-2xl sm:text-3xl"
+                            : isCur
+                              ? "text-[28px] sm:text-5xl"
+                              : "text-[20px] sm:text-3xl"
+                        } ${
+                          isCur && isChrome
+                            ? "ks-chrome-text"
+                            : isGold
+                              ? "text-amber-50 drop-shadow-[0_4px_24px_rgba(251,191,36,0.34)]"
+                              : "text-white drop-shadow-[0_4px_24px_rgba(255,255,255,0.28)]"
+                        }`}
+                      >
+                        {ln.text}
+                      </span>
+                      {isCur && ln.translation && (
+                        <span className="mt-1.5 block text-sm sm:text-base font-medium text-white/78 leading-relaxed">
+                          {ln.translation}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="lg-morph-popover px-6 py-4 text-center text-sm font-semibold text-white/80">
+                Tap Tools to search or import synced .LRC lyrics for this song.
+              </div>
+            )}
+          </div>
+        ) : skin === "liquid_prism" ? (
+          /* Liquid Prism — iOS 26 / VisionOS Floating Spatial Crystal Glass Lyric Cards */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-5 px-2">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-base sm:text-xl font-semibold text-white/40 hover:text-white/80 transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`prism-${syncView.idx}-${syncView.cur}`}
+              className="ks-prism-card rounded-[34px] px-7 sm:px-12 py-7 sm:py-10 w-full max-w-3xl space-y-4"
+            >
+              {isInterludeLine(syncView.cur) ? (
+                <div className="ks-interlude-dots py-4 justify-center">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              ) : (
+                <div
+                  dir="auto"
+                  className={`font-black tracking-tight leading-[1.15] text-white drop-shadow-[0_4px_24px_rgba(255,255,255,0.32)] ${
+                    isArabicText(syncView.cur ?? title)
+                      ? "ks-arabic-script text-4xl sm:text-6xl leading-[1.85]"
+                      : "text-3xl sm:text-5xl md:text-6xl"
+                  }`}
+                >
+                  {syncView.cur ?? title}
+                </div>
+              )}
+              <div className="mx-auto flex items-center justify-center gap-2 pt-1">
+                {coverUrl && <img src={coverUrl} alt="" className="h-5 w-5 rounded-full object-cover border border-white/50" />}
+                <span className="text-[11px] font-semibold text-white/75 truncate max-w-[200px]">{title}</span>
+              </div>
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-lg sm:text-2xl font-bold text-white/58 hover:text-white transition bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "chrome_y2k" ? (
+          /* Chrome Y2K — Viral Metallic Liquid Chrome Typography + Beat Stomp */
+          <div className="w-full max-w-5xl flex flex-col items-center text-center space-y-6 px-3">
+            <div className="lg-morph-pill h-7 px-3.5 text-[10px] font-mono uppercase tracking-[0.26em] text-fuchsia-100/90">
+              ✦ CHROME · {String(Math.max(1, syncView.idx + 1)).padStart(2, "0")} ✦
+            </div>
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-sm sm:text-lg font-mono uppercase tracking-widest text-slate-300/35 hover:text-white/75 bg-transparent border-0 cursor-pointer max-w-2xl truncate"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`y2k-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              style={{ transform: `scale(${(1 + lowEnergy * 0.075).toFixed(3)})` }}
+              className={`ks-chrome-text ks-poster-slam font-black uppercase tracking-[-0.03em] leading-[1.02] transition-transform duration-100 ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl leading-[1.85]"
+                  : "text-4xl sm:text-7xl md:text-[86px] italic"
+              }`}
+            >
+              {syncView.cur ?? title}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-base sm:text-xl font-bold tracking-wide text-fuchsia-200/50 hover:text-white bg-transparent border-0 cursor-pointer max-w-2xl"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "polaroid_reel" ? (
+          /* Polaroid Reel — Viral TikTok / IG Aesthetic Instant Film Frame + Captions */
+          <div className="w-full max-w-4xl flex flex-col items-center justify-center gap-6 px-3">
+            <div className="ks-polaroid-frame rounded-[6px] p-3 pb-7 w-52 sm:w-64 shrink-0">
+              <div
+                className="w-full aspect-square rounded-[2px] overflow-hidden bg-zinc-900 flex items-center justify-center"
+                style={{ background: !coverUrl ? gradient : undefined }}
+              >
+                {coverUrl ? (
+                  <img src={coverUrl} alt={title} className="w-full h-full object-cover" />
+                ) : (
+                  <Music size={48} className="text-white/60" />
+                )}
+              </div>
+              <div className="pt-3 text-center">
+                <div className="font-serif text-sm font-bold text-zinc-900 truncate">{title}</div>
+                <div className="font-mono text-[10px] text-zinc-500 truncate">{artist !== "—" ? artist : "CHARM-S3 REEL"}</div>
+              </div>
+            </div>
+            <div className="text-center space-y-2.5 max-w-2xl">
+              <div
+                key={`pol-${syncView.idx}-${syncView.cur}`}
+                dir="auto"
+                className={`ks-editorial-in font-serif font-bold text-amber-50 drop-shadow-[0_6px_26px_rgba(0,0,0,0.65)] ${
+                  isArabicText(syncView.cur ?? title) ? "ks-arabic-script text-3xl sm:text-5xl leading-[1.8]" : "text-2xl sm:text-4xl leading-snug"
+                }`}
+              >
+                {syncView.cur ?? title}
+              </div>
+              {syncView.next1 && (
+                <button
+                  type="button"
+                  dir="auto"
+                  onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                  className="text-sm sm:text-lg font-serif text-white/48 hover:text-white bg-transparent border-0 cursor-pointer"
+                >
+                  {syncView.next1.text}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : skin === "kinetic_poster" ? (
+          /* Kinetic Poster — Apple Keynote / Swiss Bold Giant Poster Typography */
+          <div className="w-full max-w-5xl flex flex-col items-start justify-center text-left px-3 sm:px-8 space-y-5">
+            <div className="flex items-center gap-2.5 text-[11px] font-mono uppercase tracking-[0.22em] text-rose-400 font-bold">
+              <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+              <span>{title}</span>
+            </div>
+            <div
+              key={`kp-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              className={`ks-poster-slam font-black tracking-[-0.04em] leading-[0.98] text-white ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl leading-[1.85] text-right w-full"
+                  : "text-4xl sm:text-7xl md:text-[84px] uppercase"
+              }`}
+            >
+              {isArabicText(syncView.cur ?? title)
+                ? syncView.cur ?? title
+                : (syncView.words.length ? syncView.words : [title]).map((w, wi) => {
+                    const activeIdx = Math.min(syncView.words.length - 1, Math.floor(syncView.litFloat));
+                    return (
+                      <span
+                        key={`${wi}-${w}`}
+                        className={`inline-block mr-[0.22em] transition-colors duration-150 ${
+                          wi === activeIdx && isPlaying
+                            ? "text-rose-400"
+                            : wi <= syncView.litFloat
+                              ? "text-white"
+                              : "text-white/25"
+                        }`}
+                      >
+                        {w}
+                      </span>
+                    );
+                  })}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-sm sm:text-xl font-bold uppercase tracking-tight text-white/35 hover:text-white/80 bg-transparent border-0 cursor-pointer text-left"
+              >
+                → {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "starlight_drift" ? (
+          /* Starlight Drift — Deep Parallax Cosmos + Ethereal Misty Glowing Verses */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-3">
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-base sm:text-xl text-indigo-100/35 hover:text-white/80 bg-transparent border-0 cursor-pointer"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`star-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              className={`ks-verse-bloom text-sky-50 drop-shadow-[0_0_38px_rgba(125,211,252,0.55)] ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl font-bold leading-[1.85]"
+                  : "text-3xl sm:text-6xl font-semibold tracking-tight leading-[1.2]"
+              }`}
+            >
+              {syncView.cur ?? title}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-lg sm:text-2xl text-sky-100/48 hover:text-white bg-transparent border-0 cursor-pointer"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "tokyo_rain" ? (
+          /* Tokyo Rain — Viral Lo-Fi Raindrop Window + Neon City Reflections */
+          <div className="w-full max-w-4xl flex flex-col items-center text-center space-y-6 px-3">
+            <div className="lg-morph-pill h-7 px-3.5 text-[10.5px] font-mono tracking-[0.22em] text-sky-100/90">
+              東京 · {nowClock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            </div>
+            {syncView.prev1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.prev1 && void music.seekTo(syncView.prev1.t)}
+                className="text-base sm:text-xl text-sky-100/38 hover:text-white/80 bg-transparent border-0 cursor-pointer"
+              >
+                {syncView.prev1.text}
+              </button>
+            )}
+            <div
+              key={`rain-${syncView.idx}-${syncView.cur}`}
+              dir="auto"
+              className={`ks-cinema-breathe font-bold text-white drop-shadow-[0_0_28px_rgba(56,189,248,0.52)] ${
+                isArabicText(syncView.cur ?? title)
+                  ? "ks-arabic-script text-4xl sm:text-6xl leading-[1.85]"
+                  : "text-3xl sm:text-5xl md:text-6xl tracking-tight leading-[1.18]"
+              }`}
+            >
+              {syncView.cur ?? title}
+            </div>
+            {syncView.next1 && (
+              <button
+                type="button"
+                dir="auto"
+                onClick={() => syncView.next1 && void music.seekTo(syncView.next1.t)}
+                className="text-lg sm:text-2xl font-medium text-pink-100/50 hover:text-white bg-transparent border-0 cursor-pointer"
+              >
+                {syncView.next1.text}
+              </button>
+            )}
+          </div>
+        ) : skin === "viral_flash" ? (
           /* Viral Flash — High-Contrast Noir <-> Cream Paper Editorial Serif Flip (Instagram / TikTok Kinetic Edit) */
           <div className="w-full max-w-5xl flex flex-col items-center justify-center text-center px-4 space-y-6">
             {isInterludeLine(syncView.cur) ? (
@@ -1797,21 +2379,21 @@ export function NovaKaraokeStage({
         )}
       </main>
 
-      {/* Bottom Apple Music Sing Liquid Glass Deck (Compact + Single-Row EQ Rail!) */}
+      {/* Bottom Luminous Crystal Liquid Glass Stage Deck (Zero Dark Shading!) */}
       {!ambientClean && (
         <footer
-          className="relative z-20 border-t border-white/[0.10] bg-black/55 backdrop-blur-2xl px-4 sm:px-6 pt-3 space-y-3 text-white"
+          className="relative z-20 bg-gradient-to-t from-black/38 via-black/14 to-transparent px-4 sm:px-6 pt-2 space-y-3 text-white"
           style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 14px)" }}
         >
-          {/* Optional Collapsible Lyrics & Sing Mic Drawer (keeps Stage ultra-clean!) */}
+          {/* Morph-Expanding Floating Crystal Liquid Glass Tools Card */}
           {toolsOpen && (
-            <div className="space-y-2 pb-2 border-b border-white/[0.08]">
+            <div className="lg-morph-popover p-3 space-y-2.5">
               <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar">
                 <button
                   type="button"
                   onClick={() => void toggleMicArm()}
-                  className={`shrink-0 ios26-glass-pill h-8 px-3 text-[11px] font-semibold ${
-                    micArmed ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-100" : ""
+                  className={`shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold ${
+                    micArmed ? "border-emerald-300/75 bg-emerald-400/25 text-emerald-50" : ""
                   }`}
                 >
                   {micArmed ? <Mic size={13} /> : <MicOff size={13} />}
@@ -1820,22 +2402,22 @@ export function NovaKaraokeStage({
 
                 {micArmed && (
                   <>
-                    <div className="shrink-0 flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1">
-                      <div className="w-16 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div className="shrink-0 flex items-center gap-2 rounded-full border border-white/28 bg-white/[0.12] px-2.5 py-1">
+                      <div className="w-16 h-1.5 rounded-full bg-white/15 overflow-hidden">
                         <div
                           className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-rose-400 transition-all duration-75"
                           style={{ width: `${micVu}%` }}
                         />
                       </div>
-                      <span className="font-mono text-[10.5px] font-bold text-sky-200 min-w-[24px] text-center">
+                      <span className="font-mono text-[10.5px] font-bold text-sky-100 min-w-[24px] text-center">
                         {micNote ?? "—"}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={toggleMicRecord}
-                      className={`shrink-0 ios26-glass-pill h-8 px-3 text-[11px] font-semibold ${
-                        micRecording ? "border-rose-400/70 bg-rose-500/30 text-rose-100 animate-pulse" : ""
+                      className={`shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold ${
+                        micRecording ? "border-rose-300/80 bg-rose-500/35 text-rose-50 animate-pulse" : ""
                       }`}
                     >
                       {micRecording ? <Square size={11} /> : <Sparkles size={12} />}
@@ -1846,29 +2428,29 @@ export function NovaKaraokeStage({
 
                 {activeTid && (
                   <>
-                    <div className="shrink-0 inline-flex items-center rounded-full border border-white/14 bg-white/[0.06] text-[10.5px] font-mono overflow-hidden">
-                      <button type="button" onClick={() => void adjustOffset(-0.5)} className="px-2.5 py-1.5 hover:bg-white/10 cursor-pointer">
+                    <div className="shrink-0 inline-flex items-center rounded-full border border-white/28 bg-white/[0.12] text-[10.5px] font-mono overflow-hidden">
+                      <button type="button" onClick={() => void adjustOffset(-0.5)} className="px-2.5 py-1.5 hover:bg-white/15 cursor-pointer">
                         -0.5s
                       </button>
-                      <button type="button" onClick={() => void adjustOffset(0, true)} className="px-2 py-1.5 border-x border-white/10 text-sky-200 hover:bg-white/10 cursor-pointer">
+                      <button type="button" onClick={() => void adjustOffset(0, true)} className="px-2 py-1.5 border-x border-white/20 text-sky-100 hover:bg-white/15 cursor-pointer">
                         <RotateCcw size={10} className="inline mr-1" />
                         {(lyricsData?.offset_s ?? 0) === 0 ? "0s" : `${(lyricsData?.offset_s ?? 0) > 0 ? "+" : ""}${lyricsData?.offset_s}s`}
                       </button>
-                      <button type="button" onClick={() => void adjustOffset(0.5)} className="px-2.5 py-1.5 hover:bg-white/10 cursor-pointer">
+                      <button type="button" onClick={() => void adjustOffset(0.5)} className="px-2.5 py-1.5 hover:bg-white/15 cursor-pointer">
                         +0.5s
                       </button>
                     </div>
                     <button
                       type="button"
                       onClick={() => setSearchOpen((o) => !o)}
-                      className="shrink-0 ios26-glass-pill h-8 px-3 text-[11px] font-semibold"
+                      className="shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold"
                     >
                       <Search size={11} /> Lyrics
                     </button>
                     <button
                       type="button"
                       onClick={() => lrcFileRef.current?.click()}
-                      className="shrink-0 ios26-glass-pill h-8 px-3 text-[11px] font-semibold"
+                      className="shrink-0 lg-morph-pill h-8 px-3 text-[11px] font-semibold"
                     >
                       <Upload size={11} /> .LRC
                     </button>
@@ -1877,12 +2459,12 @@ export function NovaKaraokeStage({
               </div>
 
               {micTakeUrl && (
-                <div className="flex items-center gap-2 rounded-full border border-sky-400/30 bg-sky-500/12 px-3 py-1">
+                <div className="flex items-center gap-2 rounded-full border border-white/30 bg-white/[0.12] px-3 py-1">
                   <audio controls src={micTakeUrl} className="h-6 flex-1 min-w-0" />
                   <a
                     href={micTakeUrl}
                     download={`karaoke_${title.replace(/[^a-z0-9]+/gi, "_").slice(0, 32)}.webm`}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-200 hover:text-white shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-white hover:text-sky-200 shrink-0"
                   >
                     <Download size={12} /> Save
                   </a>
@@ -1903,22 +2485,22 @@ export function NovaKaraokeStage({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={`Search lyrics (${title})`}
-                    className="flex-1 rounded-full border border-sky-400/40 bg-black/55 px-3.5 py-2 text-xs text-white focus:outline-none"
+                    className="flex-1 rounded-full border border-white/35 bg-white/[0.12] px-3.5 py-2 text-xs text-white placeholder:text-white/55 focus:outline-none focus:border-white/75"
                   />
-                  <button type="submit" className="ios26-glass-pill is-active h-9 px-4 text-xs font-semibold">
+                  <button type="submit" className="lg-morph-pill is-active h-9 px-4 text-xs font-semibold">
                     <RefreshCw size={12} /> Match
                   </button>
                 </form>
               )}
 
-              {/* Sound EQ Profiles neatly tucked inside Tools drawer */}
-              <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar pt-1">
+              {/* Sound EQ Profiles neatly tucked inside Tools glass card */}
+              <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar pt-0.5">
                 {COMFORT_MODES.map((m) => (
                   <button
                     key={m.key}
                     type="button"
                     onClick={() => music.changeEq(m.key)}
-                    className={`shrink-0 whitespace-nowrap ios26-glass-pill h-8 px-3 text-[11px] font-semibold ${
+                    className={`shrink-0 whitespace-nowrap lg-morph-pill h-8 px-3 text-[11px] font-semibold ${
                       music.eqMode === m.key ? "is-active" : ""
                     }`}
                   >

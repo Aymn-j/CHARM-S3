@@ -47,12 +47,38 @@ export function triggerHaptic(kind: HapticKind = "light"): void {
   }
 }
 
+const INTERACTIVE_GLASS_SELECTOR = [
+  "button",
+  "[role='button']",
+  ".nova-btn",
+  ".nova-seg-btn",
+  ".nova-cc-btn",
+  ".nova-mobile-orb",
+  ".tg-touch-glass",
+  ".ios26-glass-pill",
+  ".lg-morph-pill",
+  ".apple-cam-hud-pill",
+  ".apple-cam-hud-icon",
+  ".apple-mode-half",
+  ".nv-ctrl",
+  ".nv-chip",
+  ".nv-eq-step-btn",
+  ".nv-eq-current-btn",
+  ".dynamic-island",
+].join(", ");
+
 /**
- * Installs Telegram-iOS-inspired TouchEffect radial specular finger glow (`--tg-x`, `--tg-y`)
- * + elastic press tracking + native Apple Taptic Engine feedback across interactive glass controls.
+ * Installs authentic Apple iOS 26 Liquid Glass interactive physics across the whole app:
+ * - Touch-point luminous whitish specular bloom (`--tg-x`, `--tg-y`)
+ * - Gentle glassy magnification on press (`.is-tg-pressed`)
+ * - Rubber-band magnetic finger drag (`--tg-dx`, `--tg-dy`, `.is-tg-dragging`) with elastic spring snap-back
+ * - Native Apple Taptic Engine feedback on press
  */
 export function installGlobalIosHaptics(): () => void {
   let activeEl: HTMLElement | null = null;
+  let startX = 0;
+  let startY = 0;
+  let allowMagneticDrag = false;
 
   const updateTouchCoords = (el: HTMLElement, ev: PointerEvent) => {
     const r = el.getBoundingClientRect();
@@ -63,19 +89,36 @@ export function installGlobalIosHaptics(): () => void {
     el.style.setProperty("--tg-y", `${yPct.toFixed(1)}%`);
   };
 
+  const rubberBand = (delta: number, limit: number): number => {
+    const sign = delta < 0 ? -1 : 1;
+    const abs = Math.abs(delta);
+    // Smooth logarithmic-style rubber-banding: responsive immediately, softly resists past limit
+    return sign * ((abs * 0.34 * limit) / (abs * 0.34 + limit));
+  };
+
   const onPointerDown = (ev: PointerEvent) => {
     const el = ev.target instanceof Element
-      ? (ev.target.closest(
-          "button, [role='button'], .nova-btn, .nova-seg-btn, .nova-cc-btn, .nova-mobile-orb, .tg-touch-glass, .ios26-glass-pill, .apple-cam-hud-pill, .apple-cam-hud-icon, .apple-mode-half, .nv-ctrl, .nv-chip, .nv-eq-step-btn, .nv-eq-current-btn, .dynamic-island",
-        ) as HTMLElement | null)
+      ? (ev.target.closest(INTERACTIVE_GLASS_SELECTOR) as HTMLElement | null)
       : null;
     if (!el || (el as HTMLButtonElement).disabled) return;
 
     activeEl = el;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    // Allow rubber-band magnetic finger drag on glass pills, HUD controls & buttons (not inside segmented sliders or range inputs)
+    allowMagneticDrag =
+      !el.closest(".ios26-sliding-seg") &&
+      !el.closest(".apple-mode-pill-shell") &&
+      !el.closest(".nova-mobile-dock") &&
+      !el.classList.contains("tg-shutter-ring") &&
+      !el.classList.contains("no-magnetic-drag");
+
     updateTouchCoords(el, ev);
+    el.style.setProperty("--tg-dx", "0px");
+    el.style.setProperty("--tg-dy", "0px");
     el.classList.add("is-tg-pressed");
 
-    if (el.closest(".nova-mobile-dock")) return; // Dock manages its own detent haptics
+    if (el.closest(".nova-mobile-dock")) return;
     if (
       el.classList.contains("nova-mobile-orb") ||
       el.classList.contains("nova-btn-primary") ||
@@ -88,6 +131,7 @@ export function installGlobalIosHaptics(): () => void {
       el.classList.contains("svp-item") ||
       el.classList.contains("ios-mode-chip") ||
       el.classList.contains("ios26-glass-pill") ||
+      el.classList.contains("lg-morph-pill") ||
       el.classList.contains("apple-cam-hud-pill") ||
       el.classList.contains("apple-cam-hud-icon") ||
       el.classList.contains("apple-mode-half") ||
@@ -101,13 +145,28 @@ export function installGlobalIosHaptics(): () => void {
   };
 
   const onPointerMove = (ev: PointerEvent) => {
-    if (activeEl) updateTouchCoords(activeEl, ev);
+    if (!activeEl) return;
+    updateTouchCoords(activeEl, ev);
+    if (!allowMagneticDrag) return;
+    const rawDx = ev.clientX - startX;
+    const rawDy = ev.clientY - startY;
+    if (Math.hypot(rawDx, rawDy) > 2.5) {
+      activeEl.classList.add("is-tg-dragging");
+      const dx = rubberBand(rawDx, 18);
+      const dy = rubberBand(rawDy, 14);
+      activeEl.style.setProperty("--tg-dx", `${dx.toFixed(1)}px`);
+      activeEl.style.setProperty("--tg-dy", `${dy.toFixed(1)}px`);
+    }
   };
 
   const clearPressed = () => {
     if (activeEl) {
+      activeEl.classList.remove("is-tg-dragging");
       activeEl.classList.remove("is-tg-pressed");
+      activeEl.style.setProperty("--tg-dx", "0px");
+      activeEl.style.setProperty("--tg-dy", "0px");
       activeEl = null;
+      allowMagneticDrag = false;
     }
   };
 

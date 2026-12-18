@@ -33,6 +33,8 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var hudZebra: Bool = false
     private var fpsMeasured: Double = 0
     private var lastFrameDate: Date = .distantPast
+    private var lastStreamKickDate: Date = .distantPast
+    private var captureInFlight: Bool = false
     private var activeStreamViewers: Int = 0
     private var frameSeq: UInt64 = 0
     private var histTick: Int = 0
@@ -256,8 +258,20 @@ final class CharmStudioRouter: @unchecked Sendable {
         if tRec && canLapse { lastLapseTick = now }
         lock.unlock()
 
-        // Non-blocking Metal GPU + Video encode on dedicated queue (latest-frame-wins so MJPEG intake hits full 18-22 fps!)
-        if viewers > 0 || vRec || (tRec && canLapse) {
+        // Direct Metal GPU Video Encode (100% FIFO frame order — NEVER drops or scrambles timestamps!)
+        if vRec || (tRec && canLapse) {
+            if let styledCI = PhonePhotoVault.shared.renderCIImage(img, edit: curEdit) {
+                self.videoRecorder.append(ciImage: styledCI) { [weak self] c in
+                    guard let self else { return }
+                    self.lock.lock()
+                    self.recFramesCount = c
+                    self.lock.unlock()
+                }
+            }
+        }
+
+        // Non-blocking Metal GPU Viewfinder ISP on dedicated queue (latest-frame-wins so MJPEG hits full 24-27 fps!)
+        if viewers > 0 {
             lock.lock()
             let busy = isRenderingFrame
             if !busy { isRenderingFrame = true }
@@ -266,23 +280,14 @@ final class CharmStudioRouter: @unchecked Sendable {
                 renderQueue.async { [weak self] in
                     guard let self else { return }
                     let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
-                    let styledJpeg = styled.jpegData(compressionQuality: 0.78) ?? rawJpeg
-                    let hist = (viewers > 0 && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
+                    let styledJpeg = styled.jpegData(compressionQuality: vRec ? 0.72 : 0.80) ?? rawJpeg
+                    let hist = (!vRec && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
 
                     self.lock.lock()
                     self.latestRenderedJpeg = styledJpeg
                     if let hist { self.latestHist = hist }
                     self.isRenderingFrame = false
                     self.lock.unlock()
-
-                    if vRec || (tRec && canLapse) {
-                        Task {
-                            let c = await self.videoRecorder.append(image: styled)
-                            self.lock.lock()
-                            self.recFramesCount = c
-                            self.lock.unlock()
-                        }
-                    }
                 }
             }
         }
@@ -347,7 +352,17 @@ final class CharmStudioRouter: @unchecked Sendable {
         lock.lock()
         let isDemo = demoOn
         let fallback = latestRawJpeg
+        captureInFlight = true
         lock.unlock()
+        defer {
+            lock.lock()
+            captureInFlight = false
+            let needsKick = activeStreamViewers > 0 && espConnected && Date().timeIntervalSince(lastFrameDate) > 1.2
+            lock.unlock()
+            if needsKick {
+                startMjpegIntake()
+            }
+        }
         if !isDemo {
             if let (data, _) = try? await api.capturePhoto(saveToFlash: false), data.count > 1024 {
                 return data
@@ -364,14 +379,14 @@ final class CharmStudioRouter: @unchecked Sendable {
         lock.unlock()
         ensureMjpegRunning()
 
-        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace;boundary=frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store, no-cache\r\nPragma: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
         conn.send(content: Data(hdr.utf8), completion: .contentProcessed { [weak self] err in
             if err != nil {
                 conn.cancel()
                 self?.releaseStreamViewer()
                 return
             }
-            self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: 0)
+            self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: 0, isFirst: true)
         })
     }
 
@@ -382,7 +397,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         scheduleStreamIdleCheck()
     }
 
-    private func pumpNextMjpegFrame(conn: NWConnection, rawMode: Bool, lastSentSeq: UInt64) {
+    private func pumpNextMjpegFrame(conn: NWConnection, rawMode: Bool, lastSentSeq: UInt64, isFirst: Bool = false) {
         switch conn.state {
         case .cancelled, .failed:
             releaseStreamViewer()
@@ -390,18 +405,31 @@ final class CharmStudioRouter: @unchecked Sendable {
         default:
             break
         }
+        let now = Date()
         lock.lock()
         let isDemo = demoOn
         let curSeq = frameSeq
         let rawJ = latestRawJpeg
         let rendJ = latestRenderedJpeg
         let curEdit = liveEdit
+        let shouldAutoHeal = espConnected && !captureInFlight && !isDemo &&
+            now.timeIntervalSince(lastFrameDate) > 3.5 &&
+            now.timeIntervalSince(lastStreamKickDate) > 4.0
+        if shouldAutoHeal {
+            lastStreamKickDate = now
+        }
         lock.unlock()
+
+        if shouldAutoHeal {
+            startMjpegIntake()
+        }
 
         var frameData: Data?
         var nextSeq = curSeq
-        if curSeq > 0 && curSeq != lastSentSeq {
+        if curSeq > 0 && (curSeq != lastSentSeq || isFirst) {
             frameData = rawMode ? rawJ : (rendJ ?? rawJ)
+        } else if isFirst, let cached = rawMode ? rawJ : (rendJ ?? rawJ) {
+            frameData = cached
         } else if curSeq == 0 && isDemo {
             let demoImg = PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate * 1.4)
             let styled = rawMode ? demoImg : PhonePhotoVault.shared.renderImage(demoImg, edit: curEdit)
@@ -413,15 +441,16 @@ final class CharmStudioRouter: @unchecked Sendable {
 
         guard let jpg = frameData else {
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.025) { [weak self] in
-                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: lastSentSeq)
+                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: lastSentSeq, isFirst: isFirst)
             }
             return
         }
 
-        let partHdr = "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpg.count)\r\n\r\n"
+        let prefix = isFirst ? "--frame\r\n" : "\r\n--frame\r\n"
+        let partHdr = "\(prefix)Content-Type: image/jpeg\r\nContent-Length: \(jpg.count)\r\n\r\n"
         var pkt = Data(partHdr.utf8)
         pkt.append(jpg)
-        let delayS = (curSeq == 0 && isDemo) ? 0.065 : 0.022
+        let delayS = (curSeq == 0 && isDemo) ? 0.065 : 0.016
         conn.send(content: pkt, completion: .contentProcessed { [weak self] err in
             if err != nil {
                 conn.cancel()
@@ -429,7 +458,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                 return
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delayS) {
-                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: nextSeq)
+                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: nextSeq, isFirst: false)
             }
         })
     }
@@ -580,13 +609,13 @@ final class CharmStudioRouter: @unchecked Sendable {
 
         // Native H.264 MP4 Video & Timelapse
         if path == "/api/video/start" && method == "POST" {
-            let fps = (jsonBody["target_fps"] as? Int) ?? 15
+            let fps = (jsonBody["target_fps"] as? Int) ?? 24
             lock.lock()
             let f = latestRawFrame ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0)
             lock.unlock()
             let w = Int(f.size.width * f.scale)
             let h = Int(f.size.height * f.scale)
-            try? await videoRecorder.start(width: w, height: h)
+            try? videoRecorder.start(width: w, height: h, fixedPlaybackFps: nil)
             lock.lock()
             videoActive = true
             recTargetFps = fps
@@ -604,9 +633,10 @@ final class CharmStudioRouter: @unchecked Sendable {
             lock.unlock()
             scheduleStreamIdleCheck()
             if let (url, frames, dur) = try? await videoRecorder.stop() {
+                let realFps = ((Double(frames) / max(0.2, dur)) * 10).rounded() / 10
                 let item = PhonePhotoVault.shared.saveCapturedPhoto(
                     jpegData: thumb, mode: "video", edit: curEdit, videoURL: url,
-                    extraMeta: ["duration_s": (dur * 10).rounded() / 10, "frames": frames],
+                    extraMeta: ["duration_s": (dur * 10).rounded() / 10, "frames": frames, "actual_fps": realFps],
                     saveToApplePhotos: true
                 )
                 try? FileManager.default.removeItem(at: url)
@@ -619,7 +649,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             lock.lock()
             let f = latestRawFrame ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0)
             lock.unlock()
-            try? await videoRecorder.start(width: Int(f.size.width * f.scale), height: Int(f.size.height * f.scale))
+            try? videoRecorder.start(width: Int(f.size.width * f.scale), height: Int(f.size.height * f.scale), fixedPlaybackFps: 15.0)
             lock.lock()
             timelapseActive = true
             recIntervalS = max(0.5, intervalS)
@@ -640,7 +670,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             if let (url, frames, dur) = try? await videoRecorder.stop() {
                 let item = PhonePhotoVault.shared.saveCapturedPhoto(
                     jpegData: thumb, mode: "timelapse", edit: curEdit, videoURL: url,
-                    extraMeta: ["duration_s": (dur * 10).rounded() / 10, "frames": frames],
+                    extraMeta: ["duration_s": (dur * 10).rounded() / 10, "frames": frames, "actual_fps": 15.0],
                     saveToApplePhotos: true
                 )
                 try? FileManager.default.removeItem(at: url)

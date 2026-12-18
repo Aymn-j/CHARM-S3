@@ -79,8 +79,8 @@ export function NovaHeader({
           <span className="leading-tight min-w-0">
             <span className="flex items-center gap-1.5 text-[16px] font-bold text-white tracking-tight">
                 CHARM-S3
-                <span className="hidden sm:inline-block rounded-full px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider bg-sky-400/15 text-sky-200 border border-sky-300/25">
-                  v2.6 GLASS
+                <span className="hidden sm:inline-block rounded-full px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider bg-white/15 text-white border border-white/30">
+                  v2.9 GLASS
                 </span>
               </span>
               <span className="block text-[11px] sm:text-[11.5px] text-white/55 whitespace-nowrap truncate max-w-[155px] sm:max-w-none">

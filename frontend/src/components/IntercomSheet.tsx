@@ -370,8 +370,8 @@ export function IntercomSheet({
             </div>
           )}
 
-          {/* Floating Status Pill on Video */}
-          <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-full bg-black/55 backdrop-blur-xl border border-white/18 px-3 py-1 text-[11px] font-semibold">
+          {/* Floating Luminous Liquid Glass Status Pill on Video */}
+          <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-full bg-white/[0.16] backdrop-blur-3xl border border-white/32 border-t-white/64 shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)] px-3 py-1 text-[11px] font-semibold">
             {talking ? (
               <>
                 <Mic size={12} className="text-sky-300 animate-pulse" />
@@ -383,13 +383,13 @@ export function IntercomSheet({
                 <span className="text-emerald-100">Hearing ESP32</span>
               </>
             ) : (
-              <span className="text-white/70">Standby</span>
+              <span className="text-white/75">Standby</span>
             )}
           </div>
 
-          {/* Live 10-bar compact voice meter */}
+          {/* Live 10-bar compact Liquid Glass voice meter */}
           {isConnected && (
-            <div className="absolute bottom-3 right-3 flex items-end gap-[3px] h-5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-xl border border-white/15">
+            <div className="absolute bottom-3 right-3 flex items-end gap-[3px] h-5 px-2.5 py-1 rounded-full bg-white/[0.16] backdrop-blur-3xl border border-white/30 border-t-white/60 shadow-[inset_0_1px_1px_rgba(255,255,255,0.42)]">
               {[0.38, 0.65, 0.92, 1.0, 0.85, 0.62, 0.44].map((w, idx) => {
                 const h = Math.max(22, Math.min(100, Math.round(activeLevel * w * 1.15)));
                 return (

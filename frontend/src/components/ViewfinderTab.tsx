@@ -130,7 +130,7 @@ export function ViewfinderTab({
   const [panelMode, setPanelMode] = useState<"optics" | "video" | "tactical">("optics");
   const [storageDetailOpen, setStorageDetailOpen] = useState(false);
   const [gainCeil, setGainCeil] = useState<8 | 16 | 32>(16);
-  const [videoFps, setVideoFps] = useState<10 | 15 | 20>(15);
+  const [videoFps, setVideoFps] = useState<10 | 15 | 20 | 24>(24);
   const [videoQuality, setVideoQuality] = useState<"compact" | "balanced" | "high">("balanced");
   const [videoRes, setVideoRes] = useState<"qvga" | "vga">("vga");
   const [videoAudio, setVideoAudio] = useState<boolean>(true);
@@ -138,22 +138,56 @@ export function ViewfinderTab({
   const [lapseAudio, setLapseAudio] = useState<boolean>(true);
   const [busyLapse, setBusyLapse] = useState(false);
   const [busyVideo, setBusyVideo] = useState(false);
+  const [streamNonce, setStreamNonce] = useState(0);
+  const [streamLoaded, setStreamLoaded] = useState(false);
+  const [thumbPop, setThumbPop] = useState(false);
   const [tabHidden, setTabHidden] = useState(() => (typeof document !== "undefined" ? document.hidden : false));
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false,
   );
 
   useEffect(() => {
-    const onVis = () => setTabHidden(document.hidden);
+    let retryTimer: number | undefined;
+    const kickStream = () => {
+      if (document.hidden) return;
+      setStreamLoaded(false);
+      setStreamNonce((n) => n + 1);
+    };
+    const onVis = () => {
+      setTabHidden(document.hidden);
+      if (!document.hidden) {
+        window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(kickStream, 180);
+      }
+    };
     const mq = window.matchMedia("(max-width: 767px)");
     const onMq = () => setIsMobileViewport(mq.matches);
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pageshow", kickStream);
+    window.addEventListener("focus", kickStream);
     mq.addEventListener?.("change", onMq);
     return () => {
+      window.clearTimeout(retryTimer);
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pageshow", kickStream);
+      window.removeEventListener("focus", kickStream);
       mq.removeEventListener?.("change", onMq);
     };
   }, []);
+
+  useEffect(() => {
+    if (!latestPhotoId) return;
+    setThumbPop(true);
+    const t = window.setTimeout(() => setThumbPop(false), 380);
+    return () => window.clearTimeout(t);
+  }, [latestPhotoId]);
+
+  const scheduleStreamRetry = () => {
+    setStreamLoaded(false);
+    window.setTimeout(() => {
+      if (!document.hidden) setStreamNonce((n) => n + 1);
+    }, 550);
+  };
 
   const sentry = status?.sentry;
   const timelapse = status?.timelapse;
@@ -422,16 +456,24 @@ export function ViewfinderTab({
               </div>
             ) : streamActive ? (
               <div className="absolute inset-0 w-full h-full flex items-center justify-center">
-                {!tabHidden && (
+                {!tabHidden && isMobileViewport && (
                   <img
                     id="charm-live-img-mobile"
                     crossOrigin={status?.standalone ? "anonymous" : undefined}
-                    src={api.streamUrl(rawViewfinder, { w: 480, q: 74, fps: 14 })}
-                    alt="Live Viewfinder"
-                    className={`absolute inset-0 w-full h-full select-none transition-all duration-300 ${
-                      mobileFillFrame ? "object-cover" : "object-contain"
-                    }`}
+                    src={api.streamUrl(rawViewfinder, { w: 640, q: 78, fps: 26, r: streamNonce })}
+                    alt=""
+                    onLoad={() => setStreamLoaded(true)}
+                    onError={scheduleStreamRetry}
+                    className={`absolute inset-0 w-full h-full select-none transition-opacity duration-300 ${
+                      streamLoaded ? "opacity-100" : "opacity-0"
+                    } ${mobileFillFrame ? "object-cover" : "object-contain"}`}
                   />
+                )}
+                {!streamLoaded && (
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-gradient-to-b from-white/[0.03] to-black/75">
+                    <span className="h-9 w-9 rounded-full border-2 border-white/20 border-t-white/85 animate-spin" />
+                    <span className="text-[11px] font-medium tracking-wide text-white/60">Linking Live Optics…</span>
+                  </div>
                 )}
                 {showGrid && (
                   <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-25">
@@ -551,8 +593,8 @@ export function ViewfinderTab({
             </div>
           )}
 
-          {/* Apple iOS 26 Shutter & Quick Controls Glass Deck */}
-          <div className="shrink-0 bg-gradient-to-b from-[#080c18]/92 to-[#04060d]/96 backdrop-blur-2xl px-3.5 pt-2.5 pb-3 space-y-2.5 border-t border-white/[0.12]">
+          {/* Apple iOS 26 Shutter & Quick Controls Crystal Glass Deck */}
+          <div className="shrink-0 bg-gradient-to-b from-white/[0.07] via-[#070a14]/72 to-[#04060d]/88 backdrop-blur-3xl px-3.5 pt-2.5 pb-3 space-y-2.5 border-t border-white/[0.18]">
             {/* Sleek Pro Quick-Controls Strip (Single-line crisp glass pills — zero wrapping!) */}
             <div className="flex items-center justify-between gap-1.5">
               <button
@@ -650,13 +692,13 @@ export function ViewfinderTab({
                     onOpenDarkroomPhoto(latestPhotoId);
                   }
                 }}
-                className={`ios26-glass-pill h-12 w-12 p-0 justify-center rounded-full overflow-hidden shrink-0 transition-opacity duration-200 ${
+                className={`ios26-glass-pill h-12 w-12 p-0 justify-center rounded-full overflow-hidden shrink-0 transition-all duration-300 ${
                   modePillExpanded ? "opacity-0 pointer-events-none" : "opacity-100"
-                }`}
+                } ${thumbPop ? "scale-115 ring-2 ring-white/85 shadow-[0_0_24px_rgba(255,255,255,0.45)]" : ""}`}
                 title="Open Darkroom"
               >
                 {latestPhotoId ? (
-                  <img src={api.fileUrl(latestPhotoId, "thumb")} alt="Latest" className="w-full h-full object-cover" />
+                  <img src={api.fileUrl(latestPhotoId, "thumb")} alt="" className="w-full h-full object-cover" />
                 ) : (
                   <Camera size={19} className="text-white/65" />
                 )}
@@ -844,15 +886,14 @@ export function ViewfinderTab({
                     style={{ aspectRatio: activeAspect.key.replace(":", " / ") }}
                     className={`relative ${isWide ? "w-full max-h-full" : "h-full max-w-full"} flex items-center justify-center overflow-hidden`}
                   >
-                    {!tabHidden && (
+                    {!tabHidden && !isMobileViewport && (
                       <img
                         id="charm-live-img"
                         crossOrigin={status?.standalone ? "anonymous" : undefined}
-                        src={api.streamUrl(
-                          rawViewfinder,
-                          isMobileViewport ? { w: 480, q: 74, fps: 14 } : { w: 640, q: 82, fps: 30 },
-                        )}
-                        alt="Live Camera Viewfinder"
+                        src={api.streamUrl(rawViewfinder, { w: 640, q: 82, fps: 30, r: streamNonce })}
+                        alt=""
+                        onLoad={() => setStreamLoaded(true)}
+                        onError={scheduleStreamRetry}
                         className="w-full h-full object-contain select-none"
                       />
                     )}
@@ -1243,7 +1284,7 @@ export function ViewfinderTab({
                   <div>
                     <span className="nova-label mb-1">Frame Rate</span>
                     <div className="nova-seg-group grid grid-cols-3 gap-0.5">
-                      {([10, 15, 20] as const).map((f) => (
+                      {([15, 20, 24] as const).map((f) => (
                         <button
                           key={f}
                           type="button"

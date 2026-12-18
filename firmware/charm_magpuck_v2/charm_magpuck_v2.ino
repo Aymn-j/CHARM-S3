@@ -396,7 +396,7 @@ static String buildTelemetryJson() {
   String j;
   j.reserve(1350);
   j += "{";
-  j += "\"fw\":\"magpuck_v2.8\",";
+  j += "\"fw\":\"magpuck_v2.9\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -481,7 +481,7 @@ static String buildFullStatusJson() {
   j.reserve(tel.length() + 1400);
   j += "{\"standalone\":true,\"connected\":true,\"port\":\"ESP32 Wi-Fi\",\"paused\":false,\"demo\":false,";
   j += "\"status_msg\":\"Standalone ESP32 (" + String(puckStorageName()) + ")\",";
-  j += "\"fw\":\"magpuck_v2.5\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
+  j += "\"fw\":\"magpuck_v2.9\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",\"fps\":" + String(g_cam.measuredFps, 1) + ",";
   j += "\"ir_pwm\":" + String(g_cam.irPwm) + ",\"exp\":" + String(g_cam.exposure) + ",";
   j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
@@ -1011,7 +1011,7 @@ static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int 
     else applyAeLevelScaled(s, g_cam.exposure);
   }
   int flushes = (targetRes == g_cam.previewRes) ? 1 : max(1, flushCount);
-  uint16_t flushMs = (wantW >= 1600) ? 35 : 25;
+  uint16_t flushMs = (wantW >= 1600) ? 18 : 14;
   for (int i = 0; i < flushes; i++) {
     camera_fb_t *stale = esp_camera_fb_get();
     if (stale) esp_camera_fb_return(stale);
@@ -1029,17 +1029,17 @@ static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int 
       wantW = 1600;
       camera_fb_t *fl = esp_camera_fb_get();
       if (fl) esp_camera_fb_return(fl);
-      delay(35);
+      delay(20);
     } else if (attempt == 5 && s) {
       s->set_framesize(s, FRAMESIZE_VGA);
       s->set_quality(s, 10);
       wantW = 0; // Accept any valid JPEG on last-resort attempt
-      delay(25);
+      delay(16);
     }
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb && (wantW == 0 || fb->width == wantW) && isValidJpeg(fb)) return fb;
     if (fb) esp_camera_fb_return(fb);
-    delay(35);
+    delay(18);
   }
   return nullptr;
 }
@@ -1233,7 +1233,6 @@ static esp_err_t hCapture(httpd_req_t *req) {
   }
   acquireCameraExclusive();
   digitalWrite(STATUS_LED_PIN, HIGH);
-  playShutterClick(false);
   camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 1);
   if (!fb) {
     restorePreviewSettings();
@@ -1250,6 +1249,7 @@ static esp_err_t hCapture(httpd_req_t *req) {
     restorePreviewSettings();
     digitalWrite(STATUS_LED_PIN, LOW);
     releaseCameraExclusive();
+    playShutterClick(false);
 
     String savedName = saveVault ? savePhotoToVault(jpgCopy, jpgLen, "IMG") : String("");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");

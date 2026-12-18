@@ -96,26 +96,26 @@ export function ApplePhotosVideoPlayer({ src, poster, loop = false }: ApplePhoto
           className="w-full h-full object-contain bg-black"
         />
 
-        {/* Subtle centered Play indicator ONLY when paused (vanishes immediately on play!) */}
+        {/* Subtle centered Liquid Glass Play indicator ONLY when paused (vanishes immediately on play!) */}
         {!playing && !scrubbing && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/38 backdrop-blur-2xl border border-white/30 text-white shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/[0.18] backdrop-blur-3xl border border-white/45 border-t-white/80 text-white shadow-[inset_0_1.5px_1.5px_rgba(255,255,255,0.65),0_10px_30px_rgba(0,0,0,0.28)]">
               <Play size={26} fill="currentColor" style={{ marginLeft: 3 }} />
             </span>
           </div>
         )}
 
-        {/* Crisp live timestamp bubble while scrubbing */}
+        {/* Crisp live Liquid Glass timestamp bubble while scrubbing */}
         {scrubbing && (
-          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/60 backdrop-blur-2xl border border-white/25 px-3.5 py-1 text-xs font-mono font-bold text-white tabular-nums shadow-lg">
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-white/[0.20] backdrop-blur-3xl border border-white/40 border-t-white/75 px-3.5 py-1 text-xs font-mono font-bold text-white tabular-nums shadow-[inset_0_1px_1px_rgba(255,255,255,0.55),0_8px_22px_rgba(0,0,0,0.22)]">
             {fmtVidTime(cur)} / {fmtVidTime(dur)}
           </div>
         )}
       </div>
 
-      {/* Exact Apple iOS 26 Photos Bottom Liquid Glass Scrubber Capsule */}
-      <div className="shrink-0 px-3.5 py-2.5 bg-gradient-to-t from-black/90 via-black/70 to-transparent">
-        <div className="mx-auto flex items-center gap-3 rounded-full bg-white/[0.11] border border-white/22 border-t-white/40 backdrop-blur-2xl px-3.5 h-12 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_20px_rgba(0,0,0,0.35)]">
+      {/* Exact Apple iOS 26 Photos Bottom Luminous Liquid Glass Scrubber Capsule */}
+      <div className="shrink-0 px-3.5 py-2.5 bg-gradient-to-t from-black/65 via-black/25 to-transparent">
+        <div className="mx-auto flex items-center gap-3 rounded-full bg-gradient-to-b from-white/[0.22] via-white/[0.10] to-white/[0.14] border border-white/34 border-t-white/70 backdrop-blur-3xl px-3.5 h-12 shadow-[inset_0_1.5px_1px_rgba(255,255,255,0.52),0_8px_24px_rgba(0,0,0,0.20)]">
           <button
             type="button"
             onClick={togglePlay}

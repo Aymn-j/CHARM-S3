@@ -316,14 +316,16 @@ export const api = {
     const host = typeof window !== "undefined" ? window.location.host : "127.0.0.1:4010";
     return `${proto}//${host}${withTokenQuery("/ws/telemetry")}`;
   },
-  streamUrl: (raw: boolean, opts?: { w?: number; q?: number; fps?: number }) => {
+  streamUrl: (raw: boolean, opts?: { w?: number; q?: number; fps?: number; r?: number }) => {
     if (isStandaloneMode() && typeof window !== "undefined") {
-      return `${window.location.protocol}//${window.location.hostname}:81/stream`;
+      const base = `${window.location.protocol}//${window.location.hostname}:81/stream`;
+      return opts?.r ? `${base}?r=${opts.r}` : base;
     }
     let url = `/api/stream?raw=${raw ? 1 : 0}`;
     if (opts?.w) url += `&w=${Math.round(opts.w)}`;
     if (opts?.q) url += `&q=${Math.round(opts.q)}`;
     if (opts?.fps) url += `&fps=${Math.round(opts.fps)}`;
+    if (opts?.r) url += `&r=${Math.round(opts.r)}`;
     return withTokenQuery(url);
   },
   fileUrl: (

@@ -70,7 +70,7 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
 
     private func scheduleReconnect() {
         guard isRunning, let url = activeURL else { return }
-        queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.isRunning, self.activeURL == url else { return }
             self.openConnection(url: url)
         }

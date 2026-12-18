@@ -464,10 +464,10 @@ export function DarkroomTab({
                       className="absolute inset-0 w-full h-full object-contain pointer-events-none"
                     />
                     <div style={{ left: `${splitPct}%` }} className="absolute inset-y-0 w-0.5 bg-white/90 shadow pointer-events-none" />
-                    <span className="absolute top-3 left-3 rounded-full bg-black/65 backdrop-blur-xl border border-white/20 text-white px-3 py-1 text-[11px] font-semibold">
+                    <span className="absolute top-3 left-3 ios26-glass-pill px-3 py-1 text-[11px] font-semibold">
                       Original
                     </span>
-                    <span className="absolute top-3 right-3 rounded-full bg-sky-500/80 backdrop-blur-xl border border-sky-200/40 text-white px-3 py-1 text-[11px] font-semibold">
+                    <span className="absolute top-3 right-3 ios26-glass-pill is-active px-3 py-1 text-[11px] font-semibold">
                       {previewBlobUrl && hasUnsavedChanges ? "Edited" : "Enhanced"}
                     </span>
                   </>
@@ -475,7 +475,7 @@ export function DarkroomTab({
               </div>
 
               {compareSplit && (
-                <div className="shrink-0 px-3.5 py-2 bg-black/45 border-t border-white/10">
+                <div className="shrink-0 px-3.5 py-2 bg-white/[0.06] backdrop-blur-2xl border-t border-white/16">
                   <NovaSlider compact label="RAW vs RTX SPLIT" value={splitPct} min={5} max={95} unit="%" onChange={setSplitPct} />
                 </div>
               )}

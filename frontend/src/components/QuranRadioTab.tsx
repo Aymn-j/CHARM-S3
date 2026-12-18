@@ -907,7 +907,7 @@ export function QuranRadioTab({
             </button>
 
             {surahPickerOpen && (
-              <div className="mt-1.5 rounded-xl border border-white/15 bg-[#0e1222]/98 p-2 shadow-2xl space-y-2">
+              <div className="lg-morph-popover mt-2 p-2.5 space-y-2">
                 <div className="relative">
                   <Search size={13} className="pointer-events-none absolute left-2.5 top-2.5 text-white/40" />
                   <input
@@ -1116,13 +1116,13 @@ export function QuranRadioTab({
                   : "Sleep"}
               </button>
               {sleepMenuOpen && (
-                <div className="absolute right-0 mt-1.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-[#0e1222]/98 p-1.5 shadow-2xl">
+                <div className="lg-morph-popover absolute right-0 mt-2 z-30 flex items-center gap-1.5 p-2 rounded-full">
                   {SLEEP_OPTIONS.map((mins) => (
                     <button
                       key={mins}
                       type="button"
                       onClick={() => void handleSetSleepTimer(mins)}
-                      className="rounded-lg bg-white/8 hover:bg-violet-400/30 px-2 py-1 text-[10.5px] font-mono text-white cursor-pointer whitespace-nowrap"
+                      className="ios26-glass-pill px-2.5 py-1 text-[11px] font-mono text-white cursor-pointer whitespace-nowrap"
                     >
                       {mins === 0 ? "Off" : `${mins}m`}
                     </button>

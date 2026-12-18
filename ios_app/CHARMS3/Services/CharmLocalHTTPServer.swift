@@ -334,38 +334,86 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
 
         Task {
             let resp = await CharmStudioRouter.shared.handle(req)
-            self.sendResponse(conn: conn, resp: resp)
+            self.sendResponse(conn: conn, req: req, resp: resp)
         }
     }
 
-    private func sendResponse(conn: NWConnection, resp: LocalHTTPResponse) {
+    private func parseByteRange(_ header: String, total: Int) -> ClosedRange<Int>? {
+        guard total > 0 else { return nil }
+        let s = header.trimmingCharacters(in: .whitespaces).lowercased()
+        guard s.hasPrefix("bytes=") else { return nil }
+        let spec = String(s.dropFirst(6)).split(separator: ",").first.map(String.init) ?? ""
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty {
+            // Suffix range: bytes=-N
+            guard let suf = Int(parts[1]), suf > 0 else { return nil }
+            let start = max(0, total - suf)
+            return start...(total - 1)
+        }
+        guard let start = Int(parts[0]), start >= 0, start < total else { return nil }
+        let end: Int
+        if parts[1].isEmpty {
+            end = total - 1
+        } else if let e = Int(parts[1]) {
+            end = min(total - 1, max(start, e))
+        } else {
+            return nil
+        }
+        return start...end
+    }
+
+    private func sendResponse(conn: NWConnection, req: LocalHTTPRequest? = nil, resp: LocalHTTPResponse) {
+        let total = resp.body.count
+        var finalStatus = resp.status
+        var outBody = resp.body
+        var extra = resp.extraHeaders
+        extra["Accept-Ranges"] = "bytes"
+
+        if resp.status == 200,
+           total > 0,
+           let rangeHdr = req?.headers["range"],
+           let byteRange = parseByteRange(rangeHdr, total: total) {
+            finalStatus = 206
+            outBody = Data(resp.body[byteRange.lowerBound...byteRange.upperBound])
+            extra["Content-Range"] = "bytes \(byteRange.lowerBound)-\(byteRange.upperBound)/\(total)"
+        }
+
+        let isHead = (req?.method == "HEAD")
+        let contentLen = outBody.count
         let reason: String = {
-            switch resp.status {
+            switch finalStatus {
             case 200: return "OK"
             case 204: return "No Content"
+            case 206: return "Partial Content"
             case 302: return "Found"
             case 400: return "Bad Request"
             case 404: return "Not Found"
+            case 416: return "Range Not Satisfiable"
             case 503: return "Service Unavailable"
             default:  return "Error"
             }
         }()
-        var hdr = "HTTP/1.1 \(resp.status) \(reason)\r\n"
+        var hdr = "HTTP/1.1 \(finalStatus) \(reason)\r\n"
         hdr += "Content-Type: \(resp.contentType)\r\n"
-        hdr += "Content-Length: \(resp.body.count)\r\n"
+        hdr += "Content-Length: \(contentLen)\r\n"
         hdr += "Access-Control-Allow-Origin: *\r\n"
-        hdr += "Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"
-        hdr += "Access-Control-Allow-Headers: Content-Type, X-Charm-Token\r\n"
+        hdr += "Access-Control-Allow-Methods: GET, HEAD, POST, PATCH, DELETE, OPTIONS\r\n"
+        hdr += "Access-Control-Allow-Headers: Content-Type, X-Charm-Token, Range\r\n"
+        hdr += "Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\n"
         hdr += "Connection: close\r\n"
-        for (k, v) in resp.extraHeaders {
+        for (k, v) in extra {
             hdr += "\(k): \(v)\r\n"
         }
         hdr += "\r\n"
 
         var wire = Data(hdr.utf8)
-        wire.append(resp.body)
+        if !isHead {
+            wire.append(outBody)
+        }
+        let closeDelay: Double = wire.count > 262_144 ? 0.35 : 0.08
         conn.send(content: wire, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-            self.queue.asyncAfter(deadline: .now() + 0.06) {
+            self.queue.asyncAfter(deadline: .now() + closeDelay) {
                 conn.cancel()
             }
         })
