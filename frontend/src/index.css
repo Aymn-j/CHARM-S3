@@ -443,10 +443,10 @@ body {
   top: 0;
   z-index: 40;
   padding-top: env(safe-area-inset-top);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(12, 16, 28, 0.36) 100%);
-  backdrop-filter: blur(36px) saturate(215%);
-  -webkit-backdrop-filter: blur(36px) saturate(215%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(5, 8, 18, 0.38);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border-bottom: 0.5px solid rgba(255, 255, 255, 0.10);
 }
 
 .stats-view-pill {
@@ -606,7 +606,7 @@ body {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28), 0 1px 0 rgba(255, 255, 255, 0.16) inset;
 }
 
-/* ── Morphing Dynamic Hardware Island (Luminous Crystal Liquid Glass) ── */
+/* ── Morphing Dynamic Hardware Island (Authentic Clear iOS 26 Liquid Glass) ── */
 .dynamic-island {
   position: relative;
   overflow: hidden;
@@ -616,34 +616,31 @@ body {
   height: 36px;
   padding: 0 14px;
   border-radius: 999px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.07) 52%, rgba(255, 255, 255, 0.13) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.30);
-  border-top-color: rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(32px) saturate(225%) brightness(1.08);
-  -webkit-backdrop-filter: blur(32px) saturate(225%) brightness(1.08);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.42), 0 6px 20px rgba(0, 0, 0, 0.16);
+  background: rgba(255, 255, 255, 0.048);
+  border: none;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.94);
   white-space: nowrap;
-  transition: transform 340ms cubic-bezier(0.22, 1.44, 0.36, 1), border-color 220ms, box-shadow 220ms, background 200ms, color 220ms;
+  transition: transform 320ms cubic-bezier(0.22, 1.36, 0.36, 1), background 180ms ease, box-shadow 200ms ease, color 180ms ease;
 }
 .dynamic-island.state-live {
-  border-color: rgba(255, 255, 255, 0.36);
-  border-top-color: rgba(255, 255, 255, 0.72);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.48), 0 0 22px rgba(125, 211, 252, 0.18), 0 6px 20px rgba(0, 0, 0, 0.16);
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   color: #ffffff;
 }
 .dynamic-island.state-rec {
-  background: linear-gradient(155deg, rgba(244, 63, 94, 0.34) 0%, rgba(244, 63, 94, 0.16) 100%);
-  border-color: rgba(253, 164, 175, 0.68);
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.40), 0 0 24px rgba(244, 63, 94, 0.30);
+  background: rgba(244, 63, 94, 0.20);
+  box-shadow: 0 0 20px rgba(244, 63, 94, 0.24);
   color: #ffe4e6;
 }
 .dynamic-island.state-demo {
-  border-color: rgba(125, 211, 252, 0.56);
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.44), 0 0 22px rgba(96, 184, 255, 0.22);
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.18);
   color: #e0f2fe;
 }
 
@@ -658,22 +655,20 @@ body {
   width: 38px;
   height: 38px;
   border-radius: 50%;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(255, 255, 255, 0.14) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.30);
-  border-top-color: rgba(255, 255, 255, 0.64);
-  color: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.048);
+  border: none;
+  color: rgba(255, 255, 255, 0.92);
   cursor: pointer;
-  backdrop-filter: blur(32px) saturate(225%) brightness(1.08);
-  -webkit-backdrop-filter: blur(32px) saturate(225%) brightness(1.08);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.44), 0 6px 20px rgba(0, 0, 0, 0.16);
-  transition: transform 340ms cubic-bezier(0.22, 1.44, 0.36, 1), background 180ms, color 150ms, border-color 180ms, box-shadow 200ms;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  transition: transform 320ms cubic-bezier(0.22, 1.36, 0.36, 1), background 180ms ease, color 150ms ease, box-shadow 200ms ease;
 }
-.nova-cc-btn:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
+.nova-cc-btn:hover { background: rgba(255, 255, 255, 0.10); color: #fff; }
 .nova-cc-btn.cc-open {
-  border-color: rgba(255, 255, 255, 0.72);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.34) 0%, rgba(125, 211, 252, 0.22) 100%);
+  background: rgba(56, 189, 248, 0.18);
   color: #ffffff;
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.62), 0 0 24px rgba(125, 211, 252, 0.34);
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.26);
 }
 
 .nova-cc-panel {
@@ -2968,10 +2963,55 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════
-   True Luminous Crystal Apple iOS 26 Liquid Glass · Press-Bloom · Magnetic Drag
-   Zero dark shaded fills — pure frosted refraction, bright specular rims,
-   whitish enlarge bloom on press, rubber-band finger drag, and morph-expand!
+   Authentic Apple iOS 26 Clear Liquid Glass (WWDC 2025 HIG)
+   - Near-clear core (rgba(255,255,255,0.045)) — ZERO milky gray gradient shade!
+   - Razor-thin directional crystal specular rim via masked diagonal ::before
+   - Real Apple .glassEffect(.regular.interactive()) gel compression on press,
+     touch-tracking optical light sheen, subtle viscous drag lens, spring snap!
    ══════════════════════════════════════════════════════════════════════════════ */
+
+/* Shared Directional Crystal Rim (Apple curved glass specular refraction edge) */
+.apple-cam-hud-pill::before,
+.apple-cam-hud-capsule::before,
+.apple-mode-compact::before,
+.ios26-sliding-seg::before,
+.ios26-glass-pill::before,
+.lg-morph-pill::before,
+.lg-morph-popover::before,
+.dynamic-island::before,
+.nova-cc-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.40) 0%,
+    rgba(255, 255, 255, 0.11) 26%,
+    rgba(255, 255, 255, 0.03) 50%,
+    rgba(255, 255, 255, 0.09) 76%,
+    rgba(255, 255, 255, 0.26) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.84;
+  transition: opacity 180ms ease;
+  z-index: 2;
+}
+.apple-cam-hud-pill.is-tg-pressed::before,
+.ios26-glass-pill.is-tg-pressed::before,
+.lg-morph-pill.is-tg-pressed::before,
+.dynamic-island.is-tg-pressed::before,
+.nova-cc-btn.is-tg-pressed::before,
+.ios26-glass-pill.is-active::before,
+.lg-morph-pill.is-active::before {
+  opacity: 1;
+}
+
 .apple-cam-hud-pill {
   position: relative;
   overflow: hidden;
@@ -2981,19 +3021,18 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   height: 40px;
   padding: 0 16px;
   border-radius: 999px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 48%, rgba(255, 255, 255, 0.15) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  border-top-color: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(32px) saturate(230%) brightness(1.10);
-  -webkit-backdrop-filter: blur(32px) saturate(230%) brightness(1.10);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.50), inset 0 -1px 1px rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.048);
+  border: none;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   font-size: 12.5px;
   cursor: pointer;
-  transition: transform 340ms cubic-bezier(0.22, 1.48, 0.36, 1), background 200ms ease, border-color 200ms ease, box-shadow 220ms ease;
+  transition: transform 320ms cubic-bezier(0.22, 1.36, 0.36, 1), background 180ms ease, box-shadow 200ms ease;
   will-change: transform;
 }
 
-/* Luminous Touch-Point Whitish Bloom Layer across EVERY interactive glass surface */
+/* Focused Internal Optical Specular Pool (glides cleanly under your fingertip — never opaque!) */
 .apple-cam-hud-pill::after,
 .ios26-glass-pill::after,
 .lg-morph-pill::after,
@@ -3011,10 +3050,14 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   border-radius: inherit;
   pointer-events: none;
   opacity: 0;
-  background:
-    radial-gradient(circle 86px at var(--tg-x, 50%) var(--tg-y, 50%), rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.20) 48%, transparent 78%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.08) 100%);
+  background: radial-gradient(
+    circle 56px at var(--tg-x, 50%) var(--tg-y, 50%),
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.07) 50%,
+    transparent 82%
+  );
   transition: opacity 220ms ease;
+  z-index: 1;
 }
 .apple-cam-hud-pill.is-tg-pressed::after,
 .ios26-glass-pill.is-tg-pressed::after,
@@ -3030,41 +3073,48 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   opacity: 1;
 }
 
-/* Press-to-Enlarge Whitish Liquid Glass Bloom + Rubber-Band Finger Drag */
+/* Authentic Apple .glassEffect(.regular.interactive()):
+   - Tap/Press: silky viscous gel compression (scale 0.955) + focused specular refraction sheen
+   - Drag (> 4.5px): gentle translucent magnifying glass lift (scale 1.025) following your finger */
 .apple-cam-hud-pill.is-tg-pressed,
 .ios26-glass-pill.is-tg-pressed,
 .lg-morph-pill.is-tg-pressed,
 .nova-cc-btn.is-tg-pressed,
 .dynamic-island.is-tg-pressed,
 .nv-chip.is-tg-pressed {
-  transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.075) !important;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.22) 55%, rgba(255, 255, 255, 0.30) 100%) !important;
-  border-color: rgba(255, 255, 255, 0.78) !important;
-  border-top-color: rgba(255, 255, 255, 0.96) !important;
-  box-shadow:
-    inset 0 2px 2px rgba(255, 255, 255, 0.85),
-    inset 0 -1px 2px rgba(255, 255, 255, 0.35),
-    0 0 28px rgba(255, 255, 255, 0.28),
-    0 10px 28px rgba(0, 0, 0, 0.20) !important;
+  transform: scale(0.955) !important;
+  background: rgba(255, 255, 255, 0.095) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24) !important;
+}
+.apple-cam-hud-pill.is-tg-dragging,
+.ios26-glass-pill.is-tg-dragging,
+.lg-morph-pill.is-tg-dragging,
+.nova-cc-btn.is-tg-dragging,
+.dynamic-island.is-tg-dragging,
+.nv-chip.is-tg-dragging {
+  transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.025) !important;
+  background: rgba(255, 255, 255, 0.125) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26) !important;
+  transition: background 140ms ease, box-shadow 140ms ease !important;
   z-index: 6;
 }
 .is-tg-dragging {
-  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease !important;
+  transition: background 140ms ease, box-shadow 140ms ease !important;
 }
 
 .apple-cam-hud-capsule {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 3px;
   height: 40px;
   padding: 3px 5px;
   border-radius: 999px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 48%, rgba(255, 255, 255, 0.15) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  border-top-color: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(32px) saturate(230%) brightness(1.10);
-  -webkit-backdrop-filter: blur(32px) saturate(230%) brightness(1.10);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.48), 0 8px 24px rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.048);
+  border: none;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 }
 .apple-cam-hud-icon {
   position: relative;
@@ -3075,26 +3125,29 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.95);
+  color: rgba(255, 255, 255, 0.92);
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: transform 300ms cubic-bezier(0.22, 1.48, 0.36, 1), background 160ms ease, color 150ms ease, box-shadow 180ms ease;
+  transition: transform 280ms cubic-bezier(0.22, 1.36, 0.36, 1), background 160ms ease, color 150ms ease;
 }
 .apple-cam-hud-icon.is-tg-pressed {
-  transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.14);
-  background: rgba(255, 255, 255, 0.32);
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.8), 0 0 18px rgba(255, 255, 255, 0.32);
+  transform: scale(0.90);
+  background: rgba(255, 255, 255, 0.12);
+}
+.apple-cam-hud-icon.is-tg-dragging {
+  transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.04);
+  background: rgba(255, 255, 255, 0.16);
 }
 .apple-cam-hud-icon.is-amber {
-  background: linear-gradient(180deg, rgba(254, 240, 138, 0.42) 0%, rgba(251, 191, 36, 0.22) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 0 16px rgba(251, 191, 36, 0.38);
-  color: #fef08a;
+  background: rgba(251, 191, 36, 0.20);
+  box-shadow: inset 0 0.5px 0 rgba(254, 240, 138, 0.45);
+  color: #fde047;
 }
 .apple-cam-hud-icon.is-emerald {
-  background: linear-gradient(180deg, rgba(167, 243, 208, 0.44) 0%, rgba(16, 185, 129, 0.22) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 0 16px rgba(16, 185, 129, 0.38);
-  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.22);
+  box-shadow: inset 0 0.5px 0 rgba(167, 243, 208, 0.45);
+  color: #6ee7b7;
 }
 
 @keyframes iosShutterFlashAnim {
@@ -3109,12 +3162,12 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   animation: iosShutterFlashAnim 180ms ease-out forwards;
 }
 
-/* Smooth Apple iOS 26 Morph-Expand Animation for Popover Glass Panels (Stage Themes / Tools / Menus) */
+/* Smooth Apple iOS 26 Morph-Expand Animation for Popover Glass Panels */
 @keyframes lgMorphExpand {
   0% {
     opacity: 0;
-    transform: translate3d(0, -10px, 0) scale(0.90);
-    filter: blur(8px);
+    transform: translate3d(0, -8px, 0) scale(0.92);
+    filter: blur(6px);
   }
   100% {
     opacity: 1;
@@ -3123,17 +3176,14 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   }
 }
 .lg-morph-popover {
+  position: relative;
   border-radius: 26px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 48%, rgba(255, 255, 255, 0.14) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  border-top-color: rgba(255, 255, 255, 0.70);
-  backdrop-filter: blur(42px) saturate(235%) brightness(1.08);
-  -webkit-backdrop-filter: blur(42px) saturate(235%) brightness(1.08);
-  box-shadow:
-    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.52),
-    inset 0 -1px 1px rgba(255, 255, 255, 0.14),
-    0 24px 56px rgba(0, 0, 0, 0.36);
-  animation: lgMorphExpand 380ms cubic-bezier(0.22, 1.24, 0.36, 1) both;
+  background: rgba(14, 18, 30, 0.56);
+  border: none;
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.44);
+  animation: lgMorphExpand 340ms cubic-bezier(0.22, 1.18, 0.36, 1) both;
   transform-origin: top center;
 }
 
@@ -3142,7 +3192,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  transition: all 320ms cubic-bezier(0.22, 1.25, 0.36, 1);
+  transition: all 300ms cubic-bezier(0.22, 1.25, 0.36, 1);
 }
 .apple-mode-compact {
   position: relative;
@@ -3151,12 +3201,11 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   align-items: center;
   padding: 4px;
   border-radius: 999px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.07) 52%, rgba(255, 255, 255, 0.13) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.32);
-  border-top-color: rgba(255, 255, 255, 0.66);
-  backdrop-filter: blur(32px) saturate(230%) brightness(1.08);
-  -webkit-backdrop-filter: blur(32px) saturate(230%) brightness(1.08);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.44), 0 8px 24px rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.045);
+  border: none;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 }
 .apple-mode-glass-thumb {
   position: absolute;
@@ -3165,12 +3214,11 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   left: 4px;
   width: calc(50% - 4px);
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.18) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.56);
-  border-top-color: rgba(255, 255, 255, 0.88);
-  box-shadow: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.72), 0 4px 16px rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.125);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.35), 0 2px 10px rgba(0, 0, 0, 0.16);
   pointer-events: none;
-  transition: transform 340ms cubic-bezier(0.28, 1.42, 0.48, 1);
+  transition: transform 340ms cubic-bezier(0.28, 1.38, 0.48, 1);
   will-change: transform;
 }
 .apple-mode-half {
@@ -3183,15 +3231,15 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.72);
   font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
   cursor: pointer;
-  transition: color 220ms ease, transform 240ms cubic-bezier(0.22, 1.42, 0.36, 1);
+  transition: color 200ms ease, transform 240ms cubic-bezier(0.22, 1.36, 0.36, 1);
 }
 .apple-mode-half.is-tg-pressed {
-  transform: scale(1.06);
+  transform: scale(0.96);
 }
 .apple-mode-half.is-active {
   color: #ffd60a;
@@ -3203,16 +3251,15 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   display: grid;
   align-items: center;
   border-radius: 999px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.07) 52%, rgba(255, 255, 255, 0.13) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.32);
-  border-top-color: rgba(255, 255, 255, 0.66);
-  backdrop-filter: blur(32px) saturate(230%) brightness(1.08);
-  -webkit-backdrop-filter: blur(32px) saturate(230%) brightness(1.08);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.44), 0 8px 24px rgba(0, 0, 0, 0.14);
-  transition: transform 240ms cubic-bezier(0.22, 1.38, 0.36, 1), border-color 180ms ease;
+  background: rgba(255, 255, 255, 0.045);
+  border: none;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  transition: transform 240ms cubic-bezier(0.22, 1.36, 0.36, 1);
 }
-.ios26-sliding-seg.is-bubble-active {
-  border-color: rgba(255, 255, 255, 0.56);
+.ios26-sliding-seg.is-bubble-active::before {
+  opacity: 1;
 }
 .ios26-sliding-thumb {
   position: absolute;
@@ -3220,35 +3267,29 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   bottom: 4px;
   left: 4px;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.40) 0%, rgba(255, 255, 255, 0.18) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.52);
-  border-top-color: rgba(255, 255, 255, 0.86);
-  box-shadow: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.68), 0 4px 16px rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.125);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.36), 0 2px 10px rgba(0, 0, 0, 0.16);
   pointer-events: none;
-  transition: transform 340ms cubic-bezier(0.28, 1.42, 0.48, 1), background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+  transition: transform 340ms cubic-bezier(0.28, 1.38, 0.48, 1), background 160ms ease, box-shadow 160ms ease;
   will-change: transform;
 }
 .ios26-sliding-thumb.is-bubble-lifted {
-  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease !important;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0.24) 55%, rgba(255, 255, 255, 0.34) 100%);
-  border-color: rgba(255, 255, 255, 0.84);
-  border-top-color: rgba(255, 255, 255, 0.98);
+  transition: background 140ms ease, box-shadow 140ms ease !important;
+  background: rgba(255, 255, 255, 0.19);
+  border: 0.5px solid rgba(255, 255, 255, 0.45);
   box-shadow:
-    inset 0 2px 2px rgba(255, 255, 255, 0.94),
-    inset 0 -1px 2px rgba(255, 255, 255, 0.40),
-    0 0 28px rgba(255, 255, 255, 0.28),
-    0 6px 20px rgba(0, 0, 0, 0.16);
+    inset 0 1px 1px rgba(255, 255, 255, 0.52),
+    0 6px 20px rgba(0, 0, 0, 0.22);
 }
 .ios26-sliding-thumb.is-amber {
-  background: linear-gradient(180deg, rgba(255, 232, 128, 0.38) 0%, rgba(255, 255, 255, 0.18) 100%);
-  border-color: rgba(255, 234, 148, 0.66);
-  border-top-color: rgba(255, 250, 220, 0.92);
+  background: rgba(255, 214, 10, 0.15);
+  border: 0.5px solid rgba(255, 224, 102, 0.38);
 }
 .ios26-sliding-thumb.is-emerald {
-  background: linear-gradient(180deg, rgba(167, 243, 208, 0.42) 0%, rgba(16, 185, 129, 0.22) 100%);
-  border-color: rgba(167, 243, 208, 0.68);
-  border-top-color: rgba(236, 253, 245, 0.90);
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.56), 0 0 18px rgba(16, 185, 129, 0.30);
+  background: rgba(16, 185, 129, 0.20);
+  border: 0.5px solid rgba(110, 231, 183, 0.42);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.32), 0 0 14px rgba(16, 185, 129, 0.22);
 }
 
 .apple-mode-wheel {
@@ -3269,10 +3310,9 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   width: 96px;
   transform: translateX(-50%);
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.16) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.52);
-  border-top-color: rgba(255, 255, 255, 0.84);
-  box-shadow: inset 0 1.5px 2px rgba(255, 255, 255, 0.72), 0 4px 18px rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.13);
+  border: 0.5px solid rgba(255, 255, 255, 0.32);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.45), 0 4px 16px rgba(0, 0, 0, 0.22);
   pointer-events: none;
 }
 .apple-mode-strip {
@@ -3369,13 +3409,13 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   display: flex;
   flex-direction: column;
   border-radius: 32px 32px 0 0;
-  background: linear-gradient(175deg, rgba(255, 255, 255, 0.16) 0%, rgba(18, 22, 36, 0.74) 48%, rgba(10, 14, 24, 0.84) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-top-color: rgba(255, 255, 255, 0.60);
+  background: rgba(14, 18, 30, 0.76);
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  border-top-color: rgba(255, 255, 255, 0.34);
   border-bottom: none;
-  backdrop-filter: blur(52px) saturate(230%) brightness(1.06);
-  -webkit-backdrop-filter: blur(52px) saturate(230%) brightness(1.06);
-  box-shadow: 0 -20px 64px rgba(0, 0, 0, 0.52), inset 0 1.5px 1px rgba(255, 255, 255, 0.44);
+  backdrop-filter: blur(42px) saturate(200%);
+  -webkit-backdrop-filter: blur(42px) saturate(200%);
+  box-shadow: 0 -18px 56px rgba(0, 0, 0, 0.55);
   animation: iosSheetSlideUp 340ms cubic-bezier(0.22, 1.16, 0.36, 1) both;
 }
 .ios-sheet-drag-zone {
@@ -3399,7 +3439,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════
-   Whole-App Cohesive Crystal Apple iOS 26 Liquid Glass (Zero Shaded Dark Fill!)
+   Whole-App Cohesive Clear Apple iOS 26 Liquid Glass (Matches Native UITabBar!)
    ══════════════════════════════════════════════════════════════════════════════ */
 .ios26-glass-pill,
 .lg-morph-pill {
@@ -3409,73 +3449,83 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   align-items: center;
   gap: 6px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.32);
-  border-top-color: rgba(255, 255, 255, 0.68);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 48%, rgba(255, 255, 255, 0.15) 100%);
-  backdrop-filter: blur(32px) saturate(230%) brightness(1.10);
-  -webkit-backdrop-filter: blur(32px) saturate(230%) brightness(1.10);
-  color: rgba(255, 255, 255, 0.96);
-  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.48), inset 0 -1px 1px rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.14);
+  border: none;
+  background: rgba(255, 255, 255, 0.048);
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  color: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   cursor: pointer;
-  transition: transform 340ms cubic-bezier(0.22, 1.48, 0.36, 1), background 200ms ease, border-color 200ms ease, box-shadow 220ms ease;
+  transition: transform 320ms cubic-bezier(0.22, 1.36, 0.36, 1), background 180ms ease, box-shadow 200ms ease, color 160ms ease;
   will-change: transform;
 }
 .ios26-glass-pill.is-active,
 .lg-morph-pill.is-active {
-  border-color: rgba(255, 255, 255, 0.72);
-  border-top-color: rgba(255, 255, 255, 0.94);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.36) 0%, rgba(125, 211, 252, 0.22) 55%, rgba(255, 255, 255, 0.24) 100%);
+  background: rgba(56, 189, 248, 0.17);
   color: #ffffff;
-  box-shadow: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.78), 0 0 24px rgba(125, 211, 252, 0.30), 0 8px 22px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.20), 0 6px 18px rgba(0, 0, 0, 0.22);
 }
 
 @media (max-width: 767px) {
-  /* Unify every card, segmented pill & button with authentic luminous iOS 26 Liquid Glass */
+  /* Unify every card, segmented pill & button with authentic clear iOS 26 Liquid Glass */
   .nova-panel {
-    border-radius: 28px !important;
-    background: linear-gradient(165deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(255, 255, 255, 0.08) 100%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.22) !important;
-    border-top-color: rgba(255, 255, 255, 0.48) !important;
-    backdrop-filter: blur(36px) saturate(215%) brightness(1.04) !important;
-    -webkit-backdrop-filter: blur(36px) saturate(215%) brightness(1.04) !important;
-    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.28), inset 0 1.5px 1px rgba(255, 255, 255, 0.32) !important;
+    border-radius: 26px !important;
+    background: rgba(255, 255, 255, 0.042) !important;
+    border: 0.5px solid rgba(255, 255, 255, 0.14) !important;
+    border-top-color: rgba(255, 255, 255, 0.28) !important;
+    backdrop-filter: blur(26px) saturate(190%) !important;
+    -webkit-backdrop-filter: blur(26px) saturate(190%) !important;
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.30) !important;
   }
   .nova-seg-group {
     border-radius: 999px !important;
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 100%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.26) !important;
-    border-top-color: rgba(255, 255, 255, 0.54) !important;
-    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.36), 0 6px 20px rgba(0, 0, 0, 0.14) !important;
+    background: rgba(255, 255, 255, 0.045) !important;
+    border: 0.5px solid rgba(255, 255, 255, 0.16) !important;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.20) !important;
   }
   .nova-seg-btn {
     border-radius: 999px !important;
-    transition: transform 280ms cubic-bezier(0.22, 1.44, 0.36, 1), background 180ms ease, color 150ms ease !important;
+    transition: transform 260ms cubic-bezier(0.22, 1.36, 0.36, 1), background 160ms ease, color 150ms ease !important;
   }
   .nova-seg-btn.is-tg-pressed,
   .nova-btn.is-tg-pressed {
-    transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.06) !important;
+    transform: scale(0.955) !important;
+  }
+  .nova-seg-btn.is-tg-dragging,
+  .nova-btn.is-tg-dragging {
+    transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.02) !important;
   }
   .nova-seg-btn.active {
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.18) 100%) !important;
-    border-color: rgba(255, 255, 255, 0.48) !important;
-    border-top-color: rgba(255, 255, 255, 0.82) !important;
-    box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.64), 0 4px 14px rgba(0, 0, 0, 0.16) !important;
+    background: rgba(255, 255, 255, 0.13) !important;
+    border-color: rgba(255, 255, 255, 0.24) !important;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.38), 0 2px 10px rgba(0, 0, 0, 0.18) !important;
   }
-  .nova-btn {
+  .nova-btn:not(.nova-btn-primary):not(.nova-btn-white):not(.nova-btn-danger):not(.nova-btn-indigo):not(.nova-btn-amber) {
     position: relative;
     overflow: hidden;
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(255, 255, 255, 0.14) 100%) !important;
-    border-color: rgba(255, 255, 255, 0.30) !important;
-    border-top-color: rgba(255, 255, 255, 0.64) !important;
-    box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.42), 0 6px 18px rgba(0, 0, 0, 0.16) !important;
-    transition: transform 300ms cubic-bezier(0.22, 1.44, 0.36, 1), background 180ms ease !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 0.5px solid rgba(255, 255, 255, 0.18) !important;
+    border-top-color: rgba(255, 255, 255, 0.34) !important;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22) !important;
+    color: rgba(255, 255, 255, 0.94) !important;
+    transition: transform 280ms cubic-bezier(0.22, 1.36, 0.36, 1), background 160ms ease !important;
+  }
+  .nova-btn.nova-btn-primary {
+    position: relative;
+    overflow: hidden;
+    background: rgba(56, 189, 248, 0.22) !important;
+    border: 0.5px solid rgba(125, 211, 252, 0.52) !important;
+    border-top-color: rgba(224, 242, 254, 0.72) !important;
+    color: #ffffff !important;
+    backdrop-filter: blur(22px) saturate(195%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(195%) !important;
+    box-shadow: 0 0 22px rgba(56, 189, 248, 0.24), 0 6px 18px rgba(0, 0, 0, 0.22) !important;
   }
   .apple-cam-hud-pill,
   .apple-cam-hud-capsule {
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 48%, rgba(255, 255, 255, 0.15) 100%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.34) !important;
-    border-top-color: rgba(255, 255, 255, 0.72) !important;
-    box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.50), 0 8px 24px rgba(0, 0, 0, 0.14) !important;
+    background: rgba(255, 255, 255, 0.048) !important;
+    border: none !important;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22) !important;
   }
   /* Bigger, juicier phone touch sizing for Music Deck & Controls */
   .nv-now-thumb {
@@ -3569,12 +3619,12 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   50% { transform: translate3d(0, -6px, 0) scale(1.015); }
 }
 .ks-prism-card {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.07) 48%, rgba(255, 255, 255, 0.16) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.36);
-  border-top-color: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(36px) saturate(230%) brightness(1.08);
-  -webkit-backdrop-filter: blur(36px) saturate(230%) brightness(1.08);
-  box-shadow: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.56), 0 24px 56px rgba(0, 0, 0, 0.28);
+  background: rgba(255, 255, 255, 0.055);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  border-top-color: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(28px) saturate(200%);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.30);
   animation: ksPrismFloat 5.6s ease-in-out infinite;
 }
 @keyframes ksPolaroidSway {

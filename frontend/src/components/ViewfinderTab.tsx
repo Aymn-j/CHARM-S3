@@ -594,7 +594,7 @@ export function ViewfinderTab({
           )}
 
           {/* Apple iOS 26 Shutter & Quick Controls Crystal Glass Deck */}
-          <div className="shrink-0 bg-gradient-to-b from-white/[0.07] via-[#070a14]/72 to-[#04060d]/88 backdrop-blur-3xl px-3.5 pt-2.5 pb-3 space-y-2.5 border-t border-white/[0.18]">
+          <div className="shrink-0 bg-[#05070e]/72 backdrop-blur-2xl px-3.5 pt-2.5 pb-3 space-y-2.5 border-t border-white/[0.09]">
             {/* Sleek Pro Quick-Controls Strip (Single-line crisp glass pills — zero wrapping!) */}
             <div className="flex items-center justify-between gap-1.5">
               <button

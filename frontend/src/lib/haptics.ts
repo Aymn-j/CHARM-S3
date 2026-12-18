@@ -92,8 +92,8 @@ export function installGlobalIosHaptics(): () => void {
   const rubberBand = (delta: number, limit: number): number => {
     const sign = delta < 0 ? -1 : 1;
     const abs = Math.abs(delta);
-    // Smooth logarithmic-style rubber-banding: responsive immediately, softly resists past limit
-    return sign * ((abs * 0.34 * limit) / (abs * 0.34 + limit));
+    // Subtle Apple viscous glass drag: crisp resistance so elements feel physically anchored
+    return sign * ((abs * 0.22 * limit) / (abs * 0.22 + limit));
   };
 
   const onPointerDown = (ev: PointerEvent) => {
@@ -150,10 +150,10 @@ export function installGlobalIosHaptics(): () => void {
     if (!allowMagneticDrag) return;
     const rawDx = ev.clientX - startX;
     const rawDy = ev.clientY - startY;
-    if (Math.hypot(rawDx, rawDy) > 2.5) {
+    if (Math.hypot(rawDx, rawDy) > 4.5) {
       activeEl.classList.add("is-tg-dragging");
-      const dx = rubberBand(rawDx, 18);
-      const dy = rubberBand(rawDy, 14);
+      const dx = rubberBand(rawDx, 10);
+      const dy = rubberBand(rawDy, 8);
       activeEl.style.setProperty("--tg-dx", `${dx.toFixed(1)}px`);
       activeEl.style.setProperty("--tg-dy", `${dy.toFixed(1)}px`);
     }
