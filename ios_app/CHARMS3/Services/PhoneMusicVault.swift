@@ -49,6 +49,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     private var favStationIds: Set<String> = ["makkah"]
     private var lyricsCache: [String: [String: Any]] = [:]
     private var favRadioURL: URL { musicDir.appendingPathComponent("fav_radio.json") }
+    private var lyricsCacheURL: URL { musicDir.appendingPathComponent("lyrics_cache.json") }
 
     static let defaultRadioStations: [[String: Any]] = [
         ["id": "makkah", "name": "Makkah Live Quran", "category": "quran", "url": "https://stream.radiojar.com/8s5u5tpdtwzuv", "subtitle": "24/7 Haramain Live Recitation", "is_custom": false, "fav": true, "created_at": 1],
@@ -222,6 +223,10 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
            let a = try? JSONSerialization.jsonObject(with: d) as? [String] {
             favStationIds = Set(a)
         }
+        if let d = try? Data(contentsOf: lyricsCacheURL),
+           let m = try? JSONSerialization.jsonObject(with: d) as? [String: [String: Any]] {
+            lyricsCache = m
+        }
     }
 
     private func saveLibraryLocked() {
@@ -285,12 +290,15 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
 
         var durS: Double = max(1.0, Double(fileData.count) / 16000.0)
         var hasCover = false
+        let stemName = (filename as NSString).deletingPathExtension
         var finalName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var finalArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
-        if finalName.isEmpty { finalName = (filename as NSString).deletingPathExtension }
+        let usedFallbackName = finalName.isEmpty || finalName == stemName
+        let usedFallbackArtist = finalArtist.isEmpty || finalArtist == "iPhone Library" || finalArtist == "Local" || finalArtist == "—"
+        if finalName.isEmpty { finalName = stemName }
         if finalArtist.isEmpty { finalArtist = "iPhone Library" }
 
-        // Extract real duration & embedded ID3/MP4 cover art via AVURLAsset
+        // Extract real duration, embedded ID3/MP4 Title, Artist, Cover Art & Synced Lyrics via AVURLAsset
         let asset = AVURLAsset(url: dstURL)
         let cmDur = asset.duration
         if cmDur.isNumeric && cmDur.seconds.isFinite && cmDur.seconds > 0.5 {
@@ -300,7 +308,17 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             if item.commonKey == .commonKeyArtwork, let imgData = item.dataValue {
                 try? imgData.write(to: coversDir.appendingPathComponent("\(tid).jpg"), options: .atomic)
                 hasCover = true
+            } else if item.commonKey == .commonKeyTitle, usedFallbackName,
+                      let t = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                finalName = t
+            } else if item.commonKey == .commonKeyArtist, usedFallbackArtist,
+                      let a = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+                finalArtist = a
             }
+        }
+        if let embeddedRaw = extractEmbeddedLyrics(from: asset, fileURL: dstURL) {
+            let parsed = parseLRCPayload(text: embeddedRaw, source: "embedded", name: finalName, artist: finalArtist)
+            cacheLyrics(tid: tid, payload: parsed)
         }
 
         let track: [String: Any] = [
@@ -959,10 +977,17 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return all
     }
 
-    // MARK: - Lyrics (Quran cached + LRCLIB public lookup + custom LRC upload + offset)
+    // MARK: - Lyrics (Embedded ID3/MP4 offline + persisted disk cache + LRCLIB lookup + custom LRC upload + offset)
+    private func saveLyricsCacheLocked() {
+        if let d = try? JSONSerialization.data(withJSONObject: lyricsCache) {
+            try? d.write(to: lyricsCacheURL, options: .atomic)
+        }
+    }
+
     func cacheLyrics(tid: String, payload: [String: Any]) {
         lock.lock()
         lyricsCache[tid] = payload
+        saveLyricsCacheLocked()
         lock.unlock()
     }
 
@@ -971,30 +996,139 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         var cur = lyricsCache[tid] ?? ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": 0.0]
         cur["offset_s"] = offsetS
         lyricsCache[tid] = cur
+        saveLyricsCacheLocked()
         lock.unlock()
         return cur
     }
 
-    func importLyricsLRC(tid: String, text: String) -> [String: Any] {
+    private func parseLRCPayload(text: String, source: String, name: String = "", artist: String = "") -> [String: Any] {
         var lines: [[String: Any]] = []
-        for rawLine in text.components(separatedBy: "\n") {
-            if let rb = rawLine.firstIndex(of: "]"), rawLine.hasPrefix("[") {
-                let ts = String(rawLine[rawLine.index(after: rawLine.startIndex)..<rb])
-                let txt = String(rawLine[rawLine.index(after: rb)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let parts = ts.split(separator: ":")
-                if parts.count == 2, let m = Double(parts[0]), let s = Double(parts[1]), !txt.isEmpty {
-                    lines.append(["t": ((m * 60 + s) * 100).rounded() / 100, "text": txt])
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("[") else { continue }
+            var cursor = trimmed.startIndex
+            var stamps: [Double] = []
+            while cursor < trimmed.endIndex, trimmed[cursor] == "[" {
+                guard let rb = trimmed[cursor...].firstIndex(of: "]") else { break }
+                let inside = String(trimmed[trimmed.index(after: cursor)..<rb])
+                let parts = inside.split(separator: ":")
+                if parts.count == 2, let m = Double(parts[0]), let s = Double(parts[1]) {
+                    stamps.append(((m * 60 + s) * 100).rounded() / 100)
+                }
+                cursor = trimmed.index(after: rb)
+            }
+            let lyricText = String(trimmed[cursor...]).trimmingCharacters(in: .whitespaces)
+            if !lyricText.isEmpty {
+                for ts in stamps {
+                    lines.append(["t": ts, "text": lyricText])
                 }
             }
         }
-        let out: [String: Any] = [
-            "found": !lines.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        lines.sort { (($0["t"] as? Double) ?? 0) < (($1["t"] as? Double) ?? 0) }
+        let plainClean = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out: [String: Any] = [
+            "found": !lines.isEmpty || !plainClean.isEmpty,
             "synced": !lines.isEmpty,
             "lines": lines,
-            "plain": text,
+            "plain": plainClean,
             "offset_s": 0.0,
-            "source": "uploaded_lrc"
+            "source": source
         ]
+        if !name.isEmpty { out["track_name"] = name }
+        if !artist.isEmpty { out["artist_name"] = artist }
+        return out
+    }
+
+    private func extractEmbeddedLyrics(from asset: AVURLAsset, fileURL: URL) -> String? {
+        if let s = asset.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            return s
+        }
+        for item in asset.metadata(forFormat: .id3Metadata) {
+            if item.identifier == .id3MetadataUnsynchronizedLyric,
+               let s = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+        }
+        for item in asset.metadata(forFormat: .iTunesMetadata) {
+            if item.identifier == .iTunesMetadataLyrics,
+               let s = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+        }
+        if let raw = extractRawID3USLT(fileURL: fileURL)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        return nil
+    }
+
+    /// Pure-Swift ID3v2.3 / ID3v2.4 USLT frame reader so embedded synced lyrics ALWAYS load 100% offline.
+    private func extractRawID3USLT(fileURL: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? fh.close() }
+        guard let hdr = try? fh.read(upToCount: 10), hdr.count == 10 else { return nil }
+        let b = [UInt8](hdr)
+        guard b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 else { return nil } // "ID3"
+        let major = b[3]
+        guard major == 3 || major == 4 else { return nil }
+        let tagSize = (Int(b[6] & 0x7F) << 21) | (Int(b[7] & 0x7F) << 14) | (Int(b[8] & 0x7F) << 7) | Int(b[9] & 0x7F)
+        let readCap = min(tagSize, 4 * 1024 * 1024)
+        guard readCap > 10, let body = try? fh.read(upToCount: readCap) else { return nil }
+        let bytes = [UInt8](body)
+        var pos = 0
+        while pos + 10 <= bytes.count {
+            if bytes[pos] == 0 { break }
+            let fid = String(bytes: bytes[pos..<(pos + 4)], encoding: .ascii) ?? ""
+            let fsize: Int
+            if major == 4 {
+                fsize = (Int(bytes[pos + 4] & 0x7F) << 21) | (Int(bytes[pos + 5] & 0x7F) << 14) | (Int(bytes[pos + 6] & 0x7F) << 7) | Int(bytes[pos + 7] & 0x7F)
+            } else {
+                fsize = (Int(bytes[pos + 4]) << 24) | (Int(bytes[pos + 5]) << 16) | (Int(bytes[pos + 6]) << 8) | Int(bytes[pos + 7])
+            }
+            pos += 10
+            if fsize <= 0 || pos + fsize > bytes.count { break }
+            if fid == "USLT", fsize > 5 {
+                let enc = bytes[pos]
+                let frameSlice = bytes[(pos + 4)..<(pos + fsize)] // skip 1B encoding + 3B lang
+                var descEnd = frameSlice.startIndex
+                if enc == 1 || enc == 2 {
+                    while descEnd + 1 < frameSlice.endIndex {
+                        if frameSlice[descEnd] == 0 && frameSlice[descEnd + 1] == 0 {
+                            descEnd += 2
+                            break
+                        }
+                        descEnd += 2
+                    }
+                } else {
+                    while descEnd < frameSlice.endIndex {
+                        if frameSlice[descEnd] == 0 {
+                            descEnd += 1
+                            break
+                        }
+                        descEnd += 1
+                    }
+                }
+                if descEnd < frameSlice.endIndex {
+                    let payloadData = Data(frameSlice[descEnd..<frameSlice.endIndex])
+                    let decoded: String?
+                    switch enc {
+                    case 0: decoded = String(data: payloadData, encoding: .isoLatin1)
+                    case 1: decoded = String(data: payloadData, encoding: .utf16)
+                    case 2: decoded = String(data: payloadData, encoding: .utf16BigEndian)
+                    default: decoded = String(data: payloadData, encoding: .utf8)
+                    }
+                    if let txt = decoded, !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return txt
+                    }
+                }
+            }
+            pos += fsize
+        }
+        return nil
+    }
+
+    func importLyricsLRC(tid: String, text: String) -> [String: Any] {
+        let out = parseLRCPayload(text: text, source: "uploaded_lrc")
         cacheLyrics(tid: tid, payload: out)
         return out
     }
@@ -1008,6 +1142,14 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             return ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": 0]
         }
         let artist = (tr?["artist"] as? String) ?? ""
+        // 1) Check embedded lyrics directly inside the audio file first (100% offline!)
+        if let fileURL = trackFileURL(tid: tid),
+           let embedded = extractEmbeddedLyrics(from: AVURLAsset(url: fileURL), fileURL: fileURL) {
+            let out = parseLRCPayload(text: embedded, source: "embedded", name: name, artist: artist)
+            cacheLyrics(tid: tid, payload: out)
+            return out
+        }
+        // 2) Online LRCLIB fallback when no embedded lyrics exist
         let q = "\(name) \(artist)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
         guard let url = URL(string: "https://lrclib.net/api/search?q=\(q)"),
               let (data, _) = try? await URLSession.shared.data(from: url),
@@ -1017,29 +1159,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         }
         let syncedRaw = (best["syncedLyrics"] as? String) ?? ""
         let plainRaw = (best["plainLyrics"] as? String) ?? ""
-        var lines: [[String: Any]] = []
-        if !syncedRaw.isEmpty {
-            for rawLine in syncedRaw.components(separatedBy: "\n") {
-                if let rb = rawLine.firstIndex(of: "]"), rawLine.hasPrefix("[") {
-                    let ts = String(rawLine[rawLine.index(after: rawLine.startIndex)..<rb])
-                    let txt = String(rawLine[rawLine.index(after: rb)...]).trimmingCharacters(in: .whitespaces)
-                    let parts = ts.split(separator: ":")
-                    if parts.count == 2, let m = Double(parts[0]), let s = Double(parts[1]), !txt.isEmpty {
-                        lines.append(["t": ((m * 60 + s) * 100).rounded() / 100, "text": txt])
-                    }
-                }
-            }
-        }
-        let out: [String: Any] = [
-            "found": !lines.isEmpty || !plainRaw.isEmpty,
-            "synced": !lines.isEmpty,
-            "lines": lines,
-            "plain": plainRaw,
-            "track_name": name,
-            "artist_name": artist,
-            "offset_s": 0,
-            "source": "lrclib"
-        ]
+        let out = parseLRCPayload(text: !syncedRaw.isEmpty ? syncedRaw : plainRaw, source: "lrclib", name: name, artist: artist)
         cacheLyrics(tid: tid, payload: out)
         return out
     }

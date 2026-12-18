@@ -2147,6 +2147,57 @@ def _extract_audio_metadata_and_cover(raw_path: Path) -> tuple[str | None, str |
     return tag_title, tag_artist, cover_jpg
 
 
+def _extract_embedded_id3_uslt(raw_path: Path) -> str | None:
+    """Zero-dependency ID3v2.3 / ID3v2.4 USLT frame extractor for offline embedded synced lyrics."""
+    try:
+        with open(raw_path, "rb") as fp:
+            hdr = fp.read(10)
+            if len(hdr) < 10 or hdr[:3] != b"ID3":
+                return None
+            major = hdr[3]
+            if major not in (3, 4):
+                return None
+            tag_size = ((hdr[6] & 0x7F) << 21) | ((hdr[7] & 0x7F) << 14) | ((hdr[8] & 0x7F) << 7) | (hdr[9] & 0x7F)
+            body = fp.read(min(tag_size, 4 * 1024 * 1024))
+        pos = 0
+        n = len(body)
+        while pos + 10 <= n:
+            if body[pos] == 0:
+                break
+            fid = body[pos : pos + 4].decode("ascii", errors="ignore")
+            if major == 4:
+                fsize = ((body[pos + 4] & 0x7F) << 21) | ((body[pos + 5] & 0x7F) << 14) | ((body[pos + 6] & 0x7F) << 7) | (body[pos + 7] & 0x7F)
+            else:
+                fsize = (body[pos + 4] << 24) | (body[pos + 5] << 16) | (body[pos + 6] << 8) | body[pos + 7]
+            pos += 10
+            if fsize <= 0 or pos + fsize > n:
+                break
+            if fid == "USLT" and fsize > 5:
+                enc = body[pos]
+                frame = body[pos + 4 : pos + fsize]
+                d = 0
+                if enc in (1, 2):
+                    while d + 1 < len(frame):
+                        if frame[d] == 0 and frame[d + 1] == 0:
+                            d += 2
+                            break
+                        d += 2
+                else:
+                    while d < len(frame):
+                        if frame[d] == 0:
+                            d += 1
+                            break
+                        d += 1
+                codec = {0: "latin-1", 1: "utf-16", 2: "utf-16-be"}.get(enc, "utf-8")
+                txt = frame[d:].decode(codec, errors="replace").strip()
+                if txt:
+                    return txt
+            pos += fsize
+    except Exception:
+        return None
+    return None
+
+
 def _read_music_pcm24k(tid: str) -> bytes:
     flac_p = _music_flac_path(tid)
     if flac_p.is_file():
@@ -2460,10 +2511,12 @@ async def api_music_import(
     tag_title: str | None = None
     tag_artist: str | None = None
     cover_jpg: bytes | None = None
+    embedded_lrc: str | None = None
     try:
         is_raw_pcm = pcm_sr >= 4000 or (file.content_type or "") == "application/octet-stream"
         if not is_raw_pcm:
             tag_title, tag_artist, cover_jpg = _extract_audio_metadata_and_cover(tmp_path)
+            embedded_lrc = _extract_embedded_id3_uslt(tmp_path)
         if is_raw_pcm:
             pcm24k = _decode_audio_to_mono_pcm(
                 raw_bytes=tmp_path.read_bytes(),
@@ -2485,6 +2538,21 @@ async def api_music_import(
     if cover_jpg:
         _atomic_write(_music_cover_path(tid), cover_jpg)
         has_cover = True
+    if embedded_lrc:
+        try:
+            emb_lines = _parse_lrc(embedded_lrc)
+            emb_payload = {
+                "found": bool(emb_lines or embedded_lrc.strip()),
+                "synced": bool(emb_lines),
+                "lines": emb_lines,
+                "plain": embedded_lrc.strip(),
+                "offset_s": 0.0,
+                "fetched_at": time.time(),
+                "source": "embedded",
+            }
+            _atomic_write(_music_lyrics_path(tid), json.dumps(emb_payload).encode("utf-8"))
+        except Exception:
+            pass
     try:
         flat_m = isp.master_speaker_pcm(pcm24k, eq_mode="flat", sr=SPEAKER_SR)
         spec_pre = isp.compute_track_spectrum(flat_m, sr=SPEAKER_SR, fps=12, bands=16)
