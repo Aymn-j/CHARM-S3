@@ -3420,3 +3420,34 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
     z-index: 999 !important;
   }
 }
+
+/* iOS 26 HIG Progressive Soft Scroll-Edge Veil (blends scrolling content under floating Liquid Glass tab bar) */
+.ios26-scroll-edge-bottom {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(108px + env(safe-area-inset-bottom));
+  pointer-events: none;
+  z-index: 35;
+  background: linear-gradient(
+    to top,
+    rgba(6, 10, 22, 0.92) 0%,
+    rgba(6, 10, 22, 0.56) 48%,
+    rgba(6, 10, 22, 0.0) 100%
+  );
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  -webkit-mask-image: linear-gradient(to top, #000 35%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 35%, transparent 100%);
+}
+
+/* Apple HIG Accessibility: Respect Reduce Motion system setting */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -123,6 +123,7 @@ export function ViewfinderTab({
   const [modePillExpanded, setModePillExpanded] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [mobileEv, setMobileEv] = useState<number>(2);
+  const [mobileFillFrame, setMobileFillFrame] = useState<boolean>(true);
   const [mobileCapMode, setMobileCapMode] = useState<CameraCaptureMode>("photo");
   const [focusTap, setFocusTap] = useState<{ x: number; y: number; key: number } | null>(null);
   const [panelMode, setPanelMode] = useState<"optics" | "video" | "tactical">("optics");
@@ -303,6 +304,16 @@ export function ViewfinderTab({
                 key: Date.now(),
               });
             }}
+            onDoubleClick={(e) => {
+              if (!streamActive) return;
+              e.stopPropagation();
+              triggerHaptic("medium");
+              setMobileFillFrame((v) => {
+                const next = !v;
+                onToast(next ? "Viewfinder: Edge-to-Edge Fill" : "Viewfinder: Full 4:3 Optical Frame");
+                return next;
+              });
+            }}
             className="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden bg-black"
           >
             {/* Apple Camera Top Floating Liquid Glass HUD (Left: Film Look Pill · Right: 4-Icon Capsule) */}
@@ -417,7 +428,9 @@ export function ViewfinderTab({
                     crossOrigin={status?.standalone ? "anonymous" : undefined}
                     src={api.streamUrl(rawViewfinder, { w: 480, q: 74, fps: 14 })}
                     alt="Live Viewfinder"
-                    className="absolute inset-0 w-full h-full object-cover select-none"
+                    className={`absolute inset-0 w-full h-full select-none transition-all duration-300 ${
+                      mobileFillFrame ? "object-cover" : "object-contain"
+                    }`}
                   />
                 )}
                 {showGrid && (

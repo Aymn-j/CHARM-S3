@@ -75,6 +75,41 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
         loadAll()
         setupRemoteTransportControls()
+        setupAudioSessionObservers()
+    }
+
+    private func setupAudioSessionObservers() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let info = note.userInfo,
+                  let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+            if type == .began {
+                self.pauseFromRemote()
+            } else if type == .ended {
+                let optRaw = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                if AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume) {
+                    self.resumeFromRemote()
+                }
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let info = note.userInfo,
+                  let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+            if reason == .oldDeviceUnavailable {
+                self.pauseFromRemote()
+            }
+        }
     }
 
     private func setupRemoteTransportControls() {

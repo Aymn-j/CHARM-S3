@@ -991,6 +991,11 @@ export default function App() {
         onToast={flashToast}
       />
 
+      {/* iOS 26 Progressive Soft Scroll-Edge Glass Veil above native floating tab bar */}
+      {!karaokeOpen && !intercomOpen && (
+        <div className="ios26-scroll-edge-bottom md:hidden" aria-hidden="true" />
+      )}
+
       {/* Web Mobile Floating Glass Dock (Hidden in Native iOS App where Apple's real iOS 26 Liquid Glass UITabBar takes over!) */}
       {!isNativeIosWebView() && !status?.ios_native && (
         <TelegramLiquidDock

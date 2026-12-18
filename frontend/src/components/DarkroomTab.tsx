@@ -189,9 +189,9 @@ export function DarkroomTab({
   const isRtxWorking = curRtxStatus === "queued" || curRtxStatus === "running" || curRtxStatus === "upgrading";
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-92px)] lg:min-h-[600px] lg:max-h-[820px] items-stretch pb-24 lg:pb-0">
-      {/* Contact Sheet List */}
-      <div className="lg:col-span-3 nova-panel p-3.5 flex flex-col lg:h-full min-h-0 overflow-hidden">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-92px)] lg:min-h-[600px] lg:max-h-[820px] items-stretch pb-28 lg:pb-0">
+      {/* Contact Sheet: Compact Horizontal Apple Photos Filmstrip on Phone, Vertical Grid on Desktop */}
+      <div className="order-2 lg:order-1 lg:col-span-3 nova-panel p-3.5 flex flex-col lg:h-full min-h-0 overflow-hidden">
         <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap mb-2.5">
           <div>
             <span className="text-[12px] font-bold text-white/85 tracking-tight block">Library</span>
@@ -268,8 +268,8 @@ export function DarkroomTab({
             <p className="text-xs">No photos captured yet. Switch to Live Viewfinder and snap one.</p>
           </div>
         ) : (
-          <div className="flex-1 min-h-0 max-h-[420px] lg:max-h-none overflow-y-auto pr-1">
-            <div className="grid grid-cols-2 gap-2">
+          <div className="flex-1 min-h-0 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto no-scrollbar lg:pr-1">
+            <div className="flex lg:grid lg:grid-cols-2 gap-2.5 snap-x snap-mandatory lg:snap-none">
             {photos.map((p) => {
               const active = selectedPhoto?.id === p.id;
               const pStatus = String(p.meta?.rtx_status ?? "");
@@ -278,10 +278,10 @@ export function DarkroomTab({
                 <div
                   key={p.id}
                   onClick={() => setSelectedId(p.id)}
-                  className={`group relative rounded-xl overflow-hidden border transition cursor-pointer bg-black/50 ${
+                  className={`group relative shrink-0 w-[112px] lg:w-auto snap-start rounded-[18px] overflow-hidden border transition cursor-pointer bg-black/50 ${
                     active
-                      ? "border-[var(--accent)] ring-2 ring-[rgba(var(--accent-rgb),0.38)]"
-                      : "border-white/10 hover:border-white/30"
+                      ? "border-[var(--accent)] ring-2 ring-[rgba(var(--accent-rgb),0.45)] scale-[1.01]"
+                      : "border-white/12 hover:border-white/30"
                   }`}
                 >
                   <img
@@ -367,8 +367,8 @@ export function DarkroomTab({
         )}
       </div>
 
-      {/* Darkroom Viewport + 10-Slider Inspector */}
-      <div className="lg:col-span-9 lg:h-full min-h-0 flex flex-col">
+      {/* Darkroom Viewport + 10-Slider Inspector (First on Phone so you see & edit immediately!) */}
+      <div className="order-1 lg:order-2 lg:col-span-9 lg:h-full min-h-0 flex flex-col">
         {selectedPhoto ? (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 lg:h-full min-h-0 items-stretch flex-1">
             {/* Viewport */}

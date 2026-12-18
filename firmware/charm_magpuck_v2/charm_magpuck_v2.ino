@@ -396,7 +396,7 @@ static String buildTelemetryJson() {
   String j;
   j.reserve(1350);
   j += "{";
-  j += "\"fw\":\"magpuck_v2.6\",";
+  j += "\"fw\":\"magpuck_v2.7\",";
   j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
   j += "\"cam_err\":" + String(g_cam.camErr) + ",";
   j += "\"sensor\":\"" + g_cam.sensorName + "\",";
@@ -1835,7 +1835,8 @@ static esp_err_t hMjpegStream(httpd_req_t *req) {
       if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
     }
     esp_camera_fb_return(fb);
-    vTaskDelay(pdMS_TO_TICKS(g_puck.radioPlaying ? 45 : 8));
+    uint32_t paceMs = g_puck.intercomActive ? 110 : (g_puck.radioPlaying ? 75 : 8);
+    vTaskDelay(pdMS_TO_TICKS(paceMs));
   }
 
   g_httpStreamActive = false;
@@ -2521,6 +2522,35 @@ void setup() {
   }
 }
 
+// Smart Hardware Battery Manager (cuts idle Wi-Fi radio draw ~50% + auto-shuts forgotten IR LED)
+static bool g_ecoWifiSleep = false;
+static uint32_t g_lastActiveMediaMs = 0;
+
+static void pollHardwareBatteryManager() {
+  uint32_t now = millis();
+  bool busyNow = g_httpStreamActive || g_puck.radioPlaying || g_puck.intercomActive ||
+                 g_puck.lecRecording || g_usbHostActive || g_puck.sentryArmed;
+  if (busyNow) {
+    g_lastActiveMediaMs = now;
+    if (g_ecoWifiSleep && g_wifiEnabled) {
+      WiFi.setSleep(WIFI_PS_NONE);
+      g_ecoWifiSleep = false;
+    }
+    return;
+  }
+  uint32_t idleMs = now - g_lastActiveMediaMs;
+  if (!g_ecoWifiSleep && g_wifiEnabled && idleMs > 12000UL) {
+    // Drop Wi-Fi radio into low-power modem sleep during idle (wakes in <100ms on any phone request)
+    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    g_ecoWifiSleep = true;
+  }
+  // Auto-shut off invisible 940 nm IR LED (~120 mA) if left on while camera is idle for >3 min
+  if (g_cam.irPwm > 0 && idleMs > 180000UL) {
+    g_cam.irPwm = 0;
+    ledcWrite(IR_LED_PIN, 0);
+  }
+}
+
 void loop() {
   if (g_deferredCmd.length() > 0) {
     String dc = g_deferredCmd;
@@ -2532,6 +2562,7 @@ void loop() {
   pollBlePresenceIfNeeded();
   pollStandaloneMotionSentry();
   pollWifiHealthWatchdog();
+  pollHardwareBatteryManager();
 
   uint32_t now = millis();
   if (g_usbHostActive && (now - g_lastUsbCmdMs > 30000UL) && !g_spkActive && !g_cam.micOnlyMode) {
@@ -2582,7 +2613,7 @@ void loop() {
       delay(1);
     }
   } else {
-    delay(8);
+    delay(g_ecoWifiSleep ? 24 : 8);
   }
 
   now = millis();

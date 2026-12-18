@@ -518,6 +518,7 @@ export function NovaKaraokeStage({
   const [stylesOpen, setStylesOpen] = useState(false);
   const [nowClock, setNowClock] = useState(() => new Date());
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const userScrollPauseUntilRef = useRef<number>(0);
 
   // Host-Mic Karaoke Singing Engine state
   const [micArmed, setMicArmed] = useState(false);
@@ -911,6 +912,7 @@ export function NovaKaraokeStage({
 
   useEffect(() => {
     if (!open || skin !== "apple_glow" || syncView.idx < 0) return;
+    if (Date.now() < userScrollPauseUntilRef.current) return;
     activeLineRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [open, skin, syncView.idx]);
 
@@ -1535,8 +1537,14 @@ export function NovaKaraokeStage({
                 {lyricsLoading && !lyricsData ? (
                   <div className="text-xl text-white/55 animate-pulse font-semibold text-center">Syncing live lyrics…</div>
                 ) : lyricsData?.lines && lyricsData.lines.length > 0 ? (
-                  /* True Apple Music Scrollable Isolated Lyric River — swipe anywhere, tap any line to jump! */
+                  /* True Apple Music Scrollable Isolated Lyric River — swipe freely (auto-scroll yields 3.6s to your thumb!), tap any line to jump! */
                   <div
+                    onTouchStart={() => {
+                      userScrollPauseUntilRef.current = Date.now() + 3600;
+                    }}
+                    onWheel={() => {
+                      userScrollPauseUntilRef.current = Date.now() + 3600;
+                    }}
                     className="w-full h-full overflow-y-auto no-scrollbar px-2 py-[28vh] space-y-6"
                     style={{
                       WebkitMaskImage: "linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%)",

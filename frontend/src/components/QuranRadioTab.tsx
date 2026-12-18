@@ -263,6 +263,7 @@ export function QuranRadioTab({
   const [autoFollow, setAutoFollow] = useState(true);
   const [busyImport, setBusyImport] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [mobileQuranTab, setMobileQuranTab] = useState<"home" | "mushaf" | "radio">("home");
 
   // Link existing uploaded MP3 drawer
   const [linkOpen, setLinkOpen] = useState(false);
@@ -662,11 +663,48 @@ export function QuranRadioTab({
   const dailyPct = habits?.today.pct ?? 0;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[620px] lg:max-h-[920px] items-stretch pb-16 lg:pb-0">
+    <div className="flex flex-col gap-3 flex-1 min-h-0">
+      {/* Mobile Apple iOS 26 Sliding Liquid Glass 3-Way Switcher (zero endless scroll on iPhone!) */}
+      <div className="lg:hidden shrink-0">
+        <div className="ios26-sliding-seg grid-cols-3 w-full p-1">
+          <span
+            className={`ios26-sliding-thumb ${mobileQuranTab === "radio" ? "is-emerald" : ""}`}
+            style={{
+              width: "calc((100% - 8px) / 3)",
+              transform: `translate3d(${(mobileQuranTab === "home" ? 0 : mobileQuranTab === "mushaf" ? 1 : 2) * 100}%, 0, 0)`,
+            }}
+            aria-hidden="true"
+          />
+          {(
+            [
+              ["home", "Quran"],
+              ["mushaf", "Read"],
+              ["radio", `Radio (${stations.length})`],
+            ] as const
+          ).map(([k, lbl]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => {
+                setMobileQuranTab(k);
+                if (k === "mushaf") setRightPane("mushaf");
+                if (k === "radio") setRightPane("radio");
+              }}
+              className={`relative z-[2] h-10 rounded-full text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                mobileQuranTab === k ? (k === "radio" ? "text-emerald-200" : "text-white") : "text-white/65"
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      </div>
+
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-88px)] lg:min-h-[620px] lg:max-h-[920px] items-stretch pb-28 lg:pb-0">
       <audio ref={browserAudioRef} preload="none" onError={() => setBrowserRadioId(null)} />
 
       {/* LEFT COLUMN: Quranly Violet/Indigo Habit Card + 1-Click Surah Importer */}
-      <div className="lg:col-span-5 flex flex-col gap-3 lg:h-full min-h-0 overflow-y-auto pr-0.5">
+      <div className={`lg:col-span-5 flex-col gap-3 lg:h-full min-h-0 overflow-y-auto pr-0.5 ${mobileQuranTab === "home" ? "flex" : "hidden lg:flex"}`}>
         {/* 1. Quranly-Inspired Habit & Streak Sanctuary Card */}
         <section className="relative overflow-hidden rounded-[22px] border border-violet-300/25 bg-gradient-to-br from-[#2d1b69]/85 via-[#181642]/90 to-[#0c1124]/92 p-4 shadow-[0_18px_46px_rgba(32,16,88,0.45)] shrink-0 space-y-3">
           {/* Subtle Ambient Crescent Glow */}
@@ -1062,7 +1100,7 @@ export function QuranRadioTab({
       </div>
 
       {/* RIGHT COLUMN: Calm Mushaf Reader OR Live Internet Radio Tuner */}
-      <div className="lg:col-span-7 nova-panel p-4 flex flex-col lg:h-full min-h-0 overflow-hidden">
+      <div className={`lg:col-span-7 nova-panel p-4 flex-col lg:h-full min-h-0 overflow-hidden ${mobileQuranTab !== "home" ? "flex" : "hidden lg:flex"}`}>
         {/* Top Segmented Mode Switcher + Live Speaker Status Pill */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
           <div className="nova-seg-group inline-flex items-center gap-0.5">
@@ -1671,6 +1709,7 @@ export function QuranRadioTab({
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }

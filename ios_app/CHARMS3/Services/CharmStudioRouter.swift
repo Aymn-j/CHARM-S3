@@ -31,6 +31,11 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var hudZebra: Bool = false
     private var fpsMeasured: Double = 0
     private var lastFrameDate: Date = .distantPast
+    private var activeStreamViewers: Int = 0
+    private var frameSeq: UInt64 = 0
+    private var histTick: Int = 0
+    private var mjpegRunning: Bool = false
+    private var streamIdleWork: DispatchWorkItem?
 
     // Live Apple Vision Face Detection + Sentry State
     private var sentryEnabled: Bool = false
@@ -75,26 +80,77 @@ final class CharmStudioRouter: @unchecked Sendable {
 
     func startBackgroundEngines() {
         startEspPolling()
-        startMjpegIntake()
+        // Wait for an active camera viewer or armed Sentry before opening Port 81 (saves ESP32 + iPhone battery!)
+        scheduleStreamIdleCheck()
     }
 
     func pauseStreamForBackground() {
-        mjpegClient?.stop()
+        lock.lock()
+        streamIdleWork?.cancel()
+        streamIdleWork = nil
+        mjpegRunning = false
+        let client = mjpegClient
         mjpegClient = nil
+        lock.unlock()
+        client?.stop()
     }
 
     func resumeStreamFromForeground() {
-        startMjpegIntake()
+        lock.lock()
+        let needsCam = activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive
+        lock.unlock()
+        if needsCam {
+            ensureMjpegRunning()
+        }
     }
 
     func setEspHost(_ raw: String) {
         let norm = CharmAPIClient.normalizeBase(raw)
         lock.lock()
         espHost = norm
+        let needsCam = activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive
         lock.unlock()
         UserDefaults.standard.set(norm, forKey: "charm_host_url")
         Task { await api.setBaseURL(norm) }
-        startMjpegIntake()
+        if needsCam {
+            startMjpegIntake()
+        }
+    }
+
+    private func ensureMjpegRunning() {
+        lock.lock()
+        streamIdleWork?.cancel()
+        streamIdleWork = nil
+        let already = mjpegRunning && mjpegClient != nil
+        lock.unlock()
+        if !already {
+            startMjpegIntake()
+        }
+    }
+
+    private func scheduleStreamIdleCheck() {
+        lock.lock()
+        streamIdleWork?.cancel()
+        if activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive {
+            streamIdleWork = nil
+            lock.unlock()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillIdle = self.activeStreamViewers == 0 && !self.sentryEnabled && !self.videoActive && !self.timelapseActive
+            let client = stillIdle ? self.mjpegClient : nil
+            if stillIdle {
+                self.mjpegClient = nil
+                self.mjpegRunning = false
+            }
+            self.lock.unlock()
+            client?.stop()
+        }
+        streamIdleWork = work
+        lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4.5, execute: work)
     }
 
     private func startEspPolling() {
@@ -155,7 +211,8 @@ final class CharmStudioRouter: @unchecked Sendable {
     }
 
     private func startMjpegIntake() {
-        mjpegClient?.stop()
+        lock.lock()
+        let oldClient = mjpegClient
         let client = MJPEGStreamClient(
             onFrame: { [weak self] img, rawJpeg in
                 self?.ingestLiveFrame(img, rawJpeg: rawJpeg)
@@ -163,6 +220,9 @@ final class CharmStudioRouter: @unchecked Sendable {
             onError: { _ in }
         )
         mjpegClient = client
+        mjpegRunning = true
+        lock.unlock()
+        oldClient?.stop()
         Task {
             if let url = await api.streamURL() {
                 client.start(url: url)
@@ -181,9 +241,12 @@ final class CharmStudioRouter: @unchecked Sendable {
         }
         latestRawFrame = img
         latestRawJpeg = rawJpeg
+        frameSeq &+= 1
+        histTick += 1
+        let doHist = (histTick % 3 == 0)
+        let viewers = activeStreamViewers
         let curEdit = liveEdit
         let sOn = sentryEnabled
-        let showBox = sentryShowBoxes
         let vRec = videoActive
         let tRec = timelapseActive
         let lapseInt = recIntervalS
@@ -191,29 +254,31 @@ final class CharmStudioRouter: @unchecked Sendable {
         if tRec && canLapse { lastLapseTick = now }
         lock.unlock()
 
-        // Apply Metal GPU live look for viewfinder preview
-        let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
-        let styledJpeg = styled.jpegData(compressionQuality: 0.78) ?? rawJpeg
-        let hist = PhonePhotoVault.shared.computeHistogram(for: styled)
+        // Only burn Metal GPU + JPEG re-encode when someone is actively viewing or recording!
+        if viewers > 0 || vRec || (tRec && canLapse) {
+            let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
+            let styledJpeg = styled.jpegData(compressionQuality: 0.78) ?? rawJpeg
+            let hist = (viewers > 0 && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
 
-        lock.lock()
-        latestRenderedJpeg = styledJpeg
-        latestHist = hist
-        lock.unlock()
+            lock.lock()
+            latestRenderedJpeg = styledJpeg
+            if let hist { latestHist = hist }
+            lock.unlock()
 
-        if vRec || (tRec && canLapse) {
-            Task {
-                let c = await self.videoRecorder.append(image: styled)
-                self.lock.lock()
-                self.recFramesCount = c
-                self.lock.unlock()
+            if vRec || (tRec && canLapse) {
+                Task {
+                    let c = await self.videoRecorder.append(image: styled)
+                    self.lock.lock()
+                    self.recFramesCount = c
+                    self.lock.unlock()
+                }
             }
         }
 
-        // Apple Vision 60 FPS Neural Engine face detection
-        if sOn || showBox {
+        // Apple Vision Neural Engine face/human detection ONLY runs when Sentry Guard is actually ARMED!
+        if sOn {
             Task {
-                await self.runVisionSentry(on: img, sentryOn: sOn)
+                await self.runVisionSentry(on: img, sentryOn: true)
             }
         }
     }
@@ -280,46 +345,63 @@ final class CharmStudioRouter: @unchecked Sendable {
         return PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate).jpegData(compressionQuality: 0.90)
     }
 
-    // MARK: - Live MJPEG Streamer to WKWebView (`GET /api/stream`)
+    // MARK: - On-Demand Deduplicated Live MJPEG Streamer to WKWebView (`GET /api/stream`)
     func serveMjpegStream(conn: NWConnection, rawMode: Bool) {
+        lock.lock()
+        activeStreamViewers += 1
+        lock.unlock()
+        ensureMjpegRunning()
+
         let hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace;boundary=frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
         conn.send(content: Data(hdr.utf8), completion: .contentProcessed { [weak self] err in
-            if err != nil { conn.cancel(); return }
-            self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode)
+            if err != nil {
+                conn.cancel()
+                self?.releaseStreamViewer()
+                return
+            }
+            self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: 0)
         })
     }
 
-    private func pumpNextMjpegFrame(conn: NWConnection, rawMode: Bool) {
+    private func releaseStreamViewer() {
+        lock.lock()
+        activeStreamViewers = max(0, activeStreamViewers - 1)
+        lock.unlock()
+        scheduleStreamIdleCheck()
+    }
+
+    private func pumpNextMjpegFrame(conn: NWConnection, rawMode: Bool, lastSentSeq: UInt64) {
         switch conn.state {
         case .cancelled, .failed:
+            releaseStreamViewer()
             return
         default:
             break
         }
         lock.lock()
         let isDemo = demoOn
+        let curSeq = frameSeq
         let rawJ = latestRawJpeg
         let rendJ = latestRenderedJpeg
         let curEdit = liveEdit
         lock.unlock()
 
         var frameData: Data?
-        if rawMode {
-            frameData = rawJ
-        } else {
-            frameData = rendJ ?? rawJ
-        }
-        if frameData == nil && isDemo {
+        var nextSeq = curSeq
+        if curSeq > 0 && curSeq != lastSentSeq {
+            frameData = rawMode ? rawJ : (rendJ ?? rawJ)
+        } else if curSeq == 0 && isDemo {
             let demoImg = PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate * 1.4)
             let styled = rawMode ? demoImg : PhonePhotoVault.shared.renderImage(demoImg, edit: curEdit)
             frameData = styled.jpegData(compressionQuality: 0.80)
             let h = PhonePhotoVault.shared.computeHistogram(for: styled)
             lock.lock(); latestHist = h; latestRawFrame = demoImg; lock.unlock()
+            nextSeq = 0
         }
 
         guard let jpg = frameData else {
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode)
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.045) { [weak self] in
+                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: lastSentSeq)
             }
             return
         }
@@ -327,10 +409,15 @@ final class CharmStudioRouter: @unchecked Sendable {
         let partHdr = "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpg.count)\r\n\r\n"
         var pkt = Data(partHdr.utf8)
         pkt.append(jpg)
+        let delayS = (curSeq == 0 && isDemo) ? 0.085 : 0.035
         conn.send(content: pkt, completion: .contentProcessed { [weak self] err in
-            if err != nil { conn.cancel(); return }
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.085) {
-                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode)
+            if err != nil {
+                conn.cancel()
+                self?.releaseStreamViewer()
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delayS) {
+                self?.pumpNextMjpegFrame(conn: conn, rawMode: rawMode, lastSentSeq: nextSeq)
             }
         })
     }
@@ -494,6 +581,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             recFramesCount = 0
             recStartDate = Date()
             lock.unlock()
+            ensureMjpegRunning()
             return .json(["video": videoStatusJSON()])
         }
         if path == "/api/video/stop" && method == "POST" {
@@ -502,6 +590,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             let curEdit = liveEdit
             let thumb = latestRenderedJpeg ?? latestRawJpeg ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0).jpegData(compressionQuality: 0.85)!
             lock.unlock()
+            scheduleStreamIdleCheck()
             if let (url, frames, dur) = try? await videoRecorder.stop() {
                 let item = PhonePhotoVault.shared.saveCapturedPhoto(
                     jpegData: thumb, mode: "video", edit: curEdit, videoURL: url,
@@ -526,6 +615,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             recStartDate = Date()
             lastLapseTick = .distantPast
             lock.unlock()
+            ensureMjpegRunning()
             return .json(["timelapse": timelapseStatusJSON()])
         }
         if path == "/api/timelapse/stop" && method == "POST" {
@@ -534,6 +624,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             let curEdit = liveEdit
             let thumb = latestRenderedJpeg ?? latestRawJpeg ?? PhonePhotoVault.shared.makeDemoFrame(phase: 0).jpegData(compressionQuality: 0.85)!
             lock.unlock()
+            scheduleStreamIdleCheck()
             if let (url, frames, dur) = try? await videoRecorder.stop() {
                 let item = PhonePhotoVault.shared.saveCapturedPhoto(
                     jpegData: thumb, mode: "timelapse", edit: curEdit, videoURL: url,
@@ -559,6 +650,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             let en = sentryEnabled; let sv = sentrySensitivity; let zv = sentryZone
             let cd = sentryCooldownS; let ch = sentryChime; let sb = sentryShowBoxes
             lock.unlock()
+            if en { ensureMjpegRunning() } else { scheduleStreamIdleCheck() }
             if en { SentryNotificationManager.shared.requestPermissionIfNeeded() }
             _ = try? await api.updateSentry(enabled: en, sensitivity: sv, zone: zv, cooldownS: cd, chime: ch, showBoxes: sb)
             WatchBridgeManager.shared.pushStateNow()

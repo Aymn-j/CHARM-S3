@@ -832,7 +832,26 @@ export function NovaMusicPanel({
 
   const isPlaying = Boolean(speaker?.playing && !speaker?.paused);
   const dur = speaker?.duration_s ?? 0;
-  const elapsed = speaker?.elapsed_s ?? 0;
+  const rawElapsed = speaker?.elapsed_s ?? 0;
+  const [smoothElapsed, setSmoothElapsed] = useState(rawElapsed);
+  const snapElapsedRef = useRef<{ base: number; ts: number }>({ base: rawElapsed, ts: performance.now() });
+
+  useEffect(() => {
+    snapElapsedRef.current = { base: rawElapsed, ts: performance.now() };
+    setSmoothElapsed(rawElapsed);
+  }, [rawElapsed, speaker?.track_id, isPlaying]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const id = window.setInterval(() => {
+      const snap = snapElapsedRef.current;
+      const next = snap.base + Math.max(0, (performance.now() - snap.ts) / 1000);
+      setSmoothElapsed(dur > 0 ? Math.min(dur, next) : next);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [isPlaying, dur]);
+
+  const elapsed = isPlaying ? smoothElapsed : rawElapsed;
   const pct = dur > 0 ? Math.min(100, (elapsed / dur) * 100) : 0;
   const displayTitle = speaker?.loaded ? speaker.title : music.currentTrack?.name ?? "No track loaded";
   const displayArtist = speaker?.loaded ? speaker.artist ?? "—" : music.currentTrack?.artist ?? "—";
