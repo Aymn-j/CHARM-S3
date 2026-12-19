@@ -23,7 +23,7 @@ struct CHARMS3App: App {
             .tint(Color(red: 0.376, green: 0.722, blue: 1.0))
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    CharmLocalHTTPServer.shared.start()
+                    CharmLocalHTTPServer.shared.recoverForForeground()
                     CharmStudioRouter.shared.resumeStreamFromForeground()
                 } else if phase == .background {
                     CharmStudioRouter.shared.pauseStreamForBackground()

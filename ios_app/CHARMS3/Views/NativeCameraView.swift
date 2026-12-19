@@ -54,96 +54,95 @@ struct NativeCameraView: View {
     }
 
     var body: some View {
-        ZStack {
-            // 1. Full-bleed edge-to-edge ambient background + crisp live viewfinder
+        // Main Safe-Area Column strictly locked to screen width; backdrop lives in .background so it NEVER widens layout!
+        VStack(spacing: 0) {
+            topBar
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+
+            // Live Viewfinder fills the exact center space cleanly on every iPhone size (zero dead gap!)
+            ZStack {
+                liveViewfinderLayer
+
+                // Top floating status chips (Recording timer / Now Playing / Toast)
+                VStack(spacing: 8) {
+                    if isRecordingAnything {
+                        recordingBadge
+                            .transition(.scale(scale: 0.88).combined(with: .opacity))
+                    } else if store.spkPlaying && !store.spkTitle.isEmpty {
+                        nowPlayingFloatingPill
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+
+                    if let toast = store.toastMessage {
+                        Text(toast)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .charmCapsuleGlass(tint: .blue.opacity(0.35))
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    Spacer()
+                }
+                .padding(.top, 10)
+
+                // 3-2-1 Timer Countdown Overlay
+                if countdownRemaining > 0 {
+                    Text("\(countdownRemaining)")
+                        .font(.system(size: 96, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.65), radius: 18)
+                        .contentTransition(.numericText(countsDown: true))
+                        .animation(.spring(duration: 0.3, bounce: 0.3), value: countdownRemaining)
+                        .allowsHitTesting(false)
+                }
+
+                // Expandable Morphing Glass Drawer floats over lower viewfinder edge without jumping video!
+                if let drawer = openDrawer {
+                    VStack {
+                        Spacer()
+                        CharmGlassContainer(spacing: 12) {
+                            inlineDrawer(for: drawer)
+                                .charmGlassID("drawer_\(drawer.rawValue)", in: glassNS)
+                                .charmGlassMorph()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if openDrawer != nil {
+                    withAnimation(.spring(duration: 0.32, bounce: 0.2)) {
+                        openDrawer = nil
+                    }
+                }
+            }
+
+            bottomControlDeck
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
             viewfinderBackdrop
                 .ignoresSafeArea()
-
-            // 2. Main Safe-Area Column: Top Bar -> Centered Full-Width Viewfinder -> Bottom Control Deck
-            VStack(spacing: 0) {
-                topBar
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-
-                // Live Viewfinder fills the exact center space cleanly on every iPhone size (zero dead gap!)
-                ZStack {
-                    liveViewfinderLayer
-
-                    // Top floating status chips (Recording timer / Now Playing / Toast)
-                    VStack(spacing: 8) {
-                        if isRecordingAnything {
-                            recordingBadge
-                                .transition(.scale(scale: 0.88).combined(with: .opacity))
-                        } else if store.spkPlaying && !store.spkTitle.isEmpty {
-                            nowPlayingFloatingPill
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-
-                        if let toast = store.toastMessage {
-                            Text(toast)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 9)
-                                .charmCapsuleGlass(tint: .blue.opacity(0.35))
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, 10)
-
-                    // 3-2-1 Timer Countdown Overlay
-                    if countdownRemaining > 0 {
-                        Text("\(countdownRemaining)")
-                            .font(.system(size: 96, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.65), radius: 18)
-                            .contentTransition(.numericText(countsDown: true))
-                            .animation(.spring(duration: 0.3, bounce: 0.3), value: countdownRemaining)
-                            .allowsHitTesting(false)
-                    }
-
-                    // Expandable Morphing Glass Drawer floats over lower viewfinder edge without jumping video!
-                    if let drawer = openDrawer {
-                        VStack {
-                            Spacer()
-                            CharmGlassContainer(spacing: 12) {
-                                inlineDrawer(for: drawer)
-                                    .charmGlassID("drawer_\(drawer.rawValue)", in: glassNS)
-                                    .charmGlassMorph()
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 8)
-                        }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if openDrawer != nil {
-                        withAnimation(.spring(duration: 0.32, bounce: 0.2)) {
-                            openDrawer = nil
-                        }
-                    }
-                }
-
-                bottomControlDeck
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-                    .padding(.bottom, 12)
-            }
-            .animation(.spring(duration: 0.32, bounce: 0.22), value: isRecordingAnything)
-            .animation(.spring(duration: 0.32, bounce: 0.22), value: store.spkPlaying)
-            .animation(.spring(duration: 0.28, bounce: 0.2), value: store.toastMessage)
-            .animation(.spring(duration: 0.34, bounce: 0.22), value: openDrawer)
-
-            // White shutter flash feedback
+        }
+        .overlay {
             Color.white
                 .opacity(flashWhiteOpacity)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
+        .animation(.spring(duration: 0.32, bounce: 0.22), value: isRecordingAnything)
+        .animation(.spring(duration: 0.32, bounce: 0.22), value: store.spkPlaying)
+        .animation(.spring(duration: 0.28, bounce: 0.2), value: store.toastMessage)
+        .animation(.spring(duration: 0.34, bounce: 0.22), value: openDrawer)
         .preferredColorScheme(.dark)
         .onAppear {
             CharmStudioRouter.shared.setNativeCameraActive(true)
@@ -167,29 +166,35 @@ struct NativeCameraView: View {
         }
     }
 
-    // MARK: - Ambient Edge-to-Edge Backdrop (gives Liquid Glass rich live color to refract!)
+    // MARK: - Ambient Edge-to-Edge Backdrop (strictly clipped to screen geometry!)
     @ViewBuilder
     private var viewfinderBackdrop: some View {
-        ZStack {
-            Color(red: 0.02, green: 0.04, blue: 0.09)
-            if let img = store.liveFrame, (store.connected || store.demoOn) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 46)
-                    .saturation(1.35)
-                    .opacity(0.55)
-            } else {
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.12, green: 0.24, blue: 0.48).opacity(0.45),
-                        Color(red: 0.02, green: 0.04, blue: 0.09)
-                    ],
-                    center: .top,
-                    startRadius: 30,
-                    endRadius: 520
-                )
+        GeometryReader { geo in
+            ZStack {
+                Color(red: 0.02, green: 0.04, blue: 0.09)
+                if let img = store.liveFrame, (store.connected || store.demoOn) {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 42)
+                        .saturation(1.3)
+                        .opacity(0.48)
+                } else {
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.12, green: 0.24, blue: 0.48).opacity(0.45),
+                            Color(red: 0.02, green: 0.04, blue: 0.09)
+                        ],
+                        center: .top,
+                        startRadius: 30,
+                        endRadius: 520
+                    )
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
     }
 

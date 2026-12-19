@@ -840,8 +840,11 @@ export function NovaMusicPanel({
   const rawElapsed = speaker?.elapsed_s ?? 0;
   const [smoothElapsed, setSmoothElapsed] = useState(rawElapsed);
   const snapElapsedRef = useRef<{ base: number; ts: number }>({ base: rawElapsed, ts: performance.now() });
+  const seekHoldUntilRef = useRef<number>(0);
 
   useEffect(() => {
+    // Ignore stale in-flight polls for 1.6s right after user scrubs so the bar never jumps backward
+    if (performance.now() < seekHoldUntilRef.current) return;
     snapElapsedRef.current = { base: rawElapsed, ts: performance.now() };
     setSmoothElapsed(rawElapsed);
   }, [rawElapsed, speaker?.track_id, isPlaying]);
@@ -1204,10 +1207,12 @@ export function NovaMusicPanel({
           rightLabel={formatMusicTime(dur)}
           formatPreview={(sec) => formatMusicTime(sec)}
           onChangeLive={(sec) => {
+            seekHoldUntilRef.current = performance.now() + 1600;
             snapElapsedRef.current = { base: sec, ts: performance.now() };
             setSmoothElapsed(sec);
           }}
           onCommit={(sec) => {
+            seekHoldUntilRef.current = performance.now() + 1600;
             snapElapsedRef.current = { base: sec, ts: performance.now() };
             setSmoothElapsed(sec);
             if (!speaker?.loaded && music.activeTracks.length > 0) {

@@ -107,7 +107,7 @@ export function AppleMusicScrubber({
           setDragging(false);
           const finalV = lastDragValRef.current;
           committedValRef.current = finalV;
-          commitHoldUntilRef.current = Date.now() + 650;
+          commitHoldUntilRef.current = Date.now() + 1500;
           setDragVal(finalV);
           triggerHaptic("light");
           onCommit(finalV);

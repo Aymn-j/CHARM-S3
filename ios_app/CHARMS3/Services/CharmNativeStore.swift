@@ -159,6 +159,7 @@ final class CharmNativeStore: ObservableObject {
     private var toastHideTask: Task<Void, Never>? = nil
     private var isDraggingIr: Bool = false
     private var isDraggingVolume: Bool = false
+    private var seekHoldUntil: CFTimeInterval = 0
     private var lastLoadedThumbId: String = ""
 
     // Navigation callbacks wired by CharmTabHostController
@@ -320,8 +321,10 @@ final class CharmNativeStore: ObservableObject {
         } else if !spkLoaded {
             spkDurationS = 0.0
         }
-        spkElapsedS = (spk["elapsed_s"] as? Double) ?? 0.0
-        spkElapsedStamp = CACurrentMediaTime()
+        if CACurrentMediaTime() >= seekHoldUntil {
+            spkElapsedS = (spk["elapsed_s"] as? Double) ?? 0.0
+            spkElapsedStamp = CACurrentMediaTime()
+        }
         if !isDraggingVolume, let v = spk["volume"] as? Int {
             spkVolume = v
         }
@@ -704,8 +707,10 @@ final class CharmNativeStore: ObservableObject {
 
     func seek(to seconds: Double) async {
         let clamped = spkDurationS > 0.2 ? max(0, min(spkDurationS - 0.2, seconds)) : max(0, seconds)
+        let now = CACurrentMediaTime()
+        seekHoldUntil = now + 1.5
         spkElapsedS = clamped
-        spkElapsedStamp = CACurrentMediaTime()
+        spkElapsedStamp = now
         let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/seek", body: ["pos_s": clamped])
         if let spk = res["speaker"] as? [String: Any] {
             applySpeakerPayload(spk)

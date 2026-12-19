@@ -26,6 +26,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     // Playback engine (AVAudioPlayer for local files -> real hardware metering for 16-band spectrum, AVPlayer for HTTPS live radio/Surahs!)
     private var filePlayer: AVAudioPlayer?
     private var streamPlayer: AVPlayer?
+    private var bgKeepAlivePlayer: AVAudioPlayer?
     private var isPlaying: Bool = false
     private var isPaused: Bool = false
     private var isLoaded: Bool = false
@@ -137,25 +138,139 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         rc.changePlaybackPositionCommand.isEnabled = true
         rc.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let self, let ev = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            self.seek(to: ev.positionTime)
+            if self.bgKeepAlivePlayer?.isPlaying == true {
+                Task { _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/seek", body: ["pos_s": ev.positionTime]) }
+            } else {
+                self.seek(to: ev.positionTime)
+            }
+            return .success
+        }
+        rc.nextTrackCommand.isEnabled = true
+        rc.nextTrackCommand.addTarget { _ in
+            Task { _ = await CharmStudioRouter.shared.handleWatchCommand(["cmd": "speaker_next", "delta": 1]) }
+            return .success
+        }
+        rc.previousTrackCommand.isEnabled = true
+        rc.previousTrackCommand.addTarget { _ in
+            Task { _ = await CharmStudioRouter.shared.handleWatchCommand(["cmd": "speaker_next", "delta": -1]) }
             return .success
         }
     }
 
-    private func resumeFromRemote() {
+    func hasActiveAudio() -> Bool {
         lock.lock()
+        defer { lock.unlock() }
+        return (filePlayer?.isPlaying == true) ||
+               (streamPlayer != nil && isPlaying && !isPaused) ||
+               (bgKeepAlivePlayer?.isPlaying == true)
+    }
+
+    /// Keeps iOS background audio mode + LAN audio relay (port 4020) alive while streaming to ESP32 speaker,
+    /// and displays authentic Lock Screen / Dynamic Island Now Playing artwork & controls!
+    func startBackgroundKeepAlive(title: String, artist: String, trackId: String?, durationS: Double, elapsedS: Double) {
+        configureAudioSession()
+        lock.lock()
+        if bgKeepAlivePlayer == nil {
+            let wav = Self.makeSilentLoopWav()
+            if let p = try? AVAudioPlayer(data: wav) {
+                p.numberOfLoops = -1
+                p.volume = 0.0
+                p.prepareToPlay()
+                bgKeepAlivePlayer = p
+            }
+        }
+        bgKeepAlivePlayer?.play()
+        lock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: title.isEmpty ? "CHARM-S3 Speaker" : title,
+                MPMediaItemPropertyArtist: artist.isEmpty ? "ESP32 Speaker" : artist,
+                MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsedS),
+                MPNowPlayingInfoPropertyIsLiveStream: durationS <= 0.5
+            ]
+            if durationS > 0.5 {
+                info[MPMediaItemPropertyPlaybackDuration] = durationS
+            }
+            if let tid = trackId, !tid.isEmpty,
+               let imgData = self?.coverData(tid: tid),
+               let img = UIImage(data: imgData) {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
+    }
+
+    func stopBackgroundKeepAlive() {
+        lock.lock()
+        let wasKeepingAlive = (bgKeepAlivePlayer != nil)
+        bgKeepAlivePlayer?.stop()
+        bgKeepAlivePlayer = nil
+        let hasLocal = (filePlayer != nil || streamPlayer != nil)
+        lock.unlock()
+        if wasKeepingAlive && !hasLocal {
+            DispatchQueue.main.async {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+        }
+    }
+
+    private static func makeSilentLoopWav() -> Data {
+        let sampleRate: UInt32 = 8000
+        let numSamples: UInt32 = 8000 // 1.0 second of pure digital silence
+        let dataBytes: UInt32 = numSamples * 2
+        var wav = Data()
+        wav.append(contentsOf: "RIFF".utf8)
+        var chunkSize = UInt32(36 + dataBytes).littleEndian
+        wav.append(Data(bytes: &chunkSize, count: 4))
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        var sub1 = UInt32(16).littleEndian
+        wav.append(Data(bytes: &sub1, count: 4))
+        var fmt = UInt16(1).littleEndian
+        wav.append(Data(bytes: &fmt, count: 2))
+        var ch = UInt16(1).littleEndian
+        wav.append(Data(bytes: &ch, count: 2))
+        var sr = sampleRate.littleEndian
+        wav.append(Data(bytes: &sr, count: 4))
+        var byteRate = (sampleRate * 2).littleEndian
+        wav.append(Data(bytes: &byteRate, count: 4))
+        var align = UInt16(2).littleEndian
+        wav.append(Data(bytes: &align, count: 2))
+        var bits = UInt16(16).littleEndian
+        wav.append(Data(bytes: &bits, count: 2))
+        wav.append(contentsOf: "data".utf8)
+        var dSz = dataBytes.littleEndian
+        wav.append(Data(bytes: &dSz, count: 4))
+        wav.append(Data(count: Int(dataBytes)))
+        return wav
+    }
+
+    private func resumeFromRemote() {
+        configureAudioSession()
+        lock.lock()
+        let espKeep = (bgKeepAlivePlayer != nil)
         if let fp = filePlayer, !fp.isPlaying { fp.play(); isPaused = false; isPlaying = true }
         else if let sp = streamPlayer, isPaused { sp.play(); isPaused = false; isPlaying = true }
         lock.unlock()
-        updateNowPlayingInfo()
+        if espKeep {
+            Task { _ = await CharmStudioRouter.shared.handleWatchCommand(["cmd": "speaker_toggle"]) }
+        } else {
+            updateNowPlayingInfo()
+        }
     }
 
     private func pauseFromRemote() {
         lock.lock()
+        let espKeep = (bgKeepAlivePlayer != nil)
         if let fp = filePlayer, fp.isPlaying { fp.pause(); isPaused = true; isPlaying = false }
         else if let sp = streamPlayer, !isPaused { sp.pause(); isPaused = true; isPlaying = false }
         lock.unlock()
-        updateNowPlayingInfo()
+        if espKeep {
+            Task { _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/pause", body: [:]) }
+        } else {
+            updateNowPlayingInfo()
+        }
     }
 
     private func updateNowPlayingInfo() {
@@ -800,6 +915,10 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
 
     func togglePause() {
         lock.lock()
+        let needResume = (filePlayer != nil && filePlayer?.isPlaying == false) || (streamPlayer != nil && isPaused)
+        lock.unlock()
+        if needResume { configureAudioSession() }
+        lock.lock()
         if let fp = filePlayer {
             if fp.isPlaying { fp.pause(); isPaused = true; isPlaying = false }
             else { fp.play(); isPaused = false; isPlaying = true }
@@ -814,9 +933,13 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     func seek(to seconds: Double) {
         lock.lock()
         if let fp = filePlayer {
-            fp.currentTime = max(0, min(fp.duration, seconds))
+            let clamped = max(0, min(max(0, fp.duration - 0.1), seconds))
+            fp.currentTime = clamped
+            if isPlaying && !isPaused && !fp.isPlaying {
+                fp.play()
+            }
         } else if let sp = streamPlayer {
-            sp.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600))
+            sp.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
         lock.unlock()
         updateNowPlayingInfo()
@@ -1101,6 +1224,8 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         filePlayer = nil
         streamPlayer?.pause()
         streamPlayer = nil
+        bgKeepAlivePlayer?.stop()
+        bgKeepAlivePlayer = nil
         isPlaying = false
         isPaused = false
         isLoaded = false

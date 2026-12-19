@@ -63,6 +63,7 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var espLastArtist: String = ""
     private var espLastDurationS: Double = 0.0
     private var espPlayStartDate: Date = .distantPast
+    private var espSeekBaseS: Double = 0.0
     private var lastSeenIntercomRingSeq: Int = -1
     private var suppressSelfRingUntil: Date = .distantPast
 
@@ -906,7 +907,11 @@ final class CharmStudioRouter: @unchecked Sendable {
                             espLastArtist = "Voice Note"
                             espLastDurationS = lecDur
                             espPlayStartDate = Date()
+                            espSeekBaseS = 0.0
                             lock.unlock()
+                            PhoneMusicVault.shared.startBackgroundKeepAlive(
+                                title: lecTitle, artist: "Voice Note", trackId: nil, durationS: lecDur, elapsedS: 0
+                            )
                             return .json(["speaker": activeSpeakerStatusJSON()])
                         } catch {
                             return .json(["detail": "ESP32 speaker failed to open stream (\(error.localizedDescription))"], status: 503)
@@ -977,7 +982,8 @@ final class CharmStudioRouter: @unchecked Sendable {
             let target = (jsonBody["target"] as? String) ?? "iphone"
             PhoneMusicVault.shared.setOutputTarget(target)
             if target == "iphone" {
-                lock.lock(); espSpeakerStreaming = false; lock.unlock()
+                lock.lock(); espSpeakerStreaming = false; espSeekBaseS = 0.0; lock.unlock()
+                PhoneMusicVault.shared.stopBackgroundKeepAlive()
                 _ = try? await api.stopRadio()
             } else {
                 PhoneMusicVault.shared.stopAll()
@@ -1021,13 +1027,18 @@ final class CharmStudioRouter: @unchecked Sendable {
                     espLastArtist = artist
                     espLastDurationS = durS
                     espPlayStartDate = Date()
+                    espSeekBaseS = 0.0
                     lock.unlock()
+                    PhoneMusicVault.shared.startBackgroundKeepAlive(
+                        title: title, artist: artist, trackId: tid, durationS: durS, elapsedS: 0
+                    )
                     return .json(["speaker": activeSpeakerStatusJSON()])
                 } catch {
                     return .json(["detail": "ESP32 speaker failed to open stream (\(error.localizedDescription))"], status: 503)
                 }
             }
-            lock.lock(); espSpeakerStreaming = false; lock.unlock()
+            lock.lock(); espSpeakerStreaming = false; espSeekBaseS = 0.0; lock.unlock()
+            PhoneMusicVault.shared.stopBackgroundKeepAlive()
             _ = try? await api.stopRadio()
             _ = PhoneMusicVault.shared.playLocalTrack(tid: tid, volume: vol)
             return .json(["speaker": activeSpeakerStatusJSON()])
@@ -1117,6 +1128,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             lock.lock(); let espOn = espSpeakerStreaming; lock.unlock()
             if espOn {
                 lock.lock(); espSpeakerStreaming = false; lock.unlock()
+                PhoneMusicVault.shared.stopBackgroundKeepAlive()
                 _ = try? await api.stopRadio()
             } else {
                 PhoneMusicVault.shared.togglePause()
@@ -1124,7 +1136,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             return .json(["speaker": activeSpeakerStatusJSON()])
         }
         if path == "/api/speaker/stop" {
-            lock.lock(); espSpeakerStreaming = false; lock.unlock()
+            lock.lock(); espSpeakerStreaming = false; espSeekBaseS = 0.0; lock.unlock()
             PhoneMusicVault.shared.stopAll()
             _ = try? await api.stopRadio()
             return .json(["speaker": activeSpeakerStatusJSON()])
@@ -1143,11 +1155,15 @@ final class CharmStudioRouter: @unchecked Sendable {
                 let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
                 let seekParam = String(format: "%.2f", clamped)
                 let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)?seek=\(seekParam)"
-                CharmLocalHTTPServer.shared.ensureLanAudioRelayReady()
-                _ = try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
+                await CharmLocalHTTPServer.shared.ensureLanAudioRelayReadyAsync()
                 lock.lock()
-                espPlayStartDate = Date().addingTimeInterval(-clamped)
+                espSeekBaseS = clamped
+                espPlayStartDate = Date()
                 lock.unlock()
+                _ = try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
+                PhoneMusicVault.shared.startBackgroundKeepAlive(
+                    title: title, artist: artist, trackId: tid, durationS: durS, elapsedS: clamped
+                )
             } else {
                 PhoneMusicVault.shared.seek(to: pos)
             }
@@ -1525,11 +1541,16 @@ final class CharmStudioRouter: @unchecked Sendable {
         let espSpk = espStatus["speaker"] as? [String: Any]
         let sinceStart = Date().timeIntervalSince(espPlayStartDate)
         // Auto-clear espSpeakerStreaming cleanly once ESP32 confirms stream finished after startup buffer
+        var finishedNow = false
         if espSpeakerStreaming && sinceStart > 3.5 {
             if let rp = espSpk?["playing"] as? Bool, !rp {
                 espSpeakerStreaming = false
-            } else if espLastDurationS > 1.0 && sinceStart > espLastDurationS + 3.0 {
+                espSeekBaseS = 0.0
+                finishedNow = true
+            } else if espLastDurationS > 1.0 && (espSeekBaseS + sinceStart) > espLastDurationS + 3.0 {
                 espSpeakerStreaming = false
+                espSeekBaseS = 0.0
+                finishedNow = true
             }
         }
         let espOn = espSpeakerStreaming && (espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0)
@@ -1537,14 +1558,19 @@ final class CharmStudioRouter: @unchecked Sendable {
         let fallbackTitle = espLastTitle
         let fallbackArtist = espLastArtist
         let fallbackDur = espLastDurationS
+        let seekBase = espSeekBaseS
         lock.unlock()
+        if finishedNow {
+            PhoneMusicVault.shared.stopBackgroundKeepAlive()
+        }
         if espOn {
             let remotePlaying = sinceStart < 3.5 ? true : ((espSpk?["playing"] as? Bool) ?? true)
             let remoteTid = (espSpk?["track_id"] as? String) ?? ""
             let remoteTitle = (espSpk?["title"] as? String) ?? ""
             let remoteArtist = (espSpk?["artist"] as? String) ?? ""
             let remoteEl = (espSpk?["elapsed_s"] as? Double) ?? 0.0
-            let smoothEl = remoteEl > 0.2 ? remoteEl : max(0.0, sinceStart)
+            let streamEl = remoteEl > 0.2 ? remoteEl : max(0.0, sinceStart)
+            let smoothEl = seekBase + streamEl
             let clampedEl = fallbackDur > 0.5 ? min(fallbackDur, smoothEl) : smoothEl
             base["playing"] = remotePlaying
             base["paused"] = false

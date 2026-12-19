@@ -127,8 +127,37 @@ struct NativeStageView: View {
             let livePos = isScrubbing ? scrubDraftTime : store.interpolatedPlaybackTime(at: nowTime)
             let activeIdx = activeLyricIndex(at: livePos + store.lyricsOffsetS)
 
-            ZStack {
-                // 1. Live GPU-Accelerated Theme Background
+            // Main Vertical Layout strictly constrained to screen width; theme canvas lives in .background!
+            VStack(spacing: 0) {
+                // Swipe-down grabber pill
+                Capsule()
+                    .fill(primaryFG.opacity(0.32))
+                    .frame(width: 40, height: 5)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+
+                // Top Track Bar (2 clean Liquid Glass buttons — zero clutter!)
+                if !focusHideChrome {
+                    topHeaderBar
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                // Centerpiece: Lyrics List / Kinetic Spotlight / Vinyl & Artwork Hero
+                centerStageArea(livePos: livePos, activeIdx: activeIdx, animT: animT, nowTime: nowTime)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Bottom Transport & Volume Controls
+                if !focusHideChrome {
+                    bottomTransportDeck(livePos: livePos)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 22)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
                 StageThemeCanvas(
                     theme: theme,
                     time: animT,
@@ -138,38 +167,8 @@ struct NativeStageView: View {
                     coverImage: store.spkCoverImage
                 )
                 .ignoresSafeArea()
-
-                // 2. Main Vertical Layout
-                VStack(spacing: 0) {
-                    // Swipe-down grabber pill
-                    Capsule()
-                        .fill(primaryFG.opacity(0.32))
-                        .frame(width: 40, height: 5)
-                        .padding(.top, 10)
-                        .padding(.bottom, 6)
-
-                    // Top Track Bar (2 clean Liquid Glass buttons — zero clutter!)
-                    if !focusHideChrome {
-                        topHeaderBar
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 8)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    // Centerpiece: Lyrics List / Kinetic Spotlight / Vinyl & Artwork Hero
-                    centerStageArea(livePos: livePos, activeIdx: activeIdx, animT: animT, nowTime: nowTime)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // Bottom Transport & Volume Controls
-                    if !focusHideChrome {
-                        bottomTransportDeck(livePos: livePos)
-                            .padding(.horizontal, 20)
-                            .padding(.bottom, 22)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .animation(.spring(duration: 0.32, bounce: 0.2), value: focusHideChrome)
             }
+            .animation(.spring(duration: 0.32, bounce: 0.2), value: focusHideChrome)
             .clipShape(RoundedRectangle(cornerRadius: CGFloat(dismissProgress) * 42, style: .continuous))
             .scaleEffect(1.0 - CGFloat(dismissProgress) * 0.06)
             .offset(y: max(0, dragDismissOffset))
@@ -227,6 +226,8 @@ struct NativeStageView: View {
                         Image(uiImage: cov)
                             .resizable()
                             .scaledToFill()
+                            .frame(width: 46, height: 46)
+                            .clipped()
                     } else {
                         LinearGradient(colors: theme.previewColors, startPoint: .topLeading, endPoint: .bottomTrailing)
                         Image(systemName: "music.note")
@@ -546,6 +547,8 @@ struct NativeStageView: View {
                         Image(uiImage: cov)
                             .resizable()
                             .scaledToFill()
+                            .frame(width: 276, height: 276)
+                            .clipped()
                     } else {
                         LinearGradient(colors: theme.previewColors, startPoint: .topLeading, endPoint: .bottomTrailing)
                         Image(systemName: "music.note")
@@ -856,21 +859,25 @@ private struct StageThemeCanvas: View {
                 )
 
             case .appleAmbient:
-                ZStack {
-                    Color(red: 0.04, green: 0.05, blue: 0.11)
-                    if let cov = coverImage {
-                        Image(uiImage: cov)
-                            .resizable()
-                            .scaledToFill()
-                            .scaleEffect(1.35 + sin(time * 0.22) * 0.08)
-                            .rotationEffect(.degrees(sin(time * 0.12) * 8))
-                            .blur(radius: 68)
-                            .saturation(1.6)
-                            .opacity(0.75)
-                    } else {
-                        animatedOrbsCanvas(colors: palette, speed: 0.35)
+                GeometryReader { geo in
+                    ZStack {
+                        Color(red: 0.04, green: 0.05, blue: 0.11)
+                        if let cov = coverImage {
+                            Image(uiImage: cov)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .blur(radius: 44)
+                                .saturation(1.5)
+                                .opacity(0.68)
+                                .drawingGroup()
+                        }
+                        animatedOrbsCanvas(colors: palette, speed: 0.32)
+                        Color.black.opacity(0.24)
                     }
-                    Color.black.opacity(0.28)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
                 }
 
             case .obsidianMinimal:

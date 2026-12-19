@@ -250,9 +250,9 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         pNode?.stop()
         eng?.stop()
 
-        // Restore loud media playback category so Music & Voice Notes play cleanly after call ends
+        // Restore full background-capable playback category so Music & Lock Screen controls work cleanly after call ends
         let sess = AVAudioSession.sharedInstance()
-        try? sess.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? sess.setCategory(.playback, mode: .default, options: [])
         try? sess.setActive(true)
     }
 

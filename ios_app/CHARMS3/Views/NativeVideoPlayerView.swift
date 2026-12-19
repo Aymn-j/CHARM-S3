@@ -27,7 +27,7 @@ private struct CharmAVPlayerLayerView: UIViewRepresentable {
 
 /// 100% Native iOS Photos-style Video Player with Liquid Glass floating capsule scrubber.
 /// Plays local `.mp4` files directly from iPhone flash via hardware H.264 decode (zero HTTP overhead,
-/// frame-accurate zero-tolerance scrubbing, no 10s skip buttons).
+/// frame-accurate zero-tolerance scrubbing, reliable Back button + swipe-down-to-dismiss).
 struct NativeVideoPlayerView: View {
     let videoURL: URL
     let title: String
@@ -35,6 +35,7 @@ struct NativeVideoPlayerView: View {
     let loop: Bool
     var onDismiss: () -> Void
 
+    @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer
     @State private var isPlaying: Bool = true
     @State private var isMuted: Bool = false
@@ -42,6 +43,7 @@ struct NativeVideoPlayerView: View {
     @State private var duration: Double = 1.0
     @State private var isScrubbing: Bool = false
     @State private var showChrome: Bool = true
+    @State private var dragDismissOffset: CGFloat = 0.0
     @State private var timeObserver: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
     @State private var showShareSheet: Bool = false
@@ -57,144 +59,182 @@ struct NativeVideoPlayerView: View {
         self._player = State(initialValue: p)
     }
 
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+    private func closePlayer() {
+        CharmHaptics.shared.light()
+        player.pause()
+        onDismiss()
+        dismiss()
+    }
 
-            CharmAVPlayerLayerView(player: player)
-                .ignoresSafeArea()
+    var body: some View {
+        let dismissProgress = min(1.0, max(0.0, Double(dragDismissOffset) / 240.0))
+
+        VStack(spacing: 0) {
+            // Top Apple Photos Liquid Glass Bar (always well below Dynamic Island!)
+            if showChrome {
+                CharmGlassContainer(spacing: 12) {
+                    HStack {
+                        Button {
+                            closePlayer()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.body.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 48, height: 48)
+                                .contentShape(Circle())
+                                .charmCircleGlass(interactive: true)
+                        }
+                        .buttonStyle(CharmInteractiveButtonStyle())
+
+                        Spacer()
+
+                        VStack(spacing: 1) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.7))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .charmCapsuleGlass()
+
+                        Spacer()
+
+                        Button {
+                            CharmHaptics.shared.light()
+                            showShareSheet = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 48, height: 48)
+                                .contentShape(Circle())
+                                .charmCircleGlass(interactive: true)
+                        }
+                        .buttonStyle(CharmInteractiveButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .transition(.opacity)
+            }
+
+            // Middle Video Tap & Swipe-Down-to-Dismiss Area (never steals taps from top/bottom buttons!)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     withAnimation(.easeInOut(duration: 0.22)) {
                         showChrome.toggle()
                     }
                 }
+                .gesture(
+                    DragGesture(minimumDistance: 20)
+                        .onChanged { val in
+                            if val.translation.height > 8 && abs(val.translation.height) > abs(val.translation.width) {
+                                dragDismissOffset = val.translation.height
+                            }
+                        }
+                        .onEnded { val in
+                            if val.translation.height > 110 || val.predictedEndTranslation.height > 220 {
+                                closePlayer()
+                            } else {
+                                withAnimation(.spring(duration: 0.3, bounce: 0.22)) {
+                                    dragDismissOffset = 0
+                                }
+                            }
+                        }
+                )
 
+            // Bottom iOS Photos Floating Liquid Glass Scrubber Capsule
             if showChrome {
-                VStack(spacing: 0) {
-                    // Top Apple Photos Liquid Glass Bar
-                    CharmGlassContainer(spacing: 12) {
-                        HStack {
-                            Button {
-                                CharmHaptics.shared.light()
-                                onDismiss()
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 44, height: 44)
-                                    .charmCircleGlass(interactive: true)
-                            }
-                            .buttonStyle(CharmInteractiveButtonStyle())
+                VStack(spacing: 8) {
+                    HStack {
+                        Text(formatClock(currentTime))
+                        Spacer()
+                        Text("-\(formatClock(max(0, duration - currentTime)))")
+                    }
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.84))
+                    .padding(.horizontal, 26)
+                    .opacity(isScrubbing ? 1.0 : 0.72)
 
-                            Spacer()
+                    HStack(spacing: 12) {
+                        Button {
+                            CharmHaptics.shared.light()
+                            togglePlayback()
+                        } label: {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(CharmInteractiveButtonStyle())
 
-                            VStack(spacing: 1) {
-                                Text(title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                if !subtitle.isEmpty {
-                                    Text(subtitle)
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.7))
-                                        .lineLimit(1)
+                        CharmGlassSlider(
+                            value: Binding(
+                                get: { currentTime },
+                                set: { next in
+                                    currentTime = next
+                                    let cm = CMTime(seconds: next, preferredTimescale: 600)
+                                    player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                                }
+                            ),
+                            range: 0...max(0.2, duration),
+                            tint: .white,
+                            trackBackground: .white.opacity(0.26),
+                            onEditingChanged: { dragging in
+                                isScrubbing = dragging
+                                if dragging {
+                                    player.pause()
+                                } else if isPlaying {
+                                    player.play()
                                 }
                             }
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 8)
-                            .charmCapsuleGlass()
+                        )
 
-                            Spacer()
-
-                            Button {
-                                CharmHaptics.shared.light()
-                                showShareSheet = true
-                            } label: {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 44, height: 44)
-                                    .charmCircleGlass(interactive: true)
-                            }
-                            .buttonStyle(CharmInteractiveButtonStyle())
+                        Button {
+                            CharmHaptics.shared.light()
+                            isMuted.toggle()
+                            player.isMuted = isMuted
+                        } label: {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(isMuted ? .white.opacity(0.55) : .white)
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
                         }
+                        .buttonStyle(CharmInteractiveButtonStyle())
                     }
+                    .padding(.horizontal, 12)
+                    .frame(height: 56)
+                    .charmCapsuleGlass()
                     .padding(.horizontal, 16)
-                    .padding(.top, 12)
-
-                    Spacer()
-
-                    // Bottom iOS Photos Floating Liquid Glass Scrubber Capsule
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text(formatClock(currentTime))
-                            Spacer()
-                            Text("-\(formatClock(max(0, duration - currentTime)))")
-                        }
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.82))
-                        .padding(.horizontal, 26)
-                        .opacity(isScrubbing ? 1.0 : 0.72)
-
-                        HStack(spacing: 12) {
-                            Button {
-                                CharmHaptics.shared.light()
-                                togglePlayback()
-                            } label: {
-                                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .contentTransition(.symbolEffect(.replace))
-                                    .frame(width: 40, height: 40)
-                            }
-                            .buttonStyle(CharmInteractiveButtonStyle())
-
-                            CharmGlassSlider(
-                                value: Binding(
-                                    get: { currentTime },
-                                    set: { next in
-                                        currentTime = next
-                                        let cm = CMTime(seconds: next, preferredTimescale: 600)
-                                        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
-                                    }
-                                ),
-                                range: 0...max(0.2, duration),
-                                tint: .white,
-                                trackBackground: .white.opacity(0.26),
-                                onEditingChanged: { dragging in
-                                    isScrubbing = dragging
-                                    if dragging {
-                                        player.pause()
-                                    } else if isPlaying {
-                                        player.play()
-                                    }
-                                }
-                            )
-
-                            Button {
-                                CharmHaptics.shared.light()
-                                isMuted.toggle()
-                                player.isMuted = isMuted
-                            } label: {
-                                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(isMuted ? .white.opacity(0.55) : .white)
-                                    .contentTransition(.symbolEffect(.replace))
-                                    .frame(width: 40, height: 40)
-                            }
-                            .buttonStyle(CharmInteractiveButtonStyle())
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 54)
-                        .charmCapsuleGlass()
-                        .padding(.horizontal, 16)
-                    }
-                    .padding(.bottom, 26)
                 }
+                .padding(.bottom, 22)
                 .transition(.opacity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ZStack {
+                Color.black
+                CharmAVPlayerLayerView(player: player)
+            }
+            .ignoresSafeArea()
+        }
+        .clipShape(RoundedRectangle(cornerRadius: CGFloat(dismissProgress) * 38, style: .continuous))
+        .scaleEffect(1.0 - CGFloat(dismissProgress) * 0.08)
+        .offset(y: max(0, dragDismissOffset))
         .preferredColorScheme(.dark)
         .onAppear { setupPlayer() }
         .onDisappear { teardownPlayer() }

@@ -130,6 +130,12 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
             name: SentryNotificationManager.openDarkroomNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
 
         CharmLocalHTTPServer.shared.whenReady { [weak self] in
             guard let self else { return }
@@ -584,6 +590,41 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         _ = SentryNotificationManager.shared.consumePendingAction()
         DispatchQueue.main.async { [weak self] in
             self?.switchToTab(key: "darkroom")
+        }
+    }
+
+    @objc private func handleWillEnterForeground() {
+        CharmLocalHTTPServer.shared.recoverForForeground()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, let wv = self.webView else { return }
+            CharmNativeStore.shared.refreshLibraryFromVault()
+            CharmNativeStore.shared.refreshThumbFromVault()
+            // Heal any cover images that turned into "?" during iOS background socket suspension
+            let healJS = """
+            (function(){
+              var imgs = document.querySelectorAll('img');
+              var t = Date.now();
+              for (var i = 0; i < imgs.length; i++) {
+                var im = imgs[i];
+                if (im.src && im.src.indexOf('/api/') !== -1 && im.complete && im.naturalWidth === 0) {
+                  var sep = im.src.indexOf('?') === -1 ? '?' : '&';
+                  im.src = im.src.replace(/([?&])_heal=\\d+/g, '') + sep + '_heal=' + t;
+                }
+              }
+            })();
+            """
+            wv.evaluateJavaScript(healJS, completionHandler: nil)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isWebLoaded = false
+        CharmLocalHTTPServer.shared.recoverForForeground()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            let port = CharmLocalHTTPServer.shared.port
+            if let url = URL(string: "http://127.0.0.1:\(port)/") {
+                webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            }
         }
     }
 

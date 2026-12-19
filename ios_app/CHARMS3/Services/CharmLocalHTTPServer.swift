@@ -49,6 +49,7 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     private let stateLock = NSLock()
     private var readyCallbacks: [() -> Void] = []
     private var lifecycleRegistered = false
+    private var needsSocketRefresh = false
     private(set) var isReady: Bool = false
     private(set) var port: UInt16 = 4019
     private(set) var lanRelayPort: UInt16 = 4020
@@ -61,19 +62,57 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
         lifecycleRegistered = true
         stateLock.unlock()
         NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            // Only mark socket for fresh rebind if app wasn't kept awake by active background audio
+            if !PhoneMusicVault.shared.hasActiveAudio() {
+                self.stateLock.lock()
+                self.needsSocketRefresh = true
+                self.stateLock.unlock()
+            }
+        }
+        NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.start()
+            self?.recoverForForeground()
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.start()
+            self?.recoverForForeground()
         }
+    }
+
+    func recoverForForeground() {
+        stateLock.lock()
+        let forceRebind = needsSocketRefresh
+        needsSocketRefresh = false
+        stateLock.unlock()
+
+        if forceRebind {
+            listener?.cancel()
+            listener = nil
+            if !PhoneMusicVault.shared.hasActiveAudio() {
+                lanRelayListener?.cancel()
+                lanRelayListener = nil
+            }
+        } else if let l = listener {
+            switch l.state {
+            case .ready:
+                break
+            default:
+                l.cancel()
+                listener = nil
+            }
+        }
+        start()
     }
 
     func whenReady(_ block: @escaping () -> Void) {

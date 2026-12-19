@@ -31,94 +31,97 @@ struct NativeIntercomView: View {
     }
 
     var body: some View {
-        ZStack {
-            // Dynamic luminous backdrop (optional blurred latest camera snapshot for context!)
-            ambientBackdrop
-                .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                // Top Header Bar
-                CharmGlassContainer(spacing: 12) {
-                    HStack {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(accentColor)
-                                .frame(width: 8, height: 8)
-                                .shadow(color: accentColor.opacity(0.85), radius: 6)
-                            Text(statusHeaderTitle)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(height: 40)
-                        .charmCapsuleGlass()
-
-                        Spacer()
-
-                        Button {
-                            CharmHaptics.shared.light()
-                            closeScreen()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .charmCircleGlass(interactive: true)
-                        }
-                        .buttonStyle(CharmInteractiveButtonStyle())
+        VStack(spacing: 0) {
+            // Top Header Bar
+            CharmGlassContainer(spacing: 12) {
+                HStack {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 8, height: 8)
+                            .shadow(color: accentColor.opacity(0.85), radius: 6)
+                        Text(statusHeaderTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
                     }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-
-                Spacer(minLength: 20)
-
-                // Title + Call Timer
-                VStack(spacing: 8) {
-                    Text("CHARM-S3 Puck")
-                        .font(.largeTitle.weight(.bold))
-                        .foregroundStyle(.white)
-
-                    if store.intercomActive {
-                        Text(formatCallDuration(callSeconds))
-                            .font(.title3.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.78))
-                            .contentTransition(.numericText())
-                            .animation(.snappy, value: callSeconds)
-                    } else {
-                        Text(store.intercomRinging ? "Someone pressed the doorbell" : (store.connected ? "Two-way live voice ready" : "Connect to CHARM-MAGPUCK Wi-Fi"))
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.72))
-                    }
-                }
-
-                Spacer(minLength: 24)
-
-                // Live Audio-Reactive Liquid Glass Voice Orb
-                voiceOrb
-                    .frame(width: 240, height: 240)
-
-                Spacer(minLength: 24)
-
-                // Status Guidance Pill
-                Text(guidanceText)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.84))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
                     .charmCapsuleGlass()
-                    .animation(.snappy, value: guidanceText)
 
-                Spacer(minLength: 24)
+                    Spacer()
 
-                // Bottom Call Controls
-                if store.intercomActive {
-                    activeCallControls
-                } else {
-                    idleCallControls
+                    Button {
+                        CharmHaptics.shared.light()
+                        closeScreen()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .charmCircleGlass(interactive: true)
+                    }
+                    .buttonStyle(CharmInteractiveButtonStyle())
                 }
             }
-            .padding(.bottom, 28)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+
+            Spacer(minLength: 18)
+
+            // Title + Call Timer
+            VStack(spacing: 8) {
+                Text("CHARM-S3 Puck")
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(.white)
+
+                if store.intercomActive {
+                    Text(formatCallDuration(callSeconds))
+                        .font(.title3.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.78))
+                        .contentTransition(.numericText())
+                        .animation(.snappy, value: callSeconds)
+                } else {
+                    Text(store.intercomRinging ? "Someone pressed the doorbell" : (store.connected ? "Two-way live voice ready" : "Connect to CHARM-MAGPUCK Wi-Fi"))
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(.horizontal, 24)
+
+            Spacer(minLength: 20)
+
+            // Live Audio-Reactive Liquid Glass Voice Orb
+            voiceOrb
+                .frame(width: 240, height: 240)
+
+            Spacer(minLength: 20)
+
+            // Status Guidance Pill
+            Text(guidanceText)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white.opacity(0.84))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .charmCapsuleGlass()
+                .padding(.horizontal, 20)
+                .animation(.snappy, value: guidanceText)
+
+            Spacer(minLength: 20)
+
+            // Bottom Call Controls
+            if store.intercomActive {
+                activeCallControls
+            } else {
+                idleCallControls
+            }
+        }
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ambientBackdrop
+                .ignoresSafeArea()
         }
         .preferredColorScheme(.dark)
         .onAppear {
@@ -136,31 +139,37 @@ struct NativeIntercomView: View {
         }
     }
 
-    // MARK: - Ambient Backdrop
+    // MARK: - Ambient Backdrop (strictly clipped to screen geometry!)
     private var ambientBackdrop: some View {
-        ZStack {
-            Color(red: 0.02, green: 0.035, blue: 0.08)
+        GeometryReader { geo in
+            ZStack {
+                Color(red: 0.02, green: 0.035, blue: 0.08)
 
-            if let snap = store.liveFrame ?? store.latestThumbImage {
-                Image(uiImage: snap)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 56)
-                    .saturation(1.25)
-                    .opacity(0.32)
+                if let snap = store.liveFrame ?? store.latestThumbImage {
+                    Image(uiImage: snap)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 50)
+                        .saturation(1.2)
+                        .opacity(0.30)
+                }
+
+                RadialGradient(
+                    colors: [
+                        accentColor.opacity(0.30 + activeLevel * 0.24),
+                        accentColor.opacity(0.06),
+                        .clear
+                    ],
+                    center: .center,
+                    startRadius: 20,
+                    endRadius: 340
+                )
+                .animation(.easeOut(duration: 0.22), value: accentColor)
             }
-
-            RadialGradient(
-                colors: [
-                    accentColor.opacity(0.30 + activeLevel * 0.24),
-                    accentColor.opacity(0.06),
-                    .clear
-                ],
-                center: .center,
-                startRadius: 20,
-                endRadius: 340
-            )
-            .animation(.easeOut(duration: 0.22), value: accentColor)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
     }
 
@@ -364,6 +373,8 @@ struct NativeIntercomView: View {
                     } label: {
                         Label("Ring Chime", systemImage: "bell.fill")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
@@ -381,6 +392,8 @@ struct NativeIntercomView: View {
                             systemImage: store.intercomButtonMode ? "bell.badge.fill" : "camera.fill"
                         )
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
