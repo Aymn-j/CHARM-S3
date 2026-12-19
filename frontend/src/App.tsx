@@ -13,7 +13,7 @@ import { TelegramLiquidDock } from "./components/TelegramLiquidDock";
 import { ViewfinderTab } from "./components/ViewfinderTab";
 import { useNovaMusicController } from "./hooks/useNovaMusicController";
 import { api, initAuthFromUrl } from "./lib/api";
-import { installGlobalIosHaptics, isNativeIosWebView, syncNativeIosChrome, triggerHaptic } from "./lib/haptics";
+import { installGlobalIosHaptics, isNativeIosWebView, openNativeModal, syncNativeIosChrome, triggerHaptic } from "./lib/haptics";
 import type { AspectRatio, EditParams, FrameStyle, HistogramData, LectureItem, PhotoItem, StatusResp } from "./lib/types";
 
 initAuthFromUrl();
@@ -75,7 +75,9 @@ function playBrowserSentryChime() {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<"camera" | "darkroom" | "lecture" | "quran">("camera");
+  const [tab, setTab] = useState<"camera" | "darkroom" | "lecture" | "quran">(() =>
+    isNativeIosWebView() ? "darkroom" : "camera"
+  );
   const [status, setStatus] = useState<StatusResp | null>(null);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [lectures, setLectures] = useState<LectureItem[]>([]);
@@ -491,6 +493,7 @@ export default function App() {
     const w = window as unknown as {
       __charmSetTab?: (t: "camera" | "darkroom" | "lecture" | "quran") => void;
       __charmOpenIntercom?: () => void;
+      __charmRefreshPhotos?: () => void;
     };
     w.__charmSetTab = (nextTab) => {
       if (nextTab === "camera" || nextTab === "darkroom" || nextTab === "lecture" || nextTab === "quran") {
@@ -498,14 +501,22 @@ export default function App() {
       }
     };
     w.__charmOpenIntercom = () => {
+      if (openNativeModal({ action: "openIntercom", autoAnswer: true })) {
+        triggerHaptic("medium");
+        return;
+      }
       setKaraokeOpen(false);
       setIntercomOpen(true);
       triggerHaptic("medium");
+    };
+    w.__charmRefreshPhotos = () => {
+      void refreshPhotos();
     };
     return () => {
       cleanupHaptics();
       delete w.__charmSetTab;
       delete w.__charmOpenIntercom;
+      delete w.__charmRefreshPhotos;
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
@@ -789,7 +800,9 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     triggerHaptic("medium");
-                    setIntercomOpen(true);
+                    if (!openNativeModal({ action: "openIntercom", autoAnswer: true })) {
+                      setIntercomOpen(true);
+                    }
                   }}
                   className="tg-touch-glass flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 text-xs font-bold text-slate-950 shadow-[0_4px_16px_rgba(16,185,129,0.5)] cursor-pointer"
                 >
@@ -961,8 +974,10 @@ export default function App() {
               music={music}
               onRefreshStatus={async () => { await refreshStatus(); }}
               onOpenNoorStage={() => {
-                setKaraokeSkinHint("quran_noor");
-                setKaraokeOpen(true);
+                if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: "quran_noor" })) {
+                  setKaraokeSkinHint("quran_noor");
+                  setKaraokeOpen(true);
+                }
               }}
               onError={setErrorMsg}
               onToast={flashToast}
@@ -985,12 +1000,16 @@ export default function App() {
               lyricsEnabled={lyricsEnabled}
               onToggleLyrics={() => setLyricsEnabled((v) => !v)}
               onOpenKaraoke={() => {
-                setKaraokeSkinHint(null);
-                setKaraokeOpen(true);
+                if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: null })) {
+                  setKaraokeSkinHint(null);
+                  setKaraokeOpen(true);
+                }
               }}
               onOpenIntercom={() => {
                 triggerHaptic("medium");
-                setIntercomOpen(true);
+                if (!openNativeModal({ action: "openIntercom", autoAnswer: false })) {
+                  setIntercomOpen(true);
+                }
               }}
               onRefreshStatus={async () => { await refreshStatus(); }}
               onError={setErrorMsg}
@@ -1008,7 +1027,11 @@ export default function App() {
         mode="floating"
         lyricsEnabled={lyricsEnabled}
         onToggleLyrics={() => setLyricsEnabled((v) => !v)}
-        onOpenKaraoke={() => setKaraokeOpen(true)}
+        onOpenKaraoke={() => {
+          if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: null })) {
+            setKaraokeOpen(true);
+          }
+        }}
       />
 
       <NovaKaraokeStage

@@ -250,6 +250,28 @@ final class PhonePhotoVault: @unchecked Sendable {
         return out
     }
 
+    func videoFileURL(id: String) -> URL? {
+        let u = dirURL.appendingPathComponent("\(id)_live.mp4")
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+
+    func latestThumbInfo() -> (id: String, image: UIImage, isVideo: Bool, count: Int)? {
+        lock.lock()
+        let count = records.count
+        let first = records.first
+        lock.unlock()
+        guard let first, let pid = first["id"] as? String else { return nil }
+        let mode = (first["mode"] as? String) ?? "photo"
+        let isVid = (mode == "video" || mode == "timelapse")
+        if let (data, _) = fileData(id: pid, kind: "thumb"), let img = UIImage(data: data) {
+            return (pid, img, isVid, count)
+        }
+        if let (data, _) = fileData(id: pid, kind: "rendered"), let img = UIImage(data: data) {
+            return (pid, img, isVid, count)
+        }
+        return nil
+    }
+
     func fileData(id: String, kind: String) -> (Data, String)? {
         let fname: String
         let mime: String

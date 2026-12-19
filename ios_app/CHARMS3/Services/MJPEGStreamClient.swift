@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import UIKit
 
 /// High-speed native MJPEG multipart frame receiver for Port 81 (`http://192.168.4.1:81/stream`).
@@ -11,12 +12,14 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
     private var buffer = Data()
     private var isRunning = false
     private var activeURL: URL?
+    private var frameTimestamps: [CFTimeInterval] = []
+    private var reconnectDelay: Double = 0.35
 
-    private let onFrame: @Sendable (UIImage, Data) -> Void
+    private let onFrame: @Sendable (UIImage, Data, Double) -> Void
     private let onError: @Sendable (String?) -> Void
 
     init(
-        onFrame: @escaping @Sendable (UIImage, Data) -> Void,
+        onFrame: @escaping @Sendable (UIImage, Data, Double) -> Void,
         onError: @escaping @Sendable (String?) -> Void
     ) {
         self.onFrame = onFrame
@@ -43,6 +46,7 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
             self.session?.invalidateAndCancel()
             self.session = nil
             self.buffer.removeAll(keepingCapacity: false)
+            self.frameTimestamps.removeAll(keepingCapacity: false)
         }
     }
 
@@ -70,27 +74,86 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
 
     private func scheduleReconnect() {
         guard isRunning, let url = activeURL else { return }
-        queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        let delay = reconnectDelay
+        reconnectDelay = min(3.5, reconnectDelay * 1.45)
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.isRunning, self.activeURL == url else { return }
             self.openConnection(url: url)
         }
     }
 
+    private func recordMeasuredFps() -> Double {
+        let now = CACurrentMediaTime()
+        frameTimestamps.append(now)
+        let cutoff = now - 1.0
+        while let first = frameTimestamps.first, first < cutoff {
+            frameTimestamps.removeFirst()
+        }
+        return Double(frameTimestamps.count)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard isRunning else { return }
         buffer.append(data)
-        if buffer.count > 1_200_000 {
+        if buffer.count > 1_600_000 {
             buffer.removeAll(keepingCapacity: true)
             return
         }
 
+        let headerSep = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
+        let boundary = Data("--frame".utf8)
         let soi = Data([0xFF, 0xD8])
         let eoi = Data([0xFF, 0xD9])
 
         while true {
+            // Prefer exact Content-Length framing from ESP32 multipart header so truncated/spurious FFD9 bytes NEVER cause half-black frames!
+            if let bRange = buffer.range(of: boundary) {
+                if bRange.lowerBound > 0 {
+                    buffer.removeSubrange(0..<bRange.lowerBound)
+                }
+                guard let sepRange = buffer.range(of: headerSep) else {
+                    break
+                }
+                let hdrData = buffer[0..<sepRange.lowerBound]
+                var expectedLen: Int? = nil
+                if let hdrStr = String(data: hdrData, encoding: .utf8) {
+                    for line in hdrStr.components(separatedBy: "\r\n") {
+                        if line.lowercased().hasPrefix("content-length:") {
+                            let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                            if let n = Int(val), n >= 512, n <= 1_200_000 {
+                                expectedLen = n
+                            }
+                        }
+                    }
+                }
+                let bodyStart = sepRange.upperBound
+                if let expected = expectedLen {
+                    let frameEnd = bodyStart + expected
+                    if buffer.count < frameEnd {
+                        break // Wait for complete JPEG payload
+                    }
+                    let jpeg = Data(buffer[bodyStart..<frameEnd])
+                    buffer.removeSubrange(0..<frameEnd)
+                    // Strict SOI/EOI & dimension validation rejects torn frames cleanly
+                    if jpeg.count >= 512,
+                       jpeg[0] == 0xFF, jpeg[1] == 0xD8,
+                       (jpeg[jpeg.count - 2] == 0xFF && jpeg[jpeg.count - 1] == 0xD9),
+                       let image = UIImage(data: jpeg),
+                       image.size.width >= 160, image.size.height >= 120 {
+                        reconnectDelay = 0.35
+                        let fps = recordMeasuredFps()
+                        onError(nil)
+                        onFrame(image, jpeg, fps)
+                    }
+                    continue
+                }
+                // Header had no Content-Length: drop header and fall through to SOI..EOI
+                buffer.removeSubrange(0..<bodyStart)
+            }
+
             guard let startRange = buffer.range(of: soi) else {
-                if buffer.count > 2 {
-                    buffer.removeSubrange(0..<(buffer.count - 2))
+                if buffer.count > 16 {
+                    buffer.removeSubrange(0..<(buffer.count - 16))
                 }
                 break
             }
@@ -103,9 +166,13 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
             let frameEnd = endRange.upperBound
             let jpeg = Data(buffer[0..<frameEnd])
             buffer.removeSubrange(0..<frameEnd)
-            if jpeg.count >= 512, let image = UIImage(data: jpeg) {
+            if jpeg.count >= 512,
+               let image = UIImage(data: jpeg),
+               image.size.width >= 160, image.size.height >= 120 {
+                reconnectDelay = 0.35
+                let fps = recordMeasuredFps()
                 onError(nil)
-                onFrame(image, jpeg)
+                onFrame(image, jpeg, fps)
             }
         }
     }

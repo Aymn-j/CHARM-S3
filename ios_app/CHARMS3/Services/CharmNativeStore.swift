@@ -1,0 +1,842 @@
+import Combine
+import Foundation
+import QuartzCore
+import SwiftUI
+import UIKit
+
+struct NativeTrackSummary: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let artist: String
+    let durationS: Double
+    let hasCover: Bool
+    let fav: Bool
+}
+
+struct NativeLyricLine: Identifiable, Equatable, Sendable {
+    let id: Int
+    let time: Double
+    let text: String
+    let translation: String
+    let verseKey: String
+}
+
+struct NativeSentryEvent: Identifiable, Equatable, Sendable {
+    let id: String
+    let ts: Int
+    let photoId: String
+    let reason: String
+    let faces: Int
+}
+
+struct NativePresetOption: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let shortTag: String
+    let subtitle: String
+    let accentHex: UInt32
+
+    var accentColor: Color {
+        let r = Double((accentHex >> 16) & 0xFF) / 255.0
+        let g = Double((accentHex >> 8) & 0xFF) / 255.0
+        let b = Double(accentHex & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+
+    static let all: [NativePresetOption] = [
+        NativePresetOption(id: "pixel_hdr", name: "Pixel HDR+", shortTag: "HDR+", subtitle: "Crisp neutral dynamic range", accentHex: 0x60B8FF),
+        NativePresetOption(id: "gold94", name: "Gold '94", shortTag: "GOLD", subtitle: "Warm Kodak 200 golden tones", accentHex: 0xF5B951),
+        NativePresetOption(id: "ccd2002", name: "2002 CCD", shortTag: "CCD", subtitle: "Punchy early digicam color", accentHex: 0x52D9F5),
+        NativePresetOption(id: "polaroid", name: "Polaroid 600", shortTag: "600", subtitle: "Creamy faded instant film", accentHex: 0xF2A27A),
+        NativePresetOption(id: "leica_mono", name: "Leica Mono", shortTag: "MONO", subtitle: "High-contrast silver B&W", accentHex: 0xCBD5E1),
+        NativePresetOption(id: "cyber_neon", name: "Cyber Neon", shortTag: "NEON", subtitle: "Cool twilight cinema highlights", accentHex: 0xA87BFF),
+        NativePresetOption(id: "nvg_p43", name: "NVG P43", shortTag: "NVG", subtitle: "Phosphor green night vision", accentHex: 0x34D399),
+        NativePresetOption(id: "wildlife_ir", name: "Wild IR", shortTag: "W-IR", subtitle: "High-contrast white infrared", accentHex: 0xE2E8F0),
+        NativePresetOption(id: "flir_thermal", name: "Thermal AI", shortTag: "THERM", subtitle: "Ironbow heat signature palette", accentHex: 0xFB923C)
+    ]
+}
+
+/// Central `@MainActor` observable hub connecting all native iOS 26 Liquid Glass screens
+/// (`NativeCameraView`, `NativeIntercomView`, `NativeStageView`, `NativeVideoPlayerView`)
+/// directly to `CharmStudioRouter`, `PhonePhotoVault`, `PhoneMusicVault`, and `IntercomAudioEngine`.
+@MainActor
+final class CharmNativeStore: ObservableObject {
+    static let shared = CharmNativeStore()
+
+    // Connection & Hardware Telemetry
+    @Published var connected: Bool = false
+    @Published var demoOn: Bool = false
+    @Published var measuredFps: Double = 0.0
+    @Published var espHost: String = "http://192.168.4.1"
+    @Published var wifiSta: Bool = false
+    @Published var ipAddress: String = "192.168.4.1"
+    @Published var rssi: Int = 0
+    @Published var irPwm: Int = 0
+    @Published var hwExp: Int = 2
+    @Published var chimeOn: Bool = true
+    @Published var chipTempC: Double = 0.0
+    @Published var psramFreeKb: Int = 0
+    @Published var storageMode: String = "iphone_vault"
+    @Published var photosCount: Int = 0
+    @Published var capturesUsedMb: Double = 0.0
+    @Published var musicUsedMb: Double = 0.0
+    @Published var lecturesUsedMb: Double = 0.0
+
+    // Live Camera & Viewfinder
+    @Published var liveFrame: UIImage? = nil
+    @Published var lastFrameAt: CFTimeInterval = 0
+    @Published var isReconnecting: Bool = false
+    @Published var rawViewfinder: Bool = false
+    @Published var activePreset: String = "pixel_hdr"
+    @Published var liveExposure: Double = 0.0
+    @Published var isCapturing: Bool = false
+    @Published var isVideoRecording: Bool = false
+    @Published var isTimelapseActive: Bool = false
+    @Published var recElapsedS: Double = 0.0
+    @Published var recFrames: Int = 0
+    @Published var isLectureRecording: Bool = false
+    @Published var lectureElapsedS: Double = 0.0
+    @Published var latestThumbImage: UIImage? = nil
+    @Published var latestThumbId: String? = nil
+    @Published var latestThumbIsVideo: Bool = false
+    @Published var faceBoxes: [CGRect] = []
+    @Published var humanBoxes: [CGRect] = []
+    @Published var toastMessage: String? = nil
+
+    // Sentry Guard
+    @Published var sentryEnabled: Bool = false
+    @Published var sentrySensitivity: String = "balanced"
+    @Published var sentryZone: String = "full"
+    @Published var sentryCooldownS: Int = 12
+    @Published var sentryChime: Bool = true
+    @Published var sentryShowBoxes: Bool = true
+    @Published var sentryDetections: Int = 0
+    @Published var sentryLastReason: String = ""
+    @Published var sentryEvents: [NativeSentryEvent] = []
+
+    // Intercom Call
+    @Published var intercomActive: Bool = false
+    @Published var intercomRinging: Bool = false
+    @Published var intercomTalking: Bool = false
+    @Published var intercomRxLevel: Int = 0
+    @Published var intercomTxLevel: Int = 0
+    @Published var intercomButtonMode: Bool = false
+
+    // Music / Now Playing / Stage
+    @Published var spkPlaying: Bool = false
+    @Published var spkPaused: Bool = false
+    @Published var spkLoaded: Bool = false
+    @Published var spkTrackId: String = ""
+    @Published var spkTitle: String = ""
+    @Published var spkArtist: String = ""
+    @Published var spkDurationS: Double = 0.0
+    @Published var spkElapsedS: Double = 0.0
+    @Published var spkElapsedStamp: CFTimeInterval = CACurrentMediaTime()
+    @Published var spkVolume: Int = 80
+    @Published var spkOutputTarget: String = "iphone"
+    @Published var spkBars: [Int] = Array(repeating: 6, count: 16)
+    @Published var spkCoverImage: UIImage? = nil
+    @Published var coverPalette: [Color] = [
+        Color(red: 0.16, green: 0.25, blue: 0.52),
+        Color(red: 0.08, green: 0.12, blue: 0.26),
+        Color(red: 0.36, green: 0.16, blue: 0.44)
+    ]
+    @Published var tracks: [NativeTrackSummary] = []
+    @Published var lyricsFound: Bool = false
+    @Published var lyricsSynced: Bool = false
+    @Published var lyricsIsQuran: Bool = false
+    @Published var lyricsOffsetS: Double = 0.0
+    @Published var lyricsLines: [NativeLyricLine] = []
+    @Published var lyricsPlain: String = ""
+    @Published var lyricsLoading: Bool = false
+    @Published var shuffleEnabled: Bool = false
+    @Published var repeatMode: Int = 0 // 0 off, 1 all, 2 one
+
+    private var lastLoadedCoverId: String = ""
+    private var lastLoadedLyricsId: String = ""
+    private var lastIrSentAt: CFTimeInterval = 0
+    private var pendingIrTask: Task<Void, Never>? = nil
+    private var toastHideTask: Task<Void, Never>? = nil
+    private var isDraggingIr: Bool = false
+    private var isDraggingVolume: Bool = false
+    private var lastLoadedThumbId: String = ""
+
+    // Navigation callbacks wired by CharmTabHostController
+    var onRequestSwitchTab: ((String) -> Void)?
+    var onRequestOpenIntercom: (() -> Void)?
+    var onRequestOpenStage: ((String?) -> Void)?
+    var onRequestOpenVideoPlayer: ((String) -> Void)?
+    var onPhotosCountChanged: ((Int) -> Void)?
+
+    private init() {
+        refreshThumbFromVault()
+        refreshLibraryFromVault()
+    }
+
+    // MARK: - Live Frame & Status Push (called by CharmStudioRouter)
+    func receiveLiveFrame(_ image: UIImage, fps: Double) {
+        self.liveFrame = image
+        self.lastFrameAt = CACurrentMediaTime()
+        if fps > 0.1 {
+            self.measuredFps = fps
+        }
+        if self.isReconnecting {
+            self.isReconnecting = false
+        }
+    }
+
+    func applyStatusSnapshot(_ payload: [String: Any]) {
+        connected = (payload["connected"] as? Bool) ?? false
+        demoOn = (payload["demo"] as? Bool) ?? false
+        espHost = (payload["esp_host"] as? String) ?? espHost
+        wifiSta = (payload["wifi_sta"] as? Bool) ?? false
+        ipAddress = (payload["ip"] as? String) ?? "192.168.4.1"
+        rssi = (payload["rssi"] as? Int) ?? 0
+        storageMode = (payload["storage_mode"] as? String) ?? "iphone_vault"
+
+        if let tel = payload["telemetry"] as? [String: Any] {
+            if let f = tel["fps"] as? Double, f > 0.1 {
+                measuredFps = f
+            } else if !connected && !demoOn {
+                measuredFps = 0
+            }
+            if !isDraggingIr, let ir = tel["ir_pwm"] as? Int {
+                irPwm = ir
+            }
+            if let exp = tel["exp"] as? Int { hwExp = exp }
+            if let ch = tel["chime"] as? Bool { chimeOn = ch }
+            if let tc = tel["chip_temp_c"] as? Double { chipTempC = tc }
+            if let pf = tel["psram_free_kb"] as? Int { psramFreeKb = pf }
+        }
+
+        if let st = payload["storage"] as? [String: Any] {
+            capturesUsedMb = (st["captures_mb"] as? Double) ?? capturesUsedMb
+            musicUsedMb = (st["music_mb"] as? Double) ?? musicUsedMb
+            lecturesUsedMb = (st["lectures_mb"] as? Double) ?? lecturesUsedMb
+        }
+
+        if let le = payload["live_edit"] as? [String: Any] {
+            if let p = le["preset"] as? String, !p.isEmpty { activePreset = p }
+            if let ev = le["exposure"] as? Double {
+                liveExposure = ev
+            } else if let evI = le["exposure"] as? Int {
+                liveExposure = Double(evI)
+            }
+        }
+
+        if let vid = payload["video"] as? [String: Any] {
+            isVideoRecording = (vid["active"] as? Bool) ?? false
+            if isVideoRecording {
+                recElapsedS = (vid["elapsed_s"] as? Double) ?? 0
+                recFrames = (vid["frames_captured"] as? Int) ?? 0
+            }
+        }
+        if let lap = payload["timelapse"] as? [String: Any] {
+            isTimelapseActive = (lap["active"] as? Bool) ?? false
+            if isTimelapseActive {
+                recElapsedS = (lap["elapsed_s"] as? Double) ?? 0
+                recFrames = (lap["frames_captured"] as? Int) ?? 0
+            }
+        }
+        if let lec = payload["lecture"] as? [String: Any] {
+            isLectureRecording = (lec["recording"] as? Bool) ?? false
+            lectureElapsedS = (lec["elapsed_s"] as? Double) ?? 0
+        }
+
+        if let sen = payload["sentry"] as? [String: Any] {
+            sentryEnabled = (sen["enabled"] as? Bool) ?? false
+            sentrySensitivity = (sen["sensitivity"] as? String) ?? "balanced"
+            sentryZone = (sen["zone"] as? String) ?? "full"
+            sentryCooldownS = (sen["cooldown_s"] as? Int) ?? 12
+            sentryChime = (sen["chime"] as? Bool) ?? true
+            sentryShowBoxes = (sen["show_boxes"] as? Bool) ?? true
+            sentryDetections = (sen["detections"] as? Int) ?? 0
+            sentryLastReason = (sen["last_reason"] as? String) ?? ""
+
+            if let fArr = sen["face_boxes"] as? [[Double]] {
+                faceBoxes = fArr.compactMap { b in
+                    guard b.count >= 4 else { return nil }
+                    return CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
+                }
+            }
+            if let hArr = sen["motion_boxes"] as? [[Double]] {
+                humanBoxes = hArr.compactMap { b in
+                    guard b.count >= 4 else { return nil }
+                    return CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
+                }
+            }
+            if let evArr = sen["events"] as? [[String: Any]] {
+                sentryEvents = evArr.enumerated().map { idx, e in
+                    let ts = (e["ts"] as? Int) ?? 0
+                    let pid = (e["photo_id"] as? String) ?? ""
+                    return NativeSentryEvent(
+                        id: "\(ts)_\(pid)_\(idx)",
+                        ts: ts,
+                        photoId: pid,
+                        reason: (e["reason"] as? String) ?? "Person Detected",
+                        faces: (e["faces"] as? Int) ?? 1
+                    )
+                }
+            }
+        }
+
+        if let ic = payload["intercom"] as? [String: Any] {
+            intercomActive = (ic["active"] as? Bool) ?? false
+            intercomRinging = (ic["ringing"] as? Bool) ?? false
+            intercomTalking = (ic["talking"] as? Bool) ?? false
+            intercomRxLevel = (ic["rx_level"] as? Int) ?? 0
+            intercomTxLevel = (ic["tx_level"] as? Int) ?? 0
+            intercomButtonMode = (ic["button_mode"] as? Bool) ?? false
+        }
+
+        if let spk = payload["speaker"] as? [String: Any] {
+            applySpeakerPayload(spk)
+        }
+
+        // Stream reconnect watchdog while connected
+        if connected && !demoOn && !intercomActive && lastFrameAt > 0 {
+            let age = CACurrentMediaTime() - lastFrameAt
+            isReconnecting = age > 2.6
+        } else if !connected && !demoOn {
+            isReconnecting = false
+        }
+
+        refreshThumbFromVault()
+    }
+
+    func applySpeakerPayload(_ spk: [String: Any]) {
+        spkPlaying = (spk["playing"] as? Bool) ?? false
+        spkPaused = (spk["paused"] as? Bool) ?? false
+        spkLoaded = (spk["loaded"] as? Bool) ?? false
+        let tid = (spk["track_id"] as? String) ?? ""
+        spkTrackId = tid
+        spkTitle = (spk["title"] as? String) ?? ""
+        spkArtist = (spk["artist"] as? String) ?? ""
+        let rawDur = (spk["duration_s"] as? Double) ?? 0.0
+        if rawDur > 0.2 {
+            spkDurationS = rawDur
+        } else if !tid.isEmpty, let tr = tracks.first(where: { $0.id == tid }), tr.durationS > 0.2 {
+            spkDurationS = tr.durationS
+        } else if !spkLoaded {
+            spkDurationS = 0.0
+        }
+        spkElapsedS = (spk["elapsed_s"] as? Double) ?? 0.0
+        spkElapsedStamp = CACurrentMediaTime()
+        if !isDraggingVolume, let v = spk["volume"] as? Int {
+            spkVolume = v
+        }
+        if let target = spk["output_target"] as? String, !target.isEmpty {
+            spkOutputTarget = target
+        }
+        if let bars = spk["bars"] as? [Int], bars.count == 16 {
+            spkBars = bars
+        }
+
+        if !tid.isEmpty && tid != lastLoadedCoverId {
+            loadCover(for: tid)
+        } else if tid.isEmpty && lastLoadedCoverId != "" {
+            lastLoadedCoverId = ""
+            spkCoverImage = nil
+        }
+        if !tid.isEmpty && tid != lastLoadedLyricsId {
+            Task { await self.loadLyrics(for: tid) }
+        }
+    }
+
+    func interpolatedPlaybackTime(at now: CFTimeInterval = CACurrentMediaTime()) -> Double {
+        guard spkPlaying && !spkPaused else { return spkElapsedS }
+        let dt = max(0, now - spkElapsedStamp)
+        let est = spkElapsedS + dt
+        return spkDurationS > 0.2 ? min(spkDurationS, est) : est
+    }
+
+    func refreshThumbFromVault() {
+        let info = PhonePhotoVault.shared.latestThumbInfo()
+        let count = info?.count ?? PhonePhotoVault.shared.listPhotos().count
+        if count != photosCount {
+            photosCount = count
+            onPhotosCountChanged?(count)
+        }
+        if let info {
+            if info.id != lastLoadedThumbId || latestThumbImage == nil {
+                lastLoadedThumbId = info.id
+                latestThumbId = info.id
+                latestThumbImage = info.image
+                latestThumbIsVideo = info.isVideo
+            }
+        } else {
+            lastLoadedThumbId = ""
+            latestThumbId = nil
+            latestThumbImage = nil
+            latestThumbIsVideo = false
+        }
+    }
+
+    func refreshLibraryFromVault() {
+        let lib = PhoneMusicVault.shared.libraryJSON()
+        let rawTracks = (lib["tracks"] as? [[String: Any]]) ?? []
+        let parsed: [NativeTrackSummary] = rawTracks.compactMap { t in
+            guard let id = t["id"] as? String else { return nil }
+            let name = (t["name"] as? String) ?? id
+            let artist = (t["artist"] as? String) ?? ""
+            let dur = (t["duration_s"] as? Double) ?? Double((t["duration_s"] as? Int) ?? 0)
+            let hasCov = (t["has_cover"] as? Bool) ?? false
+            let fav = (t["fav"] as? Bool) ?? false
+            return NativeTrackSummary(id: id, name: name, artist: artist, durationS: dur, hasCover: hasCov, fav: fav)
+        }
+        tracks = parsed
+        // Pre-fill active track info even before playback begins so Stage never shows 0:00 / 0:00!
+        if spkTrackId.isEmpty, let first = parsed.first {
+            spkTrackId = first.id
+            spkTitle = first.name
+            spkArtist = first.artist
+            spkDurationS = first.durationS
+            loadCover(for: first.id)
+            Task { await loadLyrics(for: first.id) }
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastHideTask?.cancel()
+        withAnimation(.spring(duration: 0.3, bounce: 0.25)) {
+            toastMessage = message
+        }
+        toastHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_300_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                self?.toastMessage = nil
+            }
+        }
+    }
+
+    // MARK: - Camera Actions
+    func setRawViewfinder(_ raw: Bool) {
+        rawViewfinder = raw
+        CharmStudioRouter.shared.setNativeRawMode(raw)
+    }
+
+    func selectPreset(_ presetId: String) {
+        activePreset = presetId
+        rawViewfinder = false
+        CharmStudioRouter.shared.setNativeRawMode(false)
+        var body: [String: Any] = ["preset": presetId]
+        if let def = PhonePhotoVault.presetsDict[presetId] {
+            for (k, v) in def where k != "label" && k != "desc" {
+                body[k] = v
+            }
+            if let ev = def["exposure"] as? Int {
+                liveExposure = Double(ev)
+            }
+        }
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: body)
+            if presetId == "nvg_p43" || presetId == "wildlife_ir" {
+                setIrPwm(255, immediate: true)
+            } else if irPwm > 0 && presetId == "pixel_hdr" {
+                setIrPwm(0, immediate: true)
+            }
+            await refreshStatusNow()
+        }
+    }
+
+    func setLiveExposure(_ value: Double) {
+        let clamped = max(-50, min(50, value))
+        liveExposure = clamped
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: ["exposure": Int(clamped.rounded())])
+        }
+    }
+
+    func setIrDragging(_ dragging: Bool) {
+        isDraggingIr = dragging
+        if !dragging {
+            setIrPwm(irPwm, immediate: true)
+        }
+    }
+
+    func setIrPwm(_ pwm: Int, immediate: Bool = false) {
+        let clamped = max(0, min(255, pwm))
+        irPwm = clamped
+        let now = CACurrentMediaTime()
+        pendingIrTask?.cancel()
+        if immediate || (now - lastIrSentAt) >= 0.13 {
+            lastIrSentAt = now
+            Task {
+                _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/hardware/command", body: ["cmd": "IR \(clamped)"])
+            }
+        } else {
+            pendingIrTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 130_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.lastIrSentAt = CACurrentMediaTime()
+                _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/hardware/command", body: ["cmd": "IR \(clamped)"])
+            }
+        }
+    }
+
+    func setDemoMode(_ on: Bool) {
+        demoOn = on
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/demo", body: ["on": on])
+            await refreshStatusNow()
+        }
+    }
+
+    func capturePhoto() async -> Bool {
+        guard !isCapturing else { return false }
+        isCapturing = true
+        defer { isCapturing = false }
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/capture", body: ["mode": "photo"])
+        refreshThumbFromVault()
+        if res["id"] != nil {
+            CharmHaptics.shared.success()
+            return true
+        }
+        CharmHaptics.shared.error()
+        showToast("Couldn't take photo — try again")
+        return false
+    }
+
+    func toggleVideoRecording() async {
+        if isVideoRecording {
+            isVideoRecording = false
+            CharmHaptics.shared.medium()
+            let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/video/stop", body: [:])
+            refreshThumbFromVault()
+            if res["item"] != nil {
+                showToast("Saved video to Darkroom")
+            }
+        } else {
+            CharmHaptics.shared.heavy()
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/video/start", body: ["target_fps": 24])
+            isVideoRecording = true
+            recElapsedS = 0
+            recFrames = 0
+        }
+        await refreshStatusNow()
+    }
+
+    func toggleTimelapseRecording(intervalS: Double = 2.0) async {
+        if isTimelapseActive {
+            isTimelapseActive = false
+            CharmHaptics.shared.medium()
+            let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/timelapse/stop", body: [:])
+            refreshThumbFromVault()
+            if res["item"] != nil {
+                showToast("Saved timelapse to Darkroom")
+            }
+        } else {
+            CharmHaptics.shared.heavy()
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/timelapse/start", body: ["interval_s": intervalS])
+            isTimelapseActive = true
+            recElapsedS = 0
+            recFrames = 0
+        }
+        await refreshStatusNow()
+    }
+
+    func toggleVoiceNote() async {
+        if isLectureRecording {
+            isLectureRecording = false
+            CharmHaptics.shared.medium()
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/lecture/stop", body: [:])
+            showToast("Voice note saved in Audio")
+        } else {
+            CharmHaptics.shared.medium()
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/lecture/start", body: ["title": "Quick Voice Note"])
+            isLectureRecording = true
+            showToast("Recording voice note…")
+        }
+        await refreshStatusNow()
+    }
+
+    // MARK: - Sentry Actions
+    func updateSentry(
+        enabled: Bool? = nil,
+        sensitivity: String? = nil,
+        zone: String? = nil,
+        cooldownS: Int? = nil,
+        chime: Bool? = nil,
+        showBoxes: Bool? = nil
+    ) {
+        var body: [String: Any] = [:]
+        if let enabled { sentryEnabled = enabled; body["enabled"] = enabled }
+        if let sensitivity { sentrySensitivity = sensitivity; body["sensitivity"] = sensitivity }
+        if let zone { sentryZone = zone; body["zone"] = zone }
+        if let cooldownS { sentryCooldownS = cooldownS; body["cooldown_s"] = cooldownS }
+        if let chime { sentryChime = chime; body["chime"] = chime }
+        if let showBoxes { sentryShowBoxes = showBoxes; body["show_boxes"] = showBoxes }
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/sentry", body: body)
+            await refreshStatusNow()
+        }
+    }
+
+    func clearSentryEvents() {
+        sentryDetections = 0
+        sentryEvents = []
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/sentry/clear", body: [:])
+        }
+    }
+
+    func testSentryAlarm() {
+        Task {
+            _ = await CharmStudioRouter.shared.handleWatchCommand(["cmd": "sentry_alarm"])
+        }
+    }
+
+    // MARK: - Intercom Actions
+    func startIntercom() async -> Bool {
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/intercom/start", body: [:])
+        if let ic = res["intercom"] as? [String: Any] {
+            intercomActive = (ic["active"] as? Bool) ?? true
+            intercomRinging = false
+            return intercomActive
+        }
+        if let detail = res["detail"] as? String {
+            showToast(detail)
+        }
+        return false
+    }
+
+    func stopIntercom() async {
+        intercomActive = false
+        intercomTalking = false
+        intercomRinging = false
+        _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/intercom/stop", body: [:])
+    }
+
+    func setIntercomTalking(_ talking: Bool) {
+        guard intercomTalking != talking else { return }
+        intercomTalking = talking
+        IntercomAudioEngine.shared.setTalking(talking)
+    }
+
+    func ringIntercomDoorbell() async {
+        CharmHaptics.shared.medium()
+        _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/intercom/ring", body: [:])
+        showToast("Doorbell chime sent")
+    }
+
+    func setIntercomButtonMode(_ doorbellMode: Bool) {
+        intercomButtonMode = doorbellMode
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(
+                path: "/api/intercom/config",
+                body: ["button_mode": doorbellMode]
+            )
+        }
+    }
+
+    // MARK: - Music & Stage Actions
+    func prepareTrackForStage(trackId: String?) {
+        refreshLibraryFromVault()
+        let activeId = (trackId?.isEmpty == false ? trackId! : nil) ?? (!spkTrackId.isEmpty ? spkTrackId : tracks.first?.id)
+        guard let tid = activeId, !tid.isEmpty else { return }
+        if tid != spkTrackId {
+            if let meta = tracks.first(where: { $0.id == tid }) {
+                spkTrackId = meta.id
+                spkTitle = meta.name
+                spkArtist = meta.artist
+                spkDurationS = meta.durationS
+            }
+        }
+        loadCover(for: tid)
+        Task { await loadLyrics(for: tid) }
+    }
+
+    func playTrack(_ tid: String) async {
+        refreshLibraryFromVault()
+        if let tr = tracks.first(where: { $0.id == tid }) {
+            spkTrackId = tr.id
+            spkTitle = tr.name
+            spkArtist = tr.artist
+            spkDurationS = tr.durationS
+            spkElapsedS = 0
+            spkElapsedStamp = CACurrentMediaTime()
+            spkLoaded = true
+            spkPlaying = true
+            spkPaused = false
+            loadCover(for: tid)
+            Task { await loadLyrics(for: tid) }
+        }
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(
+            path: "/api/music/play",
+            body: ["track_id": tid, "target": spkOutputTarget, "volume": spkVolume]
+        )
+        if let spk = res["speaker"] as? [String: Any] {
+            applySpeakerPayload(spk)
+        } else if let detail = res["detail"] as? String {
+            spkPlaying = false
+            showToast(detail)
+        }
+    }
+
+    func togglePlayPause() async {
+        if !spkLoaded {
+            let tid = !spkTrackId.isEmpty ? spkTrackId : (tracks.first?.id ?? "")
+            guard !tid.isEmpty else { return }
+            await playTrack(tid)
+            return
+        }
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/pause", body: [:])
+        if let spk = res["speaker"] as? [String: Any] {
+            applySpeakerPayload(spk)
+        }
+    }
+
+    func stepTrack(delta: Int) async {
+        refreshLibraryFromVault()
+        guard !tracks.isEmpty else { return }
+        let curIdx = tracks.firstIndex(where: { $0.id == spkTrackId }) ?? 0
+        let nextIdx: Int
+        if shuffleEnabled && tracks.count > 1 {
+            var candidate = Int.random(in: 0..<tracks.count)
+            if candidate == curIdx { candidate = (curIdx + 1) % tracks.count }
+            nextIdx = candidate
+        } else {
+            nextIdx = (curIdx + delta + tracks.count) % tracks.count
+        }
+        await playTrack(tracks[nextIdx].id)
+    }
+
+    func seek(to seconds: Double) async {
+        let clamped = spkDurationS > 0.2 ? max(0, min(spkDurationS - 0.2, seconds)) : max(0, seconds)
+        spkElapsedS = clamped
+        spkElapsedStamp = CACurrentMediaTime()
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/seek", body: ["pos_s": clamped])
+        if let spk = res["speaker"] as? [String: Any] {
+            applySpeakerPayload(spk)
+        }
+    }
+
+    func setVolumeDragging(_ dragging: Bool) {
+        isDraggingVolume = dragging
+    }
+
+    func setVolume(_ vol: Int) {
+        let clamped = max(0, min(100, vol))
+        spkVolume = clamped
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/volume", body: ["volume": clamped])
+        }
+    }
+
+    func setOutputTarget(_ target: String) async {
+        let wasPlaying = spkPlaying
+        let curId = spkTrackId
+        spkOutputTarget = target
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/output", body: ["target": target])
+        if let spk = res["speaker"] as? [String: Any] {
+            applySpeakerPayload(spk)
+        }
+        if wasPlaying && !curId.isEmpty {
+            await playTrack(curId)
+        }
+    }
+
+    func nudgeLyricsOffset(delta: Double) {
+        guard !spkTrackId.isEmpty else { return }
+        let next = ((lyricsOffsetS + delta) * 10.0).rounded() / 10.0
+        lyricsOffsetS = max(-15.0, min(15.0, next))
+        let tid = spkTrackId
+        Task {
+            _ = PhoneMusicVault.shared.updateLyricsOffset(tid: tid, offsetS: self.lyricsOffsetS)
+        }
+    }
+
+    func loadLyrics(for tid: String, force: Bool = false) async {
+        guard !tid.isEmpty else { return }
+        if !force && tid == lastLoadedLyricsId && (lyricsFound || !lyricsLines.isEmpty) { return }
+        lastLoadedLyricsId = tid
+        lyricsLoading = true
+        let lyr = await PhoneMusicVault.shared.fetchLyrics(tid: tid)
+        guard tid == spkTrackId || spkTrackId.isEmpty else { return }
+        lyricsLoading = false
+        lyricsFound = (lyr["found"] as? Bool) ?? false
+        lyricsSynced = (lyr["synced"] as? Bool) ?? false
+        lyricsIsQuran = (lyr["is_quran"] as? Bool) ?? false
+        lyricsOffsetS = (lyr["offset_s"] as? Double) ?? 0.0
+        lyricsPlain = (lyr["plain"] as? String) ?? ""
+        let rawLines = (lyr["lines"] as? [[String: Any]]) ?? []
+        lyricsLines = rawLines.enumerated().map { idx, row in
+            NativeLyricLine(
+                id: idx,
+                time: (row["t"] as? Double) ?? Double((row["t"] as? Int) ?? 0),
+                text: (row["text"] as? String) ?? "",
+                translation: (row["translation"] as? String) ?? "",
+                verseKey: (row["verse_key"] as? String) ?? ""
+            )
+        }
+    }
+
+    func setEspHost(_ host: String) {
+        espHost = CharmAPIClient.normalizeBase(host)
+        CharmStudioRouter.shared.setEspHost(espHost)
+        showToast("Updated puck address")
+    }
+
+    func setChime(_ on: Bool) {
+        chimeOn = on
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/hardware/command", body: ["cmd": "CHIME \(on ? 1 : 0)"])
+        }
+    }
+
+    func refreshStatusNow() async {
+        let snap = CharmStudioRouter.shared.currentStatusSnapshot()
+        applyStatusSnapshot(snap)
+    }
+
+    // MARK: - Cover & Dynamic Ambient Palette Sampler
+    private func loadCover(for tid: String) {
+        lastLoadedCoverId = tid
+        if let data = PhoneMusicVault.shared.coverData(tid: tid), let img = UIImage(data: data) {
+            spkCoverImage = img
+            coverPalette = Self.extractPalette(from: img)
+        } else {
+            spkCoverImage = nil
+            coverPalette = [
+                Color(red: 0.16, green: 0.25, blue: 0.52),
+                Color(red: 0.08, green: 0.12, blue: 0.26),
+                Color(red: 0.36, green: 0.16, blue: 0.44)
+            ]
+        }
+    }
+
+    private static func extractPalette(from image: UIImage) -> [Color] {
+        guard let cg = image.cgImage else {
+            return [.indigo, .blue, .purple]
+        }
+        let w = 6
+        let h = 6
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return [.indigo, .blue, .purple]
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        func sample(_ x: Int, _ y: Int) -> Color {
+            let idx = (y * w + x) * 4
+            let r = Double(pixels[idx]) / 255.0
+            let g = Double(pixels[idx + 1]) / 255.0
+            let b = Double(pixels[idx + 2]) / 255.0
+            // Lift overly dark album covers slightly so Liquid Glass always has rich color to refract
+            let boost = (r + g + b) < 0.35 ? 0.14 : 0.0
+            return Color(red: min(1, r + boost), green: min(1, g + boost), blue: min(1, b + boost))
+        }
+        return [sample(1, 1), sample(4, 2), sample(2, 4)]
+    }
+}

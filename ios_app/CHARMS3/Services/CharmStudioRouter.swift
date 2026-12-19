@@ -36,6 +36,9 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var lastStreamKickDate: Date = .distantPast
     private var captureInFlight: Bool = false
     private var activeStreamViewers: Int = 0
+    private var nativeCameraActive: Bool = false
+    private var nativeRawMode: Bool = false
+    private var nativeDemoTask: Task<Void, Never>?
     private var frameSeq: UInt64 = 0
     private var histTick: Int = 0
     private var mjpegRunning: Bool = false
@@ -101,18 +104,116 @@ final class CharmStudioRouter: @unchecked Sendable {
 
     func resumeStreamFromForeground() {
         lock.lock()
-        let needsCam = activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive
+        let needsCam = activeStreamViewers > 0 || nativeCameraActive || sentryEnabled || videoActive || timelapseActive
         lock.unlock()
         if needsCam {
             ensureMjpegRunning()
         }
+        updateNativeDemoLoop()
+    }
+
+    func setNativeCameraActive(_ active: Bool) {
+        lock.lock()
+        let changed = (nativeCameraActive != active)
+        nativeCameraActive = active
+        let cachedImg = nativeRawMode ? latestRawFrame : nil
+        let cachedJpg = latestRenderedJpeg ?? latestRawJpeg
+        let fps = fpsMeasured
+        lock.unlock()
+        if active {
+            ensureMjpegRunning()
+            if let img = cachedImg ?? (cachedJpg.flatMap { UIImage(data: $0) }) {
+                DispatchQueue.main.async {
+                    CharmNativeStore.shared.receiveLiveFrame(img, fps: fps)
+                }
+            }
+            if changed { pushStatusToNativeStore() }
+        } else {
+            scheduleStreamIdleCheck()
+        }
+        updateNativeDemoLoop()
+    }
+
+    func setNativeRawMode(_ raw: Bool) {
+        lock.lock()
+        nativeRawMode = raw
+        let rawImg = latestRawFrame
+        let curEdit = liveEdit
+        let fps = fpsMeasured
+        lock.unlock()
+        if let rawImg {
+            renderQueue.async {
+                let out = raw ? rawImg : PhonePhotoVault.shared.renderImage(rawImg, edit: curEdit)
+                DispatchQueue.main.async {
+                    CharmNativeStore.shared.receiveLiveFrame(out, fps: fps)
+                }
+            }
+        }
+    }
+
+    private func updateNativeDemoLoop() {
+        lock.lock()
+        let shouldRun = nativeCameraActive && demoOn && !espConnected
+        let existing = nativeDemoTask
+        if !shouldRun {
+            nativeDemoTask = nil
+        }
+        lock.unlock()
+        if !shouldRun {
+            existing?.cancel()
+            return
+        }
+        if existing != nil { return }
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                self.lock.lock()
+                let keep = self.nativeCameraActive && self.demoOn && !self.espConnected
+                let curEdit = self.liveEdit
+                let raw = self.nativeRawMode
+                self.lock.unlock()
+                if !keep { break }
+                let demoImg = PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate * 1.4)
+                let outImg = raw ? demoImg : PhonePhotoVault.shared.renderImage(demoImg, edit: curEdit)
+                await MainActor.run {
+                    CharmNativeStore.shared.receiveLiveFrame(outImg, fps: 20.0)
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            self?.lock.lock()
+            self?.nativeDemoTask = nil
+            self?.lock.unlock()
+        }
+        lock.lock()
+        nativeDemoTask = task
+        lock.unlock()
+    }
+
+    func currentStatusSnapshot() -> [String: Any] {
+        buildStatusPayload()
+    }
+
+    func pushStatusToNativeStore() {
+        let snap = buildStatusPayload()
+        DispatchQueue.main.async {
+            CharmNativeStore.shared.applyStatusSnapshot(snap)
+        }
+    }
+
+    func invokeNativeAPI(method: String = "POST", path: String, body: [String: Any] = [:]) async -> [String: Any] {
+        let resp = await invokeLocalJSON(method: method, path: path, body: body)
+        pushStatusToNativeStore()
+        if let obj = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any] {
+            return obj
+        }
+        return [:]
     }
 
     func setEspHost(_ raw: String) {
         let norm = CharmAPIClient.normalizeBase(raw)
         lock.lock()
         espHost = norm
-        let needsCam = activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive
+        let needsCam = activeStreamViewers > 0 || nativeCameraActive || sentryEnabled || videoActive || timelapseActive
         lock.unlock()
         UserDefaults.standard.set(norm, forKey: "charm_host_url")
         Task { await api.setBaseURL(norm) }
@@ -135,7 +236,7 @@ final class CharmStudioRouter: @unchecked Sendable {
     private func scheduleStreamIdleCheck() {
         lock.lock()
         streamIdleWork?.cancel()
-        if activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive {
+        if activeStreamViewers > 0 || nativeCameraActive || sentryEnabled || videoActive || timelapseActive {
             streamIdleWork = nil
             lock.unlock()
             return
@@ -143,7 +244,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let stillIdle = self.activeStreamViewers == 0 && !self.sentryEnabled && !self.videoActive && !self.timelapseActive
+            let stillIdle = self.activeStreamViewers == 0 && !self.nativeCameraActive && !self.sentryEnabled && !self.videoActive && !self.timelapseActive
             let client = stillIdle ? self.mjpegClient : nil
             if stillIdle {
                 self.mjpegClient = nil
@@ -206,6 +307,8 @@ final class CharmStudioRouter: @unchecked Sendable {
                     }
                 }
                 WatchBridgeManager.shared.pushStateThrottled()
+                pushStatusToNativeStore()
+                updateNativeDemoLoop()
                 return
             }
         } catch {}
@@ -216,14 +319,16 @@ final class CharmStudioRouter: @unchecked Sendable {
         }
         lock.unlock()
         WatchBridgeManager.shared.pushStateThrottled()
+        pushStatusToNativeStore()
+        updateNativeDemoLoop()
     }
 
     private func startMjpegIntake() {
         lock.lock()
         let oldClient = mjpegClient
         let client = MJPEGStreamClient(
-            onFrame: { [weak self] img, rawJpeg in
-                self?.ingestLiveFrame(img, rawJpeg: rawJpeg)
+            onFrame: { [weak self] img, rawJpeg, rollingFps in
+                self?.ingestLiveFrame(img, rawJpeg: rawJpeg, rollingFps: rollingFps)
             },
             onError: { _ in }
         )
@@ -238,21 +343,26 @@ final class CharmStudioRouter: @unchecked Sendable {
         }
     }
 
-    private func ingestLiveFrame(_ img: UIImage, rawJpeg: Data) {
+    private func ingestLiveFrame(_ img: UIImage, rawJpeg: Data, rollingFps: Double) {
         let now = Date()
         lock.lock()
         let dt = now.timeIntervalSince(lastFrameDate)
         lastFrameDate = now
-        if dt > 0.01 && dt < 2.0 {
+        if rollingFps > 0.1 {
+            fpsMeasured = fpsMeasured <= 0.1 ? rollingFps : (fpsMeasured * 0.65 + rollingFps * 0.35)
+        } else if dt > 0.01 && dt < 2.0 {
             let inst = 1.0 / dt
             fpsMeasured = fpsMeasured <= 0.1 ? inst : (fpsMeasured * 0.8 + inst * 0.2)
         }
+        let currentFps = fpsMeasured
         latestRawFrame = img
         latestRawJpeg = rawJpeg
         frameSeq &+= 1
         histTick += 1
         let doHist = (histTick % 3 == 0)
         let viewers = activeStreamViewers
+        let nativeOn = nativeCameraActive
+        let rawMode = nativeRawMode
         let curEdit = liveEdit
         let sOn = sentryEnabled
         let vRec = videoActive
@@ -274,8 +384,8 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
         }
 
-        // Non-blocking Metal GPU Viewfinder ISP on dedicated queue (latest-frame-wins so MJPEG hits full 24-27 fps!)
-        if viewers > 0 {
+        // Non-blocking Metal GPU Viewfinder ISP on dedicated queue (latest-frame-wins so live preview hits full 24-27 fps!)
+        if viewers > 0 || nativeOn {
             lock.lock()
             let busy = isRenderingFrame
             if !busy { isRenderingFrame = true }
@@ -283,12 +393,25 @@ final class CharmStudioRouter: @unchecked Sendable {
             if !busy {
                 renderQueue.async { [weak self] in
                     guard let self else { return }
-                    let styled = PhonePhotoVault.shared.renderImage(img, edit: curEdit)
-                    let styledJpeg = styled.jpegData(compressionQuality: vRec ? 0.72 : 0.80) ?? rawJpeg
-                    let hist = (!vRec && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
+                    let needStyled = viewers > 0 || !rawMode
+                    let styled = needStyled ? PhonePhotoVault.shared.renderImage(img, edit: curEdit) : img
+                    let nativeDisplay = rawMode ? img : styled
+
+                    if nativeOn {
+                        DispatchQueue.main.async {
+                            CharmNativeStore.shared.receiveLiveFrame(nativeDisplay, fps: currentFps)
+                        }
+                    }
+
+                    var styledJpeg: Data? = nil
+                    var hist: [String: Any]? = nil
+                    if viewers > 0 {
+                        styledJpeg = styled.jpegData(compressionQuality: vRec ? 0.72 : 0.80) ?? rawJpeg
+                        hist = (!vRec && doHist) ? PhonePhotoVault.shared.computeHistogram(for: styled) : nil
+                    }
 
                     self.lock.lock()
-                    self.latestRenderedJpeg = styledJpeg
+                    if let styledJpeg { self.latestRenderedJpeg = styledJpeg }
                     if let hist { self.latestHist = hist }
                     self.isRenderingFrame = false
                     self.lock.unlock()
@@ -361,7 +484,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         defer {
             lock.lock()
             captureInFlight = false
-            let needsKick = activeStreamViewers > 0 && espConnected && Date().timeIntervalSince(lastFrameDate) > 1.2
+            let needsKick = (activeStreamViewers > 0 || nativeCameraActive) && espConnected && Date().timeIntervalSince(lastFrameDate) > 1.2
             lock.unlock()
             if needsKick {
                 startMjpegIntake()
@@ -510,6 +633,8 @@ final class CharmStudioRouter: @unchecked Sendable {
         if path == "/api/demo" && method == "POST" {
             let on = (jsonBody["on"] as? Bool) ?? false
             lock.lock(); demoOn = on; lock.unlock()
+            updateNativeDemoLoop()
+            pushStatusToNativeStore()
             return .json(["demo": on])
         }
         if path == "/api/hardware/release" {
@@ -1214,7 +1339,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             IntercomAudioEngine.shared.stop()
             lock.lock()
             let host = espHost
-            let shouldResumeCam = activeStreamViewers > 0 || sentryEnabled || videoActive || timelapseActive
+            let shouldResumeCam = activeStreamViewers > 0 || nativeCameraActive || sentryEnabled || videoActive || timelapseActive
             lock.unlock()
             if let url = URL(string: "\(host)/api/intercom/stop") {
                 var r = URLRequest(url: url, timeoutInterval: 3.0)
@@ -1301,7 +1426,7 @@ final class CharmStudioRouter: @unchecked Sendable {
         let hudZ = hudZebra
         lock.unlock()
 
-        let tel: [String: Any] = (es["telemetry"] as? [String: Any]) ?? [
+        var tel: [String: Any] = (es["telemetry"] as? [String: Any]) ?? [
             "cam_ready": conn || isDemo,
             "sensor": (es["sensor"] as? String) ?? "OV3660",
             "fps": (fps * 10).rounded() / 10,
@@ -1314,6 +1439,10 @@ final class CharmStudioRouter: @unchecked Sendable {
             "preview_res": "vga",
             "hero_res": "qxga"
         ]
+        // Always report the phone's honest received stream FPS so header & viewfinder match reality!
+        if fps > 0.1 {
+            tel["fps"] = (fps * 10).rounded() / 10
+        }
 
         let capMb = PhonePhotoVault.shared.totalUsedMB()
         let lecMb = PhoneLectureVault.shared.totalUsedMB()

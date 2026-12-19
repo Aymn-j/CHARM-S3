@@ -9,6 +9,9 @@ interface WebKitWindow extends Window {
       charmChrome?: {
         postMessage: (payload: Record<string, unknown>) => void;
       };
+      charmNative?: {
+        postMessage: (payload: Record<string, unknown>) => void;
+      };
     };
   };
 }
@@ -17,6 +20,20 @@ export function isNativeIosWebView(): boolean {
   try {
     const w = window as unknown as WebKitWindow;
     return Boolean(w.webkit?.messageHandlers?.charmChrome);
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeModal(payload: Record<string, unknown>): boolean {
+  try {
+    const w = window as unknown as WebKitWindow;
+    const handler = w.webkit?.messageHandlers?.charmNative;
+    if (handler) {
+      handler.postMessage(payload);
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

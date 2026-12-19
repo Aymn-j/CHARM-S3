@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BarChart2, Columns, Download, Focus, Grid, Image as ImageIcon, Mic, Play, RotateCw, Smartphone, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
+import { isNativeIosWebView, openNativeModal, triggerHaptic } from "../lib/haptics";
 import { processRawFileOnDevice } from "../lib/phoneIsp";
 import type { AiQuality, AspectRatio, EditParams, FrameStyle, PhotoItem } from "../lib/types";
 import { ApplePhotosVideoPlayer } from "./ApplePhotosVideoPlayer";
@@ -448,12 +449,39 @@ export function DarkroomTab({
                   }
                 />
                 {(selectedPhoto.mode === "video" || selectedPhoto.mode === "timelapse") && !showOrig && !compareSplit && (
-                  <ApplePhotosVideoPlayer
-                    key={`${selectedPhoto.id}_${imgVer}`}
-                    src={api.fileUrl(selectedPhoto.id, "live_mp4", imgVer)}
-                    poster={api.fileUrl(selectedPhoto.id, "rendered", imgVer)}
-                    loop={selectedPhoto.mode === "timelapse"}
-                  />
+                  isNativeIosWebView() ? (
+                    <div
+                      onClick={() => {
+                        triggerHaptic("medium");
+                        openNativeModal({
+                          action: "openVideo",
+                          photoId: selectedPhoto.id,
+                          loop: selectedPhoto.mode === "timelapse",
+                        });
+                      }}
+                      className="relative w-full h-full flex items-center justify-center bg-black cursor-pointer select-none"
+                    >
+                      <img
+                        src={api.fileUrl(selectedPhoto.id, "rendered", imgVer)}
+                        alt={selectedPhoto.id}
+                        className="w-full h-full object-contain opacity-92"
+                      />
+                      <button
+                        type="button"
+                        className="absolute flex items-center gap-2.5 px-6 h-14 rounded-full bg-white/16 backdrop-blur-2xl border border-white/35 text-white font-semibold text-base shadow-[0_12px_36px_rgba(0,0,0,0.55)] active:scale-95 transition-transform"
+                      >
+                        <Play size={22} className="fill-white" />
+                        <span>{selectedPhoto.mode === "timelapse" ? "Play Timelapse" : "Play Video"}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <ApplePhotosVideoPlayer
+                      key={`${selectedPhoto.id}_${imgVer}`}
+                      src={api.fileUrl(selectedPhoto.id, "live_mp4", imgVer)}
+                      poster={api.fileUrl(selectedPhoto.id, "rendered", imgVer)}
+                      loop={selectedPhoto.mode === "timelapse"}
+                    />
+                  )
                 )}
                 {compareSplit && !showOrig && !(playingLive && selectedPhoto.has_live) && (
                   <>
