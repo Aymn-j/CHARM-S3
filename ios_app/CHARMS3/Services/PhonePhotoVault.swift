@@ -437,7 +437,7 @@ final class PhonePhotoVault: @unchecked Sendable {
         let undistortVal = num(edit["undistort"])
         if undistortVal > 2 {
             let ext = current.extent
-            let center = CIVector(x: ext.midX, y: ext.midY)
+            let center = CGPoint(x: ext.midX, y: ext.midY)
             // Negative CIBumpDistortion scale pulls bowed edges inward for natural portrait proportions
             let bd = CIFilter.bumpDistortion()
             bd.inputImage = current
