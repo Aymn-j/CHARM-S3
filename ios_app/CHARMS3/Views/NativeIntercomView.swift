@@ -219,48 +219,68 @@ struct NativeIntercomView: View {
 
     // MARK: - Active Call Controls (Push-to-Talk + Hands-Free + Ring + End)
     private var activeCallControls: some View {
-        CharmGlassContainer(spacing: 18) {
-            VStack(spacing: 22) {
-                // Hero Hold-to-Talk Liquid Glass Orb Button
-                ZStack {
-                    VStack(spacing: 6) {
-                        Image(systemName: store.intercomTalking ? "mic.fill" : "mic")
-                            .font(.system(size: 32, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text(handsFreeLocked ? "Speaking" : (isHoldingTalk ? "Speaking" : "Hold to Talk"))
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.92))
-                    }
+        let talkActive = store.intercomTalking
+        let talkFill = Color(red: 0.20, green: 0.56, blue: 1.0)
+        return VStack(spacing: 22) {
+            // Hero Hold-to-Talk Liquid Glass Orb Button (fixed centered geometry so icon NEVER jumps on iOS 26!)
+            ZStack {
+                // Static outer glass disk (no dynamic tint mutation inside GlassEffectContainer!)
+                Circle()
+                    .fill(.clear)
                     .frame(width: 118, height: 118)
-                    .charmCircleGlass(
-                        tint: store.intercomTalking ? Color(red: 0.22, green: 0.58, blue: 1.0).opacity(0.65) : .white.opacity(0.08),
-                        interactive: true
-                    )
-                    .scaleEffect(store.intercomTalking ? 1.07 : 1.0)
-                    .animation(.spring(duration: 0.24, bounce: 0.3), value: store.intercomTalking)
-                }
-                .contentShape(Circle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            guard !handsFreeLocked else { return }
-                            if !isHoldingTalk {
-                                isHoldingTalk = true
-                                CharmHaptics.shared.medium()
-                                store.setIntercomTalking(true)
-                            }
-                        }
-                        .onEnded { _ in
-                            guard !handsFreeLocked else { return }
-                            if isHoldingTalk {
-                                isHoldingTalk = false
-                                CharmHaptics.shared.light()
-                                store.setIntercomTalking(false)
-                            }
-                        }
-                )
+                    .charmCircleGlass(interactive: true)
 
-                // Secondary Row: Ring Chime | Hands-Free Lock | End Call
+                // Smooth animated glow fill overlay decoupled from Liquid Glass layout pass
+                Circle()
+                    .fill(talkActive ? talkFill.opacity(0.68) : Color.white.opacity(0.06))
+                    .frame(width: 118, height: 118)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(talkActive ? Color.white.opacity(0.42) : Color.white.opacity(0.14), lineWidth: talkActive ? 1.5 : 0.75)
+                    }
+                    .animation(.easeInOut(duration: 0.20), value: talkActive)
+
+                // Strictly centered icon + caption with fixed frames
+                VStack(spacing: 6) {
+                    Image(systemName: talkActive ? "mic.fill" : "mic")
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40, alignment: .center)
+                    Text(handsFreeLocked ? "Speaking" : (isHoldingTalk ? "Speaking" : "Hold to Talk"))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(1)
+                        .frame(width: 96, height: 16, alignment: .center)
+                }
+                .frame(width: 118, height: 118, alignment: .center)
+                .allowsHitTesting(false)
+            }
+            .frame(width: 118, height: 118)
+            .scaleEffect(talkActive ? 1.05 : 1.0)
+            .animation(.spring(duration: 0.22, bounce: 0.26), value: talkActive)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard !handsFreeLocked else { return }
+                        if !isHoldingTalk {
+                            isHoldingTalk = true
+                            CharmHaptics.shared.medium()
+                            store.setIntercomTalking(true)
+                        }
+                    }
+                    .onEnded { _ in
+                        guard !handsFreeLocked else { return }
+                        if isHoldingTalk {
+                            isHoldingTalk = false
+                            CharmHaptics.shared.light()
+                            store.setIntercomTalking(false)
+                        }
+                    }
+            )
+
+            // Secondary Row: Ring Chime | End Call | Hands-Free Lock
+            CharmGlassContainer(spacing: 24) {
                 HStack(spacing: 28) {
                     // Ring Puck Chime
                     VStack(spacing: 6) {
@@ -297,7 +317,7 @@ struct NativeIntercomView: View {
                             .foregroundStyle(.white.opacity(0.75))
                     }
 
-                    // Hands-Free Talk Lock
+                    // Hands-Free Talk Lock (static glass + decoupled tint overlay so no jump!)
                     VStack(spacing: 6) {
                         Button {
                             CharmHaptics.shared.medium()
@@ -305,14 +325,21 @@ struct NativeIntercomView: View {
                             isHoldingTalk = false
                             store.setIntercomTalking(handsFreeLocked)
                         } label: {
-                            Image(systemName: handsFreeLocked ? "lock.fill" : "lock.open")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(handsFreeLocked ? .white : .white.opacity(0.9))
-                                .frame(width: 60, height: 60)
-                                .charmCircleGlass(
-                                    tint: handsFreeLocked ? Color.blue.opacity(0.65) : nil,
-                                    interactive: true
-                                )
+                            ZStack {
+                                Circle()
+                                    .fill(.clear)
+                                    .frame(width: 60, height: 60)
+                                    .charmCircleGlass(interactive: true)
+                                Circle()
+                                    .fill(handsFreeLocked ? Color.blue.opacity(0.62) : Color.clear)
+                                    .frame(width: 60, height: 60)
+                                    .animation(.easeInOut(duration: 0.18), value: handsFreeLocked)
+                                Image(systemName: handsFreeLocked ? "lock.fill" : "lock.open")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 28, height: 28, alignment: .center)
+                            }
+                            .frame(width: 60, height: 60)
                         }
                         .buttonStyle(CharmInteractiveButtonStyle())
                         Text(handsFreeLocked ? "Locked" : "Hands-Free")

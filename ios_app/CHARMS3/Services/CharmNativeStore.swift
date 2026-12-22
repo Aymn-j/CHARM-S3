@@ -89,6 +89,8 @@ final class CharmNativeStore: ObservableObject {
     @Published var rawViewfinder: Bool = false
     @Published var activePreset: String = "pixel_hdr"
     @Published var liveExposure: Double = 0.0
+    @Published var zoomFactor: Double = 1.0
+    @Published var undistortAmount: Double = 45.0
     @Published var isCapturing: Bool = false
     @Published var isVideoRecording: Bool = false
     @Published var isTimelapseActive: Bool = false
@@ -222,6 +224,12 @@ final class CharmNativeStore: ObservableObject {
                 liveExposure = ev
             } else if let evI = le["exposure"] as? Int {
                 liveExposure = Double(evI)
+            }
+            if let z = (le["zoom"] as? NSNumber)?.doubleValue {
+                zoomFactor = max(1.0, min(4.0, z))
+            }
+            if let u = (le["undistort"] as? NSNumber)?.doubleValue {
+                undistortAmount = max(0.0, min(100.0, u))
             }
         }
 
@@ -448,6 +456,25 @@ final class CharmNativeStore: ObservableObject {
         liveExposure = clamped
         Task {
             _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: ["exposure": Int(clamped.rounded())])
+        }
+    }
+
+    func setZoom(_ z: Double, persist: Bool = true) {
+        let clamped = max(1.0, min(4.0, z))
+        zoomFactor = clamped
+        CharmStudioRouter.shared.setNativeZoom(clamped)
+        if persist {
+            Task {
+                _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: ["zoom": (clamped * 100.0).rounded() / 100.0])
+            }
+        }
+    }
+
+    func setUndistort(_ amount: Double) {
+        let clamped = max(0.0, min(100.0, amount))
+        undistortAmount = clamped
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: ["undistort": Int(clamped.rounded())])
         }
     }
 

@@ -152,6 +152,25 @@ final class CharmStudioRouter: @unchecked Sendable {
         }
     }
 
+    func setNativeZoom(_ zoom: Double) {
+        let clamped = max(1.0, min(4.0, zoom))
+        lock.lock()
+        liveEdit["zoom"] = clamped
+        let rawImg = latestRawFrame
+        let curEdit = liveEdit
+        let raw = nativeRawMode
+        let fps = fpsMeasured
+        lock.unlock()
+        if let rawImg, !raw {
+            renderQueue.async {
+                let out = PhonePhotoVault.shared.renderImage(rawImg, edit: curEdit)
+                DispatchQueue.main.async {
+                    CharmNativeStore.shared.receiveLiveFrame(out, fps: fps)
+                }
+            }
+        }
+    }
+
     private func updateNativeDemoLoop() {
         lock.lock()
         let shouldRun = nativeCameraActive && demoOn && !espConnected
@@ -492,10 +511,17 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
         }
         if !isDemo {
-            if let (data, _) = try? await api.capturePhoto(saveToFlash: false), data.count > 1024 {
-                return data
+            // Auto-validate captured frame against OV3660 green vertical stripes & rainbow MCU blocks; retry cleanly once!
+            for _ in 0..<2 {
+                if let (data, _) = try? await api.capturePhoto(saveToFlash: false),
+                   data.count > 1024,
+                   !PhonePhotoVault.isCorruptedCapture(jpegData: data) {
+                    return data
+                }
+                try? await Task.sleep(nanoseconds: 120_000_000)
             }
         }
+        if let fb = fallback, !PhonePhotoVault.isCorruptedCapture(jpegData: fb) { return fb }
         if let fb = fallback { return fb }
         return PhonePhotoVault.shared.makeDemoFrame(phase: Date().timeIntervalSinceReferenceDate).jpegData(compressionQuality: 0.90)
     }
@@ -1928,7 +1954,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             if let surah = msg["surah"] as? Int {
                 _ = await invokeLocalJSON(path: "/api/quran/import", body: ["surah": surah, "reciter": "alafasy"])
             } else if let radio = msg["radio"] as? String, radio == "makkah" {
-                _ = await invokeLocalJSON(path: "/api/radio/play", body: ["station_id": "makkah_live", "name": "Makkah Live"])
+                _ = await invokeLocalJSON(path: "/api/radio/play", body: ["station_id": "makkah", "name": "Makkah Live"])
             }
 
         case "lecture_toggle":

@@ -306,23 +306,173 @@ final class PhonePhotoVault: @unchecked Sendable {
         return records.count < before
     }
 
+    /// Fast pixel corruption detector catching OV3660 green vertical stripe desync
+    /// and bottom-half rainbow/pastel JPEG MCU block overruns before a bad photo is ever saved!
+    static func isCorruptedCapture(jpegData: Data) -> Bool {
+        guard jpegData.count >= 4096 else { return true }
+        guard jpegData[0] == 0xFF, jpegData[1] == 0xD8 else { return true }
+        // Trim up to 16 trailing DMA zero bytes
+        var endIdx = jpegData.count
+        let minEnd = max(4, endIdx - 16)
+        while endIdx > minEnd && jpegData[endIdx - 1] == 0x00 { endIdx -= 1 }
+        guard endIdx >= 4 && jpegData[endIdx - 2] == 0xFF && jpegData[endIdx - 1] == 0xD9 else {
+            return true
+        }
+        guard let img = UIImage(data: jpegData), let cg = img.cgImage else { return true }
+        let w = 64
+        let h = 48
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: w * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Check 1: Green vertical stripe dominance (OV3660 DVP/Bayer clock desync)
+        var greenDom = 0
+        var stripeTransitions = 0
+        let totalPx = w * h
+        for y in 0..<h {
+            var prevG = Int(pixels[(y * w) * 4 + 1])
+            for x in 0..<w {
+                let idx = (y * w + x) * 4
+                let r = Int(pixels[idx])
+                let g = Int(pixels[idx + 1])
+                let b = Int(pixels[idx + 2])
+                if g > r + 28 && g > b + 28 && g > 50 {
+                    greenDom += 1
+                }
+                if x > 0 && abs(g - prevG) > 38 {
+                    stripeTransitions += 1
+                }
+                prevG = g
+            }
+        }
+        if Double(greenDom) / Double(totalPx) > 0.58 && Double(stripeTransitions) / Double(totalPx) > 0.25 {
+            return true
+        }
+
+        // Check 2: Bottom-half pastel/rainbow horizontal MCU banding (PSRAM FIFO overrun)
+        var bottomRowDelta = 0.0
+        var topRowDelta = 0.0
+        var bottomSat = 0.0
+        for y in 0..<h {
+            var rowDiff = 0.0
+            for x in 0..<(w - 1) {
+                let a = (y * w + x) * 4
+                let b = (y * w + x + 1) * 4
+                let d = abs(Int(pixels[a]) - Int(pixels[b])) +
+                        abs(Int(pixels[a + 1]) - Int(pixels[b + 1])) +
+                        abs(Int(pixels[a + 2]) - Int(pixels[b + 2]))
+                rowDiff += Double(d)
+                if y >= h / 2 {
+                    let hi = max(Int(pixels[a]), max(Int(pixels[a + 1]), Int(pixels[a + 2])))
+                    let lo = min(Int(pixels[a]), min(Int(pixels[a + 1]), Int(pixels[a + 2])))
+                    bottomSat += Double(hi - lo)
+                }
+            }
+            if y < h / 2 { topRowDelta += rowDiff }
+            else { bottomRowDelta += rowDiff }
+        }
+        let avgTop = topRowDelta / Double(max(1, (h / 2) * (w - 1)))
+        let avgBot = bottomRowDelta / Double(max(1, (h / 2) * (w - 1)))
+        let avgBotSat = bottomSat / Double(max(1, (h / 2) * (w - 1)))
+        // Also check top-vs-bottom flat color jump characteristic of truncated/corrupted JPEG strips
+        var bottomHighLuma = 0
+        for y in (h / 2)..<h {
+            for x in 0..<w {
+                let idx = (y * w + x) * 4
+                let lum = (Int(pixels[idx]) + Int(pixels[idx + 1]) + Int(pixels[idx + 2])) / 3
+                if lum > 175 { bottomHighLuma += 1 }
+            }
+        }
+        let botBrightFrac = Double(bottomHighLuma) / Double(max(1, (h / 2) * w))
+        if avgBot > 48 && avgBot > avgTop * 2.4 && avgBotSat > 42 {
+            return true
+        }
+        if botBrightFrac > 0.72 && avgBotSat > 52 && avgTop < 30 {
+            return true
+        }
+        return false
+    }
+
     // MARK: - Metal GPU CoreImage Full Studio ISP
     /// Builds the full CoreImage filter graph on Apple Metal GPU without materializing a CPU bitmap,
     /// allowing `NativeVideoRecorder` to render straight into a `32BGRA` `CVPixelBuffer` in < 1.5 ms!
     func renderCIImage(_ image: UIImage, edit: [String: Any]) -> CIImage? {
         guard var current = CIImage(image: image) else { return nil }
+        // Respect EXIF orientation so portrait images never rotate sideways
+        let exifOri: CGImagePropertyOrientation = {
+            switch image.imageOrientation {
+            case .down: return .down
+            case .left: return .left
+            case .right: return .right
+            case .upMirrored: return .upMirrored
+            case .downMirrored: return .downMirrored
+            case .leftMirrored: return .leftMirrored
+            case .rightMirrored: return .rightMirrored
+            default: return .up
+            }
+        }()
+        if exifOri != .up {
+            current = current.oriented(exifOri)
+        }
+        // Normalize origin to (0,0)
+        if current.extent.origin.x != 0 || current.extent.origin.y != 0 {
+            current = current.transformed(by: CGAffineTransform(translationX: -current.extent.minX, y: -current.extent.minY))
+        }
 
         // 1. Rotate
         let rot = (edit["rotate"] as? Int) ?? Int((edit["rotate"] as? Double) ?? 0)
         if rot == 90 { current = current.oriented(.right) }
         else if rot == 180 { current = current.oriented(.down) }
         else if rot == 270 { current = current.oriented(.left) }
+        if current.extent.origin.x != 0 || current.extent.origin.y != 0 {
+            current = current.transformed(by: CGAffineTransform(translationX: -current.extent.minX, y: -current.extent.minY))
+        }
 
-        // 2. Aspect crop
-        if let aspectStr = edit["aspect"] as? String, aspectStr != "4:3" {
+        // 1.5 Optional Gentle Anti-Fisheye (flattens 160° OV3660 wide-angle face stretching!)
+        let undistortVal = num(edit["undistort"])
+        if undistortVal > 2 {
+            let ext = current.extent
+            let center = CIVector(x: ext.midX, y: ext.midY)
+            // Negative CIBumpDistortion scale pulls bowed edges inward for natural portrait proportions
+            let bd = CIFilter.bumpDistortion()
+            bd.inputImage = current
+            bd.center = center
+            bd.radius = Float(hypot(ext.width, ext.height) * 0.56)
+            bd.scale = Float(-min(0.45, (undistortVal / 100.0) * 0.42))
+            if let out = bd.outputImage {
+                // Crop slightly inside to avoid curved border artifacts, then re-center at (0,0)
+                let trim = min(0.14, (undistortVal / 100.0) * 0.11)
+                let ix = ext.width * CGFloat(trim) * 0.5
+                let iy = ext.height * CGFloat(trim) * 0.5
+                let safeCrop = CGRect(x: ext.minX + ix, y: ext.minY + iy, width: ext.width - ix * 2, height: ext.height - iy * 2)
+                current = out.cropped(to: safeCrop)
+                current = current.transformed(by: CGAffineTransform(translationX: -safeCrop.minX, y: -safeCrop.minY))
+            }
+        }
+
+        // 1.7 Smooth Digital Zoom (1.0x - 4.0x center crop)
+        let zoomVal = max(1.0, min(4.0, (edit["zoom"] as? Double) ?? ((edit["zoom"] as? NSNumber)?.doubleValue ?? 1.0)))
+        if zoomVal > 1.01 {
+            let ext = current.extent
+            let zw = ext.width / CGFloat(zoomVal)
+            let zh = ext.height / CGFloat(zoomVal)
+            let zCrop = CGRect(x: ext.midX - zw * 0.5, y: ext.midY - zh * 0.5, width: zw, height: zh)
+            current = current.cropped(to: zCrop)
+            current = current.transformed(by: CGAffineTransform(translationX: -zCrop.minX, y: -zCrop.minY))
+        }
+
+        // 2. Aspect crop (swap ratio cleanly on 90°/270° rotation so portraits are NEVER crushed!)
+        if let aspectStr = edit["aspect"] as? String, aspectStr != "4:3" || rot == 90 || rot == 270 {
             let parts = aspectStr.split(separator: ":").compactMap { Double($0) }
             if parts.count == 2, parts[0] > 0, parts[1] > 0 {
-                let targetRatio = CGFloat(parts[0] / parts[1])
+                let rawRatio = parts[0] / parts[1]
+                let isQuarterTurn = (rot == 90 || rot == 270)
+                let targetRatio = CGFloat((isQuarterTurn && aspectStr == "4:3") ? (1.0 / rawRatio) : rawRatio)
                 let ext = current.extent
                 let curRatio = ext.width / max(1, ext.height)
                 var crop = ext
@@ -334,6 +484,7 @@ final class PhonePhotoVault: @unchecked Sendable {
                     crop = CGRect(x: ext.minX, y: ext.minY + (ext.height - nh) * 0.5, width: ext.width, height: nh)
                 }
                 current = current.cropped(to: crop)
+                current = current.transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
             }
         }
 
@@ -452,7 +603,9 @@ final class PhonePhotoVault: @unchecked Sendable {
         let padBot: CGFloat = frameStyle == "polaroid" ? baseW * 0.22 : (frameStyle == "film35" ? baseH * 0.08 : 0)
         let canvasSz = CGSize(width: baseW + padSide * 2, height: baseH + padTop + padBot)
 
-        let renderer = UIGraphicsImageRenderer(size: canvasSz)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: canvasSz, format: fmt)
         return renderer.image { ctx in
             if frameStyle == "polaroid" {
                 UIColor(white: 0.96, alpha: 1).setFill()
@@ -486,7 +639,9 @@ final class PhonePhotoVault: @unchecked Sendable {
         let h = img.size.height
         let scale = min(1.0, maxDim / max(w, h, 1))
         let sz = CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
-        let r = UIGraphicsImageRenderer(size: sz)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        let r = UIGraphicsImageRenderer(size: sz, format: fmt)
         return r.image { _ in img.draw(in: CGRect(origin: .zero, size: sz)) }
     }
 

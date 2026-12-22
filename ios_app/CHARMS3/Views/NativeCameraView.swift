@@ -33,6 +33,7 @@ struct NativeCameraView: View {
     @State private var showSentrySheet: Bool = false
     @State private var showSettingsSheet: Bool = false
     @State private var lapseIntervalS: Double = 2.0
+    @State private var pinchStartZoom: Double = 1.0
 
     @Namespace private var glassNS
     @Namespace private var opticNS
@@ -253,6 +254,26 @@ struct NativeCameraView: View {
                         }
                     }
                     .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+                    .overlay(alignment: .bottom) {
+                        // Apple Camera-style smooth Zoom Pill (1x · 1.5x · 2x · 3x)
+                        if openDrawer == nil && !store.isReconnecting {
+                            zoomBubbleBar
+                                .padding(.bottom, 12)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        }
+                    }
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { scale in
+                                let next = min(4.0, max(1.0, pinchStartZoom * Double(scale)))
+                                store.setZoom(next, persist: false)
+                            }
+                            .onEnded { _ in
+                                pinchStartZoom = store.zoomFactor
+                                store.setZoom(store.zoomFactor, persist: true)
+                            }
+                    )
+                    .onAppear { pinchStartZoom = store.zoomFactor }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
             .padding(.horizontal, 10)
@@ -570,6 +591,26 @@ struct NativeCameraView: View {
                     range: -50...50,
                     tint: .yellow
                 )
+
+                Divider().overlay(.white.opacity(0.14)).padding(.vertical, 2)
+
+                HStack {
+                    Label("Face Flatten", systemImage: "camera.metering.center.weighted")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Spacer()
+                    Text("\(Int(store.undistortAmount.rounded()))%")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.cyan)
+                }
+                CharmGlassSlider(
+                    value: Binding(
+                        get: { store.undistortAmount },
+                        set: { store.setUndistort($0) }
+                    ),
+                    range: 0...100,
+                    tint: .cyan
+                )
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -712,6 +753,37 @@ struct NativeCameraView: View {
                 }
         }
         .buttonStyle(CharmInteractiveButtonStyle())
+    }
+
+    // MARK: - Smooth Apple Camera Zoom Pill (1x · 1.5x · 2x · 3x)
+    private var zoomBubbleBar: some View {
+        let stops: [(Double, String)] = [(1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (3.0, "3×")]
+        return HStack(spacing: 4) {
+            ForEach(stops, id: \.0) { stop in
+                let isActive = abs(store.zoomFactor - stop.0) < 0.22
+                Button {
+                    CharmHaptics.shared.selection()
+                    withAnimation(.spring(duration: 0.28, bounce: 0.2)) {
+                        pinchStartZoom = stop.0
+                        store.setZoom(stop.0, persist: true)
+                    }
+                } label: {
+                    Text(isActive ? String(format: store.zoomFactor.truncatingRemainder(dividingBy: 1) < 0.08 ? "%.0f×" : "%.1f×", store.zoomFactor) : stop.1)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isActive ? .yellow : .white.opacity(0.84))
+                        .frame(width: 42, height: 30)
+                        .background {
+                            if isActive {
+                                Circle().fill(.white.opacity(0.20))
+                            }
+                        }
+                }
+                .buttonStyle(CharmInteractiveButtonStyle())
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .charmCapsuleGlass()
     }
 
     // MARK: - Optical Mode Segmented Liquid Glass Pill (RAW | HDR+ | NVG)

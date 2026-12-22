@@ -124,7 +124,7 @@ struct CameraState {
   bool        hmirror        = false;
   bool        vflip          = true;
   uint8_t     previewQuality = 14;
-  uint8_t     heroQuality    = 5;
+  uint8_t     heroQuality    = 10; // Safer for 3MP OV3660 FIFO + PSRAM DMA while Wi-Fi is active (prevents rainbow MCU blocks!)
   framesize_t previewRes     = FRAMESIZE_VGA;
   framesize_t heroRes        = FRAMESIZE_QXGA;
   bool        manualExpOn    = false;
@@ -618,7 +618,7 @@ static void spkPlayerTask(void *) {
     if (g_spkHead != g_spkTail) {
       avail = (g_spkHead >= g_spkTail) ? (g_spkHead - g_spkTail) : (SPK_RING_SZ - g_spkTail + g_spkHead);
     }
-    size_t startWm = g_puck.intercomActive ? 4800 : SPK_START_WATERMARK;
+    size_t startWm = g_puck.intercomActive ? 2400 : SPK_START_WATERMARK; // 50 ms start cushion so short words ("Hi!") play immediately!
     if (!g_spkPrimed && avail >= startWm) {
       g_spkPrimed = true;
     }
@@ -1012,36 +1012,43 @@ static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int 
     if (g_cam.manualExpOn && (g_cam.manualExpMs > 0 || g_cam.manualAecRows > 0)) applyManualMsForActiveRes(s);
     else applyAeLevelScaled(s, g_cam.exposure);
   }
-  int flushes = (targetRes == g_cam.previewRes) ? 1 : max(1, flushCount);
-  uint16_t flushMs = (wantW >= 1600) ? 18 : 14;
+  int flushes = (targetRes == g_cam.previewRes) ? 1 : max(3, flushCount);
+  uint16_t flushMs = (wantW >= 1600) ? 75 : 40;
   for (int i = 0; i < flushes; i++) {
     camera_fb_t *stale = esp_camera_fb_get();
     if (stale) esp_camera_fb_return(stale);
     delay(flushMs);
   }
-  // Progressive quality & resolution fallback so bright/high-detail scenes NEVER hang capture
+  // Safe minimum JPEG quality prevents OV3660 FIFO overrun / rainbow MCU corruption on 3MP scenes
+  uint8_t safeQual = (wantW >= 2000) ? max((uint8_t)10, jpegQual) : (wantW >= 1600 ? max((uint8_t)8, jpegQual) : jpegQual);
+  if (s) s->set_quality(s, safeQual);
+
+  // Progressive quality & resolution fallback so bright/high-detail scenes NEVER hang or corrupt capture
   for (int attempt = 0; attempt < 6; attempt++) {
     if (attempt == 1 && s) {
-      s->set_quality(s, min((int)jpegQual + 4, 14));
+      s->set_quality(s, min((int)safeQual + 3, 15));
     } else if (attempt == 2 && s) {
-      s->set_quality(s, min((int)jpegQual + 9, 18));
+      s->set_quality(s, min((int)safeQual + 7, 19));
     } else if (attempt == 3 && s && wantW > 1600) {
       s->set_framesize(s, FRAMESIZE_UXGA);
-      s->set_quality(s, 8);
+      s->set_quality(s, 10);
       wantW = 1600;
-      camera_fb_t *fl = esp_camera_fb_get();
-      if (fl) esp_camera_fb_return(fl);
-      delay(20);
+      for (int k = 0; k < 2; k++) {
+        camera_fb_t *fl = esp_camera_fb_get();
+        if (fl) esp_camera_fb_return(fl);
+        delay(55);
+      }
     } else if (attempt == 5 && s) {
       s->set_framesize(s, FRAMESIZE_VGA);
-      s->set_quality(s, 10);
+      s->set_quality(s, 12);
       wantW = 0; // Accept any valid JPEG on last-resort attempt
-      delay(16);
+      delay(40);
     }
     camera_fb_t *fb = esp_camera_fb_get();
-    if (fb && (wantW == 0 || fb->width == wantW) && isValidJpeg(fb)) return fb;
+    bool sizeSane = fb && fb->len >= 4096 && fb->len <= (wantW >= 2000 ? 480000U : 360000U);
+    if (fb && sizeSane && (wantW == 0 || fb->width == wantW) && isValidJpeg(fb)) return fb;
     if (fb) esp_camera_fb_return(fb);
-    delay(18);
+    delay(45);
   }
   return nullptr;
 }
@@ -1054,8 +1061,12 @@ static void restorePreviewSettings() {
     s->set_quality(s, g_cam.previewQuality);
     applyOvGainCeilingAndMetering(s);
   }
-  camera_fb_t *stale = esp_camera_fb_get();
-  if (stale) esp_camera_fb_return(stale);
+  // Flush 2 transition frames so live preview never flashes a green stripe after a 3MP snap
+  for (int i = 0; i < 2; i++) {
+    camera_fb_t *stale = esp_camera_fb_get();
+    if (stale) esp_camera_fb_return(stale);
+    delay(25);
+  }
   drainStaleMicDma(10);
 }
 
@@ -1064,7 +1075,7 @@ static void performHeroCapture(uint8_t flags = 0x00, bool saveLocalVault = false
   digitalWrite(STATUS_LED_PIN, HIGH);
   playShutterClick(false);
 
-  camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 1);
+  camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 3);
   if (fb) {
     if (saveLocalVault) savePhotoToVault(fb->buf, fb->len, prefix);
     if (g_usbHostActive) sendPacket(PKT_HERO_JPEG, flags, fb->width, fb->height, fb->buf, fb->len);
@@ -1235,7 +1246,7 @@ static esp_err_t hCapture(httpd_req_t *req) {
   }
   acquireCameraExclusive();
   digitalWrite(STATUS_LED_PIN, HIGH);
-  camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 1);
+  camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 3);
   if (!fb) {
     restorePreviewSettings();
     digitalWrite(STATUS_LED_PIN, LOW);

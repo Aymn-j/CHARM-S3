@@ -93,7 +93,13 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard isRunning else { return }
+        let isCurrent: Bool = {
+            if let curS = self.session, let curT = self.task {
+                return curS === session && curT === dataTask
+            }
+            return true
+        }()
+        guard isRunning, isCurrent else { return }
         buffer.append(data)
         if buffer.count > 1_600_000 {
             buffer.removeAll(keepingCapacity: true)
@@ -132,8 +138,13 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
                     if buffer.count < frameEnd {
                         break // Wait for complete JPEG payload
                     }
-                    let jpeg = Data(buffer[bodyStart..<frameEnd])
+                    var jpeg = Data(buffer[bodyStart..<frameEnd])
                     buffer.removeSubrange(0..<frameEnd)
+                    // Trim up to 16 trailing 0x00 DMA padding bytes (matches ESP32 isValidJpeg)
+                    var endIdx = jpeg.count
+                    let minEnd = max(4, endIdx - 16)
+                    while endIdx > minEnd && jpeg[endIdx - 1] == 0x00 { endIdx -= 1 }
+                    if endIdx < jpeg.count { jpeg = Data(jpeg[0..<endIdx]) }
                     // Strict SOI/EOI & dimension validation rejects torn frames cleanly
                     if jpeg.count >= 512,
                        jpeg[0] == 0xFF, jpeg[1] == 0xD8,
@@ -178,8 +189,17 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard isRunning else { return }
-        if let err = error as NSError?, err.code != NSURLErrorCancelled {
+        let isCurrent: Bool = {
+            if let curS = self.session, let curT = self.task {
+                return curS === session && curT === task
+            }
+            return false
+        }()
+        guard isRunning, isCurrent else { return }
+        if let err = error as NSError?, err.code == NSURLErrorCancelled {
+            return
+        }
+        if let err = error as NSError? {
             onError(err.localizedDescription)
         }
         scheduleReconnect()

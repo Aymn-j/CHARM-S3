@@ -169,7 +169,10 @@ struct NativeStageView: View {
                 .ignoresSafeArea()
             }
             .animation(.spring(duration: 0.32, bounce: 0.2), value: focusHideChrome)
-            .clipShape(RoundedRectangle(cornerRadius: CGFloat(dismissProgress) * 42, style: .continuous))
+            .mask {
+                RoundedRectangle(cornerRadius: dragDismissOffset > 2 ? CGFloat(dismissProgress) * 42 : 0, style: .continuous)
+                    .ignoresSafeArea()
+            }
             .scaleEffect(1.0 - CGFloat(dismissProgress) * 0.06)
             .offset(y: max(0, dragDismissOffset))
             .gesture(

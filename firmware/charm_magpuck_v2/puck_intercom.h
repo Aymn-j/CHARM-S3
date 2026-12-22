@@ -155,8 +155,10 @@ static esp_err_t hIntercomMicStream(httpd_req_t *req) {
   float dc = 0.0f;
   float hpfPrevIn = 0.0f;
   float hpfPrevOut = 0.0f;
-  float agcGain = 22.0f;
-  float gateEnv = 0.0f;
+  float agcGain = 32.0f;
+  float gateEnv = 0.14f;
+  float noiseFloor = 18.0f;
+  int holdFrames = 0;
 
   // Flush stale DMA mic bytes
   for (int d = 0; d < 4; d++) {
@@ -176,6 +178,7 @@ static esp_err_t hIntercomMicStream(httpd_req_t *req) {
       // Half-duplex echo suppression: send clean silence while ESP32 speaker plays user's voice
       memset(pcm, 0, n * 2);
       gateEnv = 0.0f;
+      holdFrames = 0;
       g_puck.intercomMicLevel = 0;
     } else {
       double rawSq = 0.0;
@@ -192,20 +195,42 @@ static esp_err_t hIntercomMicStream(httpd_req_t *req) {
         rawSq += (double)hp * (double)hp;
       }
       float rawRms = sqrtf((float)(rawSq / (double)n));
-      // Smooth quiet-room noise gate: prevents AGC from amplifying idle PDM hum into "zzz" buzz!
-      float targetGate = (rawRms > 46.0f) ? 1.0f : ((rawRms > 24.0f) ? ((rawRms - 24.0f) / 22.0f) : 0.04f);
-      if (rawRms > 36.0f) {
-        float desired = constrain(4800.0f / rawRms, 8.0f, 42.0f);
+      // Adaptive noise floor so distant speech is caught WITHOUT amplifying idle room hum!
+      if (rawRms < noiseFloor * 1.6f) {
+        noiseFloor = noiseFloor * 0.96f + rawRms * 0.04f;
+      } else {
+        noiseFloor = noiseFloor * 0.997f + rawRms * 0.003f;
+      }
+      noiseFloor = constrain(noiseFloor, 6.0f, 80.0f);
+      float openThresh = max(20.0f, noiseFloor * 2.1f);
+      float closeThresh = max(12.0f, noiseFloor * 1.35f);
+
+      float targetGate;
+      if (rawRms >= openThresh) {
+        targetGate = 1.0f;
+        holdFrames = 12; // ~240 ms hold prevents choppy word endings at distance!
+      } else if (holdFrames > 0) {
+        holdFrames--;
+        targetGate = 1.0f;
+      } else if (rawRms > closeThresh) {
+        targetGate = 0.14f + 0.86f * ((rawRms - closeThresh) / max(1.0f, openThresh - closeThresh));
+      } else {
+        targetGate = 0.12f; // Gentle expander floor (no dead silent gating)
+      }
+
+      if (rawRms > closeThresh) {
+        // Long-range AGC targeting fuller 7200 RMS (up to 56x gain for far-field voices!)
+        float desired = constrain(7200.0f / max(rawRms, 10.0f), 10.0f, 56.0f);
         agcGain = (desired < agcGain) ? (agcGain * 0.72f + desired * 0.28f)
-                                      : (agcGain * 0.96f + desired * 0.04f);
+                                      : (agcGain * 0.95f + desired * 0.05f);
       }
       double outSq = 0.0;
       for (size_t i = 0; i < n; i++) {
-        gateEnv = (targetGate > gateEnv) ? (gateEnv * 0.85f + targetGate * 0.15f)
-                                         : (gateEnv * 0.992f + targetGate * 0.008f);
+        gateEnv = (targetGate > gateEnv) ? (gateEnv * 0.88f + targetGate * 0.12f)
+                                         : (gateEnv * 0.9993f + targetGate * 0.0007f);
         float boosted = hpBuf[i] * agcGain * gateEnv;
-        if (boosted > 25000.0f) boosted = 25000.0f + (boosted - 25000.0f) * 0.20f;
-        else if (boosted < -25000.0f) boosted = -25000.0f + (boosted + 25000.0f) * 0.20f;
+        if (boosted > 24000.0f) boosted = 24000.0f + (boosted - 24000.0f) * 0.20f;
+        else if (boosted < -24000.0f) boosted = -24000.0f + (boosted + 24000.0f) * 0.20f;
         int16_t v = (int16_t)constrain((int32_t)boosted, -32767, 32767);
         pcm[i] = v;
         outSq += (double)v * (double)v;
