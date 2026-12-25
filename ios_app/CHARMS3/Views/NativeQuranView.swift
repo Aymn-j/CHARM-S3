@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private struct NativeSurahItem: Identifiable, Equatable {
     let id: Int
@@ -7,6 +8,7 @@ private struct NativeSurahItem: Identifiable, Equatable {
     let nameArabic: String
     let translatedName: String
     let versesCount: Int
+    let revelationPlace: String
 }
 
 private struct NativeAyahItem: Identifiable, Equatable {
@@ -26,10 +28,9 @@ private struct NativeRadioItem: Identifiable, Equatable {
     let isCustom: Bool
 }
 
-/// 100% Native iOS 26 Liquid Glass Quran Companion & 24/7 Live Radio (§4.1.3).
-/// Uses verified Uthmani script directly from quran.com, live synced ayah highlight
-/// with auto-follow & tap-to-seek, daily reading habit ring, and 24/7 radio stations
-/// respecting the user's chosen speaker (iPhone or Puck).
+/// 100% Offline-First iOS 26 Liquid Glass Quran Companion & 24/7 Live Radio.
+/// All 114 Surahs (6,236 verified Uthmani Arabic ayahs + Sahih International translations)
+/// and 11 starter Mishary Alafasy recitations are bundled locally for Airplane Mode & CHARM Wi-Fi.
 struct NativeQuranView: View {
     @ObservedObject var store: CharmNativeStore
 
@@ -46,11 +47,11 @@ struct NativeQuranView: View {
     }
 
     private let shortcuts: [SunnahShortcut] = [
-        SunnahShortcut(id: 18, label: "Al-Kahf", badge: "Friday Sunnah"),
+        SunnahShortcut(id: 1, label: "Al-Fatihah", badge: "Opening"),
         SunnahShortcut(id: 67, label: "Al-Mulk", badge: "Night Protection"),
+        SunnahShortcut(id: 18, label: "Al-Kahf", badge: "Friday Sunnah"),
         SunnahShortcut(id: 36, label: "Ya-Sin", badge: "Heart of Quran"),
         SunnahShortcut(id: 55, label: "Ar-Rahman", badge: "Mercy & Peace"),
-        SunnahShortcut(id: 1, label: "Al-Fatihah", badge: "Opening"),
         SunnahShortcut(id: 112, label: "Al-Ikhlas", badge: "Quick Sync")
     ]
 
@@ -65,18 +66,29 @@ struct NativeQuranView: View {
     @State private var pane: QuranPane = .home
     @State private var surahs: [NativeSurahItem] = []
     @State private var searchText: String = ""
-    @State private var selectedReciter: String = "alafasy"
-    @State private var selectedSurah: Int = 18
-    @State private var surahNameSimple: String = "Al-Kahf"
-    @State private var surahNameArabic: String = "الكهف"
+    @State private var onlyOfflineAudio: Bool = false
+    @State private var selectedReciter: String = QuranOfflineVault.shared.lastReadReciter()
+    @State private var selectedSurah: Int = QuranOfflineVault.shared.lastReadSurah()
+    @State private var surahNameSimple: String = "Al-Fatihah"
+    @State private var surahNameArabic: String = "الفاتحة"
+    @State private var surahPlace: String = "Makkah"
     @State private var verses: [NativeAyahItem] = []
-    @State private var loadingSurah: Bool = false
+    @State private var pendingScrollVerseKey: String? = nil
     @State private var showTranslation: Bool = true
     @State private var autoFollow: Bool = true
+    @State private var arabicFontSize: Double = QuranOfflineVault.shared.savedArabicFontSize()
     @State private var verseTimes: [String: Double] = [:]
+    @State private var offlineSurahs: Set<Int> = []
+    @State private var offlineMB: Double = 0.0
+    @State private var downloadingSurahs: Set<Int> = []
+    @State private var batchDownloadLabel: String? = nil
+    @State private var bookmarks: [String] = QuranOfflineVault.shared.bookmarkedVerseKeys()
     @State private var streakDays: Int = 0
     @State private var todayVerses: Int = 0
     @State private var dailyGoal: Int = 10
+    @State private var isScrubbingAudio: Bool = false
+    @State private var scrubFraction: Double = 0.0
+    @State private var showImportAudioPicker: Bool = false
     @State private var stations: [NativeRadioItem] = []
     @State private var radioFilter: String = "all"
     @State private var showAddRadio: Bool = false
@@ -85,9 +97,10 @@ struct NativeQuranView: View {
     @State private var showSettings: Bool = false
 
     private var filteredSurahs: [NativeSurahItem] {
+        let base = onlyOfflineAudio ? surahs.filter { offlineSurahs.contains($0.id) } : surahs
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return surahs }
-        return surahs.filter {
+        guard !q.isEmpty else { return base }
+        return base.filter {
             String($0.id) == q ||
             $0.nameSimple.lowercased().contains(q) ||
             $0.translatedName.lowercased().contains(q) ||
@@ -98,6 +111,14 @@ struct NativeQuranView: View {
     private var filteredStations: [NativeRadioItem] {
         if radioFilter == "all" { return stations }
         return stations.filter { $0.category == radioFilter }
+    }
+
+    private var isPlayingCurrentSurah: Bool {
+        store.spkPlaying && !store.spkPaused && store.spkTrackId.hasPrefix("q_\(selectedSurah)_")
+    }
+
+    private var isQuranLoadedInPlayer: Bool {
+        store.spkLoaded && store.spkTrackId.hasPrefix("q_")
     }
 
     var body: some View {
@@ -128,8 +149,17 @@ struct NativeQuranView: View {
         }
         .animation(.spring(duration: 0.28, bounce: 0.2), value: pane)
         .onAppear {
-            loadCatalogAndHabits()
+            loadOfflineCatalogImmediately()
+            refreshOfflineBadges()
+            loadHabits()
             reloadStations()
+            if verses.isEmpty {
+                loadSurahOffline(selectedSurah)
+            }
+        }
+        .onChange(of: selectedReciter) { _, nextRec in
+            QuranOfflineVault.shared.saveLastRead(surah: selectedSurah, reciter: nextRec)
+            refreshOfflineBadges()
         }
         .sheet(isPresented: $showSettings) {
             NativeSettingsView(store: store, currentScreenName: "Quran")
@@ -137,25 +167,35 @@ struct NativeQuranView: View {
         .sheet(isPresented: $showAddRadio) {
             addStationSheet
         }
+        .fileImporter(
+            isPresented: $showImportAudioPicker,
+            allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let picked = urls.first {
+                importOfflineSurahAudio(url: picked)
+            }
+        }
         .preferredColorScheme(.dark)
     }
 
+    // MARK: - Top Bar
     private var topBar: some View {
-        CharmGlassContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
+        CharmGlassContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 3) {
                     ForEach(QuranPane.allCases, id: \.self) { p in
                         let sel = (pane == p)
                         Button {
                             CharmHaptics.shared.selection()
                             pane = p
-                            if p == .read && verses.isEmpty { loadSurah(selectedSurah) }
+                            if p == .read && verses.isEmpty { loadSurahOffline(selectedSurah) }
                             if p == .radio { reloadStations() }
                         } label: {
                             Text(p.rawValue)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(sel ? .white : .white.opacity(0.66))
-                                .padding(.horizontal, 13)
+                                .padding(.horizontal, 12)
                                 .frame(height: 36)
                                 .charmCapsuleGlass(
                                     tint: sel ? Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.36) : nil,
@@ -171,7 +211,12 @@ struct NativeQuranView: View {
 
                 Spacer()
 
-                // Compact output route badge
+                // Bluetooth / AirPlay audio output picker (JBL Go 3, AirPods, iPhone)
+                CharmAirPlayRouteButton(tint: .white)
+                    .frame(width: 38, height: 38)
+                    .charmCircleGlass(interactive: true)
+
+                // iPhone vs CHARM speaker quick switch
                 Button {
                     CharmHaptics.shared.medium()
                     let next = store.spkOutputTarget == "esp" ? "iphone" : "esp"
@@ -180,7 +225,7 @@ struct NativeQuranView: View {
                     Image(systemName: store.spkOutputTarget == "esp" ? "hifispeaker.fill" : "iphone")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(store.spkOutputTarget == "esp" ? .green : .white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 38, height: 38)
                         .charmCircleGlass(interactive: true)
                 }
                 .buttonStyle(CharmInteractiveButtonStyle())
@@ -192,7 +237,7 @@ struct NativeQuranView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 38, height: 38)
                         .charmCircleGlass(interactive: true)
                 }
                 .buttonStyle(CharmInteractiveButtonStyle())
@@ -206,9 +251,9 @@ struct NativeQuranView: View {
     // MARK: - Quran Home
     private var homeBody: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                // Daily Habits Ring Card
-                HStack(spacing: 16) {
+            VStack(spacing: 14) {
+                // Daily Habits Ring + Continue Reading Card
+                HStack(spacing: 14) {
                     ZStack {
                         let pct = min(1.0, Double(todayVerses) / Double(max(1, dailyGoal)))
                         Circle()
@@ -221,20 +266,157 @@ struct NativeQuranView: View {
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                     }
-                    .frame(width: 58, height: 58)
+                    .frame(width: 56, height: 56)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Daily Recitation")
                             .font(.headline.weight(.bold))
                             .foregroundStyle(.white)
-                        Text("\(todayVerses) of \(dailyGoal) verses today · \(streakDays)-day streak")
+                        Text("\(todayVerses) of \(dailyGoal) verses · \(streakDays)-day streak")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.68))
                     }
+
                     Spacer()
+
+                    Button {
+                        CharmHaptics.shared.light()
+                        openSurahForReading(selectedSurah)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("Continue")
+                                .font(.caption.weight(.bold))
+                            Image(systemName: "book.fill")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .charmCapsuleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.36), interactive: true)
+                    }
+                    .buttonStyle(CharmInteractiveButtonStyle())
                 }
-                .padding(16)
-                .charmRectGlass(cornerRadius: 24)
+                .padding(14)
+                .charmRectGlass(cornerRadius: 22)
+
+                // 100% Offline Status & Audio Pack Card
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color(red: 0.24, green: 0.88, blue: 0.64))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("100% Offline Ready · All 114 Surahs")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                            Text("\(offlineSurahs.count) Surahs ready to listen offline\(offlineMB > 0.05 ? String(format: " · %.1f MB saved", offlineMB) : "")")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
+                        Spacer()
+                        Menu {
+                            Button {
+                                downloadSurahPack([1, 18, 36, 55, 67, 112], label: "Sunnah Pack")
+                            } label: {
+                                Label("Download Sunnah Pack (6 Surahs)", systemImage: "arrow.down.circle")
+                            }
+                            Button {
+                                downloadSurahPack(Array(78...114), label: "Juz Amma")
+                            } label: {
+                                Label("Download Juz Amma (78–114)", systemImage: "square.and.arrow.down.on.square")
+                            }
+                            if offlineMB > 0.05 {
+                                Divider()
+                                Button(role: .destructive) {
+                                    QuranOfflineVault.shared.deleteAllDownloadedAudio()
+                                    refreshOfflineBadges()
+                                    store.showToast("Cleared extra downloaded audio (starter pack kept)")
+                                } label: {
+                                    Label("Clear Extra Downloads", systemImage: "trash")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 34, height: 34)
+                        }
+                    }
+
+                    if let dlStatus = batchDownloadLabel {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(.white).scaleEffect(0.85)
+                            Text(dlStatus)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        let sunnahIds = [1, 18, 36, 55, 67, 112]
+                        let missingSunnah = sunnahIds.filter { !offlineSurahs.contains($0) }
+                        if !missingSunnah.isEmpty {
+                            Button {
+                                CharmHaptics.shared.medium()
+                                downloadSurahPack(missingSunnah, label: "Sunnah Pack")
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.caption.weight(.bold))
+                                    Text("Download Remaining Sunnah Pack Offline (\(missingSunnah.count))")
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 36)
+                                .charmCapsuleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.32), interactive: true)
+                            }
+                            .buttonStyle(CharmInteractiveButtonStyle())
+                        }
+                    }
+                }
+                .padding(14)
+                .charmRectGlass(cornerRadius: 22)
+
+                // Bookmarks Strip (Offline)
+                if !bookmarks.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Saved Bookmarks")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(.horizontal, 4)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(bookmarks, id: \.self) { vk in
+                                    Button {
+                                        CharmHaptics.shared.selection()
+                                        let parts = vk.split(separator: ":")
+                                        if let s = Int(parts.first ?? "1") {
+                                            pendingScrollVerseKey = vk
+                                            openSurahForReading(s)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "bookmark.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.68))
+                                            Text(bookmarkLabel(for: vk))
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 34)
+                                        .charmCapsuleGlass(interactive: true)
+                                    }
+                                    .buttonStyle(CharmInteractiveButtonStyle())
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Sunnah Quick Shortcuts (2x3 Grid)
                 VStack(alignment: .leading, spacing: 10) {
@@ -245,22 +427,29 @@ struct NativeQuranView: View {
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                         ForEach(shortcuts) { sc in
+                            let ready = offlineSurahs.contains(sc.id)
                             Button {
                                 CharmHaptics.shared.medium()
                                 playAndOpenSurah(sc.id)
                             } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(sc.label)
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                    Text(sc.badge)
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.62))
-                                        .lineLimit(1)
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(sc.label)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Text(sc.badge)
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.62))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: ready ? "checkmark.circle.fill" : "arrow.down.circle")
+                                        .font(.caption)
+                                        .foregroundStyle(ready ? Color(red: 0.28, green: 0.88, blue: 0.65) : .white.opacity(0.45))
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 13)
                                 .padding(.vertical, 12)
                                 .charmRectGlass(cornerRadius: 18, interactive: true)
                             }
@@ -302,87 +491,197 @@ struct NativeQuranView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.55))
-                        TextField("Search Surah", text: $searchText)
+                        TextField("Search Surah or #", text: $searchText)
                             .font(.subheadline)
                             .foregroundStyle(.white)
                             .textInputAutocapitalization(.never)
+                        if !searchText.isEmpty {
+                            Button { searchText = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.5))
+                            }
+                        }
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 42)
                     .charmCapsuleGlass()
                 }
 
+                // All vs Offline Audio Filter Pills
+                HStack(spacing: 8) {
+                    Button {
+                        CharmHaptics.shared.selection()
+                        onlyOfflineAudio = false
+                    } label: {
+                        Text("All 114 Surahs")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(!onlyOfflineAudio ? .white : .white.opacity(0.65))
+                            .padding(.horizontal, 13)
+                            .frame(height: 32)
+                            .charmCapsuleGlass(
+                                tint: !onlyOfflineAudio ? Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.34) : nil,
+                                interactive: true
+                            )
+                    }
+                    .buttonStyle(CharmInteractiveButtonStyle())
+
+                    Button {
+                        CharmHaptics.shared.selection()
+                        onlyOfflineAudio = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption2)
+                            Text("Offline Audio (\(offlineSurahs.count))")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(onlyOfflineAudio ? .white : .white.opacity(0.68))
+                        .padding(.horizontal, 13)
+                        .frame(height: 32)
+                        .charmCapsuleGlass(
+                            tint: onlyOfflineAudio ? Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.34) : nil,
+                            interactive: true
+                        )
+                    }
+                    .buttonStyle(CharmInteractiveButtonStyle())
+
+                    Spacer()
+                }
+
                 // 114-Surah Catalog List
                 LazyVStack(spacing: 6) {
                     ForEach(filteredSurahs) { s in
-                        HStack(spacing: 12) {
+                        let hasAudio = offlineSurahs.contains(s.id)
+                        let isDl = downloadingSurahs.contains(s.id)
+                        let playingThis = store.spkPlaying && !store.spkPaused && store.spkTrackId.hasPrefix("q_\(s.id)_")
+                        HStack(spacing: 11) {
                             Text("\(s.id)")
                                 .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.75))
+                                .foregroundStyle(playingThis ? Color(red: 0.28, green: 0.90, blue: 0.66) : .white.opacity(0.75))
                                 .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.08), in: Circle())
+                                .background(
+                                    (playingThis ? Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.28) : Color.white.opacity(0.08)),
+                                    in: Circle()
+                                )
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(s.nameSimple)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                Text("\(s.translatedName) · \(s.versesCount) verses")
+                                HStack(spacing: 5) {
+                                    Text(s.nameSimple)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    if hasAudio {
+                                        Image(systemName: "arrow.down.circle.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(Color(red: 0.28, green: 0.88, blue: 0.65))
+                                    }
+                                }
+                                Text("\(s.translatedName) · \(s.versesCount) ayahs")
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.58))
+                                    .lineLimit(1)
                             }
 
-                            Spacer()
+                            Spacer(minLength: 4)
 
                             Text(s.nameArabic)
                                 .font(.title3)
                                 .foregroundStyle(.white.opacity(0.92))
 
+                            if !hasAudio {
+                                Button {
+                                    CharmHaptics.shared.light()
+                                    downloadSingleSurah(s.id)
+                                } label: {
+                                    Group {
+                                        if isDl {
+                                            ProgressView().tint(.white).scaleEffect(0.75)
+                                        } else {
+                                            Image(systemName: "arrow.down.to.line")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white.opacity(0.82))
+                                        }
+                                    }
+                                    .frame(width: 32, height: 32)
+                                    .charmCircleGlass(interactive: true)
+                                }
+                                .buttonStyle(CharmInteractiveButtonStyle())
+                                .disabled(isDl)
+                            }
+
                             Button {
                                 CharmHaptics.shared.medium()
-                                playAndOpenSurah(s.id)
+                                if playingThis {
+                                    Task { await store.togglePlayPause() }
+                                } else {
+                                    playAndOpenSurah(s.id)
+                                }
                             } label: {
-                                Image(systemName: "play.fill")
+                                Image(systemName: playingThis ? "pause.fill" : "play.fill")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(.white)
                                     .frame(width: 34, height: 34)
-                                    .charmCircleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.32), interactive: true)
+                                    .charmCircleGlass(
+                                        tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(hasAudio ? 0.38 : 0.20),
+                                        interactive: true
+                                    )
                             }
                             .buttonStyle(CharmInteractiveButtonStyle())
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(playingThis ? Color(red: 0.16, green: 0.56, blue: 0.44).opacity(0.20) : Color.white.opacity(0.045))
+                        )
                         .contentShape(Rectangle())
                         .onTapGesture {
                             CharmHaptics.shared.light()
-                            selectedSurah = s.id
-                            pane = .read
-                            loadSurah(s.id)
+                            openSurahForReading(s.id)
                         }
                     }
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 118)
+            .padding(.bottom, 124)
         }
     }
 
-    // MARK: - Mushaf Reader (Synced Uthmani Script)
+    // MARK: - Mushaf Reader (100% Offline Uthmani Script + Synced Recitation)
     private var mushafBody: some View {
-        TimelineView(.periodic(from: .now, by: 0.4)) { _ in
+        TimelineView(.periodic(from: .now, by: 0.35)) { _ in
             let activeKey = computeActiveVerseKey()
+            let curHasAudio = offlineSurahs.contains(selectedSurah)
+            let isDlCur = downloadingSurahs.contains(selectedSurah)
+
             VStack(spacing: 0) {
-                // Surah Header + Controls
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
+                // Surah Header + Reader Controls
+                HStack(spacing: 8) {
+                    Button {
+                        CharmHaptics.shared.light()
+                        pane = .home
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .charmCircleGlass(interactive: true)
+                    }
+                    .buttonStyle(CharmInteractiveButtonStyle())
+
+                    VStack(alignment: .leading, spacing: 1) {
                         Text("\(selectedSurah). \(surahNameSimple)")
                             .font(.headline.weight(.bold))
                             .foregroundStyle(.white)
-                        Text(surahNameArabic)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                        Text("\(surahNameArabic) · \(verses.count) verses · Offline")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(1)
                     }
-                    Spacer()
+
+                    Spacer(minLength: 4)
 
                     Button {
                         CharmHaptics.shared.selection()
@@ -391,7 +690,7 @@ struct NativeQuranView: View {
                         Text("En")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                             .charmCircleGlass(
                                 tint: showTranslation ? Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.36) : nil,
                                 interactive: true
@@ -399,101 +698,321 @@ struct NativeQuranView: View {
                     }
                     .buttonStyle(CharmInteractiveButtonStyle())
 
+                    Menu {
+                        Section("Arabic Text Size") {
+                            ForEach([20.0, 24.0, 28.0, 32.0, 36.0], id: \.self) { sz in
+                                Button {
+                                    arabicFontSize = sz
+                                    QuranOfflineVault.shared.setArabicFontSize(sz)
+                                } label: {
+                                    if abs(arabicFontSize - sz) < 0.5 {
+                                        Label("\(Int(sz)) pt", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(Int(sz)) pt")
+                                    }
+                                }
+                            }
+                        }
+                        Section("Recitation & Offline Audio") {
+                            Button {
+                                autoFollow.toggle()
+                            } label: {
+                                Label(autoFollow ? "Auto-Follow Ayah: On" : "Auto-Follow Ayah: Off", systemImage: autoFollow ? "checkmark.circle.fill" : "circle")
+                            }
+                            if !curHasAudio {
+                                Button {
+                                    downloadSingleSurah(selectedSurah)
+                                } label: {
+                                    Label("Download Audio for Offline", systemImage: "arrow.down.circle")
+                                }
+                            }
+                            Button {
+                                showImportAudioPicker = true
+                            } label: {
+                                Label("Import Own Audio from Files", systemImage: "folder.badge.plus")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "textformat.size")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .charmCircleGlass(interactive: true)
+                    }
+
                     Button {
                         CharmHaptics.shared.medium()
-                        playAndOpenSurah(selectedSurah)
+                        if isPlayingCurrentSurah {
+                            Task { await store.togglePlayPause() }
+                        } else {
+                            playAndOpenSurah(selectedSurah)
+                        }
                     } label: {
-                        Label("Recite", systemImage: "play.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .frame(height: 36)
-                            .charmCapsuleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.42), interactive: true)
+                        HStack(spacing: 5) {
+                            if isDlCur {
+                                ProgressView().tint(.white).scaleEffect(0.7)
+                            } else {
+                                Image(systemName: isPlayingCurrentSurah ? "pause.fill" : "play.fill")
+                                    .font(.caption.weight(.bold))
+                            }
+                            Text(isPlayingCurrentSurah ? "Pause" : "Recite")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .charmCapsuleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.42), interactive: true)
                     }
                     .buttonStyle(CharmInteractiveButtonStyle())
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
 
-                if loadingSurah {
-                    Spacer()
-                    ProgressView("Loading Uthmani Script…").tint(.white)
-                    Spacer()
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 12) {
-                                if selectedSurah != 1 && selectedSurah != 9 {
-                                    Text("بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ")
-                                        .font(.title2)
-                                        .foregroundStyle(.white.opacity(0.92))
-                                        .padding(.vertical, 8)
-                                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            if selectedSurah != 1 && selectedSurah != 9 {
+                                Text("بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ")
+                                    .font(.system(size: max(22, arabicFontSize), weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.94))
+                                    .padding(.vertical, 8)
+                            }
 
-                                ForEach(verses) { v in
-                                    let isCur = (v.id == activeKey)
-                                    VStack(alignment: .trailing, spacing: 8) {
-                                        HStack {
-                                            Text(v.id)
-                                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                                .foregroundStyle(isCur ? Color(red: 0.30, green: 0.90, blue: 0.68) : .white.opacity(0.45))
-                                            Spacer()
-                                        }
-                                        Text(v.arabic)
-                                            .font(.system(size: 24, weight: .regular))
-                                            .multilineTextAlignment(.trailing)
-                                            .lineSpacing(10)
-                                            .foregroundStyle(.white)
-                                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            ForEach(verses) { v in
+                                let isCur = (v.id == activeKey)
+                                let isBm = bookmarks.contains(v.id)
+                                VStack(alignment: .trailing, spacing: 8) {
+                                    HStack {
+                                        Text(v.id)
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(isCur ? Color(red: 0.30, green: 0.90, blue: 0.68) : .white.opacity(0.5))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Color.white.opacity(0.08), in: Capsule())
 
-                                        if showTranslation && !v.translation.isEmpty {
-                                            Text(v.translation)
-                                                .font(.subheadline)
-                                                .multilineTextAlignment(.leading)
-                                                .foregroundStyle(.white.opacity(0.72))
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                        }
-                                    }
-                                    .padding(14)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .fill(isCur ? Color(red: 0.16, green: 0.62, blue: 0.48).opacity(0.24) : Color.white.opacity(0.04))
-                                    )
-                                    .overlay {
-                                        if isCur {
-                                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                                .strokeBorder(Color(red: 0.24, green: 0.85, blue: 0.64).opacity(0.65), lineWidth: 1)
-                                        }
-                                    }
-                                    .id(v.id)
-                                    .onTapGesture {
-                                        if let targetT = verseTimes[v.id] {
+                                        Spacer()
+
+                                        Button {
                                             CharmHaptics.shared.selection()
-                                            Task { await store.seek(to: targetT) }
+                                            bookmarks = QuranOfflineVault.shared.toggleBookmark(verseKey: v.id)
+                                            store.showToast(bookmarks.contains(v.id) ? "Bookmarked \(v.id)" : "Removed bookmark \(v.id)")
+                                        } label: {
+                                            Image(systemName: isBm ? "bookmark.fill" : "bookmark")
+                                                .font(.caption)
+                                                .foregroundStyle(isBm ? Color(red: 0.30, green: 0.90, blue: 0.68) : .white.opacity(0.4))
+                                                .frame(width: 28, height: 28)
                                         }
+                                    }
+
+                                    Text(v.arabic)
+                                        .font(.system(size: arabicFontSize, weight: .regular))
+                                        .multilineTextAlignment(.trailing)
+                                        .lineSpacing(11)
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+
+                                    if showTranslation && !v.translation.isEmpty {
+                                        Text(v.translation)
+                                            .font(.subheadline)
+                                            .multilineTextAlignment(.leading)
+                                            .foregroundStyle(.white.opacity(0.74))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                }
+                                .padding(14)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .fill(isCur ? Color(red: 0.16, green: 0.62, blue: 0.48).opacity(0.24) : Color.white.opacity(0.045))
+                                )
+                                .overlay {
+                                    if isCur {
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .strokeBorder(Color(red: 0.24, green: 0.85, blue: 0.64).opacity(0.65), lineWidth: 1)
+                                    }
+                                }
+                                .id(v.id)
+                                .onTapGesture {
+                                    if let targetT = verseTimes[v.id], store.spkTrackId.hasPrefix("q_\(selectedSurah)_") {
+                                        CharmHaptics.shared.selection()
+                                        Task { await store.seek(to: targetT) }
                                     }
                                 }
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 120)
+
+                            // Offline Surah Completion + Prev/Next Navigation Footer
+                            VStack(spacing: 10) {
+                                Button {
+                                    CharmHaptics.shared.success()
+                                    let logged = max(1, verses.count)
+                                    _ = PhoneMusicVault.shared.logHabit(verses: logged, seconds: 0, surah: selectedSurah, sessionInc: 1)
+                                    loadHabits()
+                                    store.showToast("Logged \(logged) verses of \(surahNameSimple)")
+                                } label: {
+                                    Label("Mark \(surahNameSimple) Read (+\(verses.count) verses)", systemImage: "checkmark.circle.fill")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 44)
+                                        .charmCapsuleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.38), interactive: true)
+                                }
+                                .buttonStyle(CharmInteractiveButtonStyle())
+
+                                HStack(spacing: 10) {
+                                    if selectedSurah > 1 {
+                                        Button {
+                                            CharmHaptics.shared.light()
+                                            openSurahForReading(selectedSurah - 1)
+                                        } label: {
+                                            Label("Previous Surah", systemImage: "chevron.left")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 40)
+                                                .charmCapsuleGlass(interactive: true)
+                                        }
+                                        .buttonStyle(CharmInteractiveButtonStyle())
+                                    }
+                                    if selectedSurah < 114 {
+                                        Button {
+                                            CharmHaptics.shared.light()
+                                            openSurahForReading(selectedSurah + 1)
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Text("Next Surah")
+                                                Image(systemName: "chevron.right")
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 40)
+                                            .charmCapsuleGlass(interactive: true)
+                                        }
+                                        .buttonStyle(CharmInteractiveButtonStyle())
+                                    }
+                                }
+                            }
+                            .padding(.top, 8)
                         }
-                        .onChange(of: activeKey) { _, nextKey in
-                            if autoFollow, let k = nextKey {
-                                withAnimation(.easeInOut(duration: 0.35)) {
-                                    proxy.scrollTo(k, anchor: .center)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, isQuranLoadedInPlayer ? 196 : 124)
+                    }
+                    .onChange(of: activeKey) { _, nextKey in
+                        if autoFollow, let k = nextKey {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                proxy.scrollTo(k, anchor: .center)
+                            }
+                        }
+                    }
+                    .onChange(of: verses) { _, _ in
+                        if let jump = pendingScrollVerseKey {
+                            pendingScrollVerseKey = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                withAnimation(.easeInOut(duration: 0.3)) {
+                                    proxy.scrollTo(jump, anchor: .center)
                                 }
                             }
                         }
                     }
                 }
+
+                // Compact Floating Recitation Player Bar
+                if isQuranLoadedInPlayer {
+                    quranMiniPlayerBar
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 92)
+                }
             }
         }
+    }
+
+    private var quranMiniPlayerBar: some View {
+        let dur = max(0.0, store.spkDurationS)
+        let cur = isScrubbingAudio ? (scrubFraction * dur) : store.interpolatedElapsedS
+        let progress = dur > 0.5 ? min(1.0, max(0.0, cur / dur)) : 0.0
+
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(store.spkTitle.isEmpty ? surahNameSimple : store.spkTitle)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(store.spkArtist) · \(formatTime(cur)) / \(formatTime(dur))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    CharmHaptics.shared.light()
+                    Task { await store.togglePlayPause() }
+                } label: {
+                    Image(systemName: (store.spkPlaying && !store.spkPaused) ? "pause.fill" : "play.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .charmCircleGlass(tint: Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.38), interactive: true)
+                }
+                .buttonStyle(CharmInteractiveButtonStyle())
+
+                Button {
+                    CharmHaptics.shared.light()
+                    Task {
+                        _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/stop", body: [:])
+                        await store.refreshStatusNow()
+                    }
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 34, height: 34)
+                        .charmCircleGlass(interactive: true)
+                }
+                .buttonStyle(CharmInteractiveButtonStyle())
+            }
+
+            if dur > 1.0 {
+                CharmGlassSlider(
+                    value: Binding(
+                        get: { progress },
+                        set: { scrubFraction = $0 }
+                    ),
+                    range: 0...1,
+                    tint: Color(red: 0.24, green: 0.86, blue: 0.64),
+                    onEditingChanged: { editing in
+                        isScrubbingAudio = editing
+                        if !editing {
+                            let target = scrubFraction * dur
+                            Task { await store.seek(to: target) }
+                        }
+                    }
+                )
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .charmRectGlass(cornerRadius: 20)
     }
 
     // MARK: - 24/7 Live Radio
     private var radioBody: some View {
         ScrollView {
             VStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .font(.caption)
+                        .foregroundStyle(Color(red: 0.30, green: 0.88, blue: 0.68))
+                    Text("Live streams use internet · Quran & Read tabs work 100% offline")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.72))
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
                 HStack(spacing: 8) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -589,7 +1108,7 @@ struct NativeQuranView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 118)
+            .padding(.bottom, 124)
         }
     }
 
@@ -628,63 +1147,76 @@ struct NativeQuranView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Data Loading
-    private func loadCatalogAndHabits() {
+    // MARK: - 100% Offline Data Loading & Audio Downloads
+    private func loadOfflineCatalogImmediately() {
+        if !surahs.isEmpty { return }
+        let arr = QuranOfflineVault.shared.allChaptersJSON()
+        surahs = arr.compactMap { s in
+            guard let num = s["number"] as? Int else { return nil }
+            let rawPlace = ((s["revelation_place"] as? String) ?? "makkah").capitalized
+            return NativeSurahItem(
+                id: num,
+                nameSimple: (s["name_simple"] as? String) ?? "Surah \(num)",
+                nameArabic: (s["name_arabic"] as? String) ?? "",
+                translatedName: (s["translated_name"] as? String) ?? "",
+                versesCount: (s["verses_count"] as? Int) ?? 0,
+                revelationPlace: rawPlace
+            )
+        }
+    }
+
+    private func loadHabits() {
         let h = PhoneMusicVault.shared.habitsStatsJSON()
         streakDays = (h["streak_days"] as? Int) ?? 0
         dailyGoal = (h["daily_goal"] as? Int) ?? 10
         if let td = h["today"] as? [String: Any] {
             todayVerses = (td["verses"] as? Int) ?? 0
         }
-        if !surahs.isEmpty { return }
-        Task {
-            let res = await CharmStudioRouter.shared.invokeNativeAPI(method: "GET", path: "/api/quran/catalog", body: [:])
-            if let arr = res["surahs"] as? [[String: Any]] {
-                surahs = arr.compactMap { s in
-                    guard let num = s["number"] as? Int else { return nil }
-                    return NativeSurahItem(
-                        id: num,
-                        nameSimple: (s["name_simple"] as? String) ?? "Surah \(num)",
-                        nameArabic: (s["name_arabic"] as? String) ?? "",
-                        translatedName: (s["translated_name"] as? String) ?? "",
-                        versesCount: (s["verses_count"] as? Int) ?? 0
-                    )
-                }
-            }
-        }
     }
 
-    private func loadSurah(_ num: Int) {
-        loadingSurah = true
-        Task {
-            let res = await CharmStudioRouter.shared.invokeNativeAPI(method: "GET", path: "/api/quran/surah/\(num)", body: [:])
-            surahNameSimple = (res["name_simple"] as? String) ?? "Surah \(num)"
-            surahNameArabic = (res["name_arabic"] as? String) ?? ""
-            if let vArr = res["verses"] as? [[String: Any]] {
-                verses = vArr.map { v in
-                    let n = (v["number"] as? Int) ?? 0
-                    let key = (v["verse_key"] as? String) ?? "\(num):\(n)"
-                    return NativeAyahItem(
-                        id: key,
-                        number: n,
-                        arabic: (v["arabic"] as? String) ?? "",
-                        translation: (v["translation"] as? String) ?? ""
-                    )
-                }
+    private func refreshOfflineBadges() {
+        offlineSurahs = QuranOfflineVault.shared.offlineSurahNumbers(reciter: selectedReciter)
+        offlineMB = QuranOfflineVault.shared.offlineAudioUsedMB()
+    }
+
+    private func openSurahForReading(_ num: Int) {
+        selectedSurah = max(1, min(114, num))
+        QuranOfflineVault.shared.saveLastRead(surah: selectedSurah, reciter: selectedReciter)
+        loadSurahOffline(selectedSurah)
+        pane = .read
+    }
+
+    private func loadSurahOffline(_ num: Int) {
+        let res = QuranOfflineVault.shared.surahVersesPayload(surah: num)
+        surahNameSimple = (res["name_simple"] as? String) ?? "Surah \(num)"
+        surahNameArabic = (res["name_arabic"] as? String) ?? ""
+        surahPlace = ((res["revelation_place"] as? String) ?? "makkah").capitalized
+        if let vArr = res["verses"] as? [[String: Any]] {
+            verses = vArr.map { v in
+                let n = (v["number"] as? Int) ?? 0
+                let key = (v["verse_key"] as? String) ?? "\(num):\(n)"
+                return NativeAyahItem(
+                    id: key,
+                    number: n,
+                    arabic: (v["arabic"] as? String) ?? "",
+                    translation: (v["translation"] as? String) ?? ""
+                )
             }
-            loadingSurah = false
         }
     }
 
     private func playAndOpenSurah(_ num: Int) {
-        selectedSurah = num
-        pane = .read
-        loadSurah(num)
+        openSurahForReading(num)
+        let recKey = selectedReciter
+        let needsDownload = !offlineSurahs.contains(num)
+        if needsDownload { downloadingSurahs.insert(num) }
         Task {
             let res = await CharmStudioRouter.shared.invokeNativeAPI(
                 path: "/api/quran/import",
-                body: ["surah": num, "reciter": selectedReciter, "target": store.spkOutputTarget]
+                body: ["surah": num, "reciter": recKey, "target": store.spkOutputTarget]
             )
+            downloadingSurahs.remove(num)
+            refreshOfflineBadges()
             if let lyr = res["lyrics"] as? [String: Any], let lines = lyr["lines"] as? [[String: Any]] {
                 var map: [String: Double] = [:]
                 for ln in lines {
@@ -694,8 +1226,78 @@ struct NativeQuranView: View {
                 }
                 verseTimes = map
             }
-            loadCatalogAndHabits()
+            if let note = res["note"] as? String, !note.isEmpty {
+                store.showToast(note)
+            } else if let detail = res["detail"] as? String, !detail.isEmpty {
+                store.showToast(detail)
+            }
+            loadHabits()
             await store.refreshStatusNow()
+        }
+    }
+
+    private func downloadSingleSurah(_ num: Int) {
+        let recKey = selectedReciter
+        let rec = QuranReciterOption.all.first(where: { $0.id == recKey }) ?? QuranReciterOption.all[0]
+        downloadingSurahs.insert(num)
+        Task {
+            let saved = await QuranOfflineVault.shared.downloadSurahAudio(surah: num, reciter: rec)
+            downloadingSurahs.remove(num)
+            refreshOfflineBadges()
+            if saved != nil {
+                CharmHaptics.shared.success()
+                let name = surahs.first(where: { $0.id == num })?.nameSimple ?? "Surah \(num)"
+                store.showToast("Saved \(name) for offline listening")
+            } else {
+                CharmHaptics.shared.error()
+                store.showToast("Connect to Wi-Fi or 5G once to download Surah \(num)")
+            }
+        }
+    }
+
+    private func downloadSurahPack(_ ids: [Int], label: String) {
+        guard batchDownloadLabel == nil else { return }
+        let recKey = selectedReciter
+        let rec = QuranReciterOption.all.first(where: { $0.id == recKey }) ?? QuranReciterOption.all[0]
+        let todo = ids.filter { !QuranOfflineVault.shared.hasOfflineAudio(surah: $0, reciter: rec.id) }
+        guard !todo.isEmpty else {
+            store.showToast("\(label) is already saved offline!")
+            return
+        }
+        Task {
+            var okCount = 0
+            for (idx, sNum) in todo.enumerated() {
+                batchDownloadLabel = "Downloading \(label): \(idx + 1) of \(todo.count)…"
+                downloadingSurahs.insert(sNum)
+                if await QuranOfflineVault.shared.downloadSurahAudio(surah: sNum, reciter: rec) != nil {
+                    okCount += 1
+                }
+                downloadingSurahs.remove(sNum)
+                refreshOfflineBadges()
+            }
+            batchDownloadLabel = nil
+            if okCount == todo.count {
+                CharmHaptics.shared.success()
+                store.showToast("Saved \(okCount) Surahs for offline listening")
+            } else if okCount > 0 {
+                store.showToast("Saved \(okCount) of \(todo.count) Surahs offline")
+            } else {
+                CharmHaptics.shared.error()
+                store.showToast("Connect to internet once to download \(label)")
+            }
+        }
+    }
+
+    private func importOfflineSurahAudio(url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        if QuranOfflineVault.shared.importCustomSurahAudio(from: url, surah: selectedSurah, reciter: selectedReciter) != nil {
+            CharmHaptics.shared.success()
+            refreshOfflineBadges()
+            store.showToast("Imported offline audio for \(surahNameSimple)")
+        } else {
+            CharmHaptics.shared.error()
+            store.showToast("Could not import that audio file")
         }
     }
 
@@ -711,6 +1313,18 @@ struct NativeQuranView: View {
             }
         }
         return bestKey
+    }
+
+    private func bookmarkLabel(for vk: String) -> String {
+        let parts = vk.split(separator: ":")
+        guard let s = Int(parts.first ?? "") else { return vk }
+        let name = surahs.first(where: { $0.id == s })?.nameSimple ?? "Surah \(s)"
+        return "\(name) \(vk)"
+    }
+
+    private func formatTime(_ sec: Double) -> String {
+        let total = max(0, Int(floor(sec)))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     private func reloadStations() {

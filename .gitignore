@@ -5,6 +5,8 @@ backend/data/
 *.sqlite3
 *.wav
 *.mp3
+!ios_app/CHARMS3/Resources/QuranAudio/
+!ios_app/CHARMS3/Resources/QuranAudio/*.mp3
 *.flac
 *.m4a
 *.mp4

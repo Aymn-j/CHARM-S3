@@ -774,21 +774,34 @@ struct NativeAudioView: View {
                 if let createdId = pl["id"] as? String { pid = createdId }
             }
             var added = 0
+            var skippedDupes = 0
             for (idx, fileURL) in collected.enumerated() {
                 let scoped = fileURL.startAccessingSecurityScopedResource()
                 defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
                 await MainActor.run {
                     self.importProgressText = "Importing \(idx + 1) of \(collected.count)…"
                 }
-                if PhoneMusicVault.shared.importLocalFileURL(fileURL, playlistId: pid) != nil {
-                    added += 1
+                if let (tr, _) = PhoneMusicVault.shared.importLocalFileURL(fileURL, playlistId: pid) {
+                    if (tr["duplicate"] as? Bool) == true {
+                        skippedDupes += 1
+                    } else {
+                        added += 1
+                    }
                 }
             }
             await MainActor.run {
                 self.importProgressText = nil
                 self.store.refreshLibraryFromVault()
                 CharmHaptics.shared.success()
-                self.store.showToast(added > 0 ? "Added \(added) track\(added == 1 ? "" : "s")" : "No audio files found")
+                if added > 0 && skippedDupes > 0 {
+                    self.store.showToast("Added \(added) new · skipped \(skippedDupes) duplicate\(skippedDupes == 1 ? "" : "s")")
+                } else if added > 0 {
+                    self.store.showToast("Added \(added) track\(added == 1 ? "" : "s")")
+                } else if skippedDupes > 0 {
+                    self.store.showToast("Already in library (\(skippedDupes) duplicate\(skippedDupes == 1 ? "" : "s") skipped)")
+                } else {
+                    self.store.showToast("No audio files found")
+                }
             }
         }
     }

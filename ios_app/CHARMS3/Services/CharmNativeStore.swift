@@ -176,7 +176,7 @@ final class CharmNativeStore: ObservableObject {
     @Published var lyricsFound: Bool = false
     @Published var lyricsSynced: Bool = false
     @Published var lyricsIsQuran: Bool = false
-    @Published var lyricsOffsetS: Double = 0.0
+    @Published var lyricsOffsetS: Double = PhoneMusicVault.shared.defaultLyricsOffset()
     @Published var lyricsLines: [NativeLyricLine] = []
     @Published var lyricsPlain: String = ""
     @Published var lyricsLoading: Bool = false
@@ -909,6 +909,19 @@ final class CharmNativeStore: ObservableObject {
         }
         spkOutputTarget = target
         if wasPlaying && !curId.isEmpty {
+            if curId.hasPrefix("q_") {
+                let parts = curId.split(separator: "_").map(String.init)
+                if parts.count >= 3, let sNum = Int(parts[1]) {
+                    let qRes = await CharmStudioRouter.shared.invokeNativeAPI(
+                        path: "/api/quran/import",
+                        body: ["surah": sNum, "reciter": parts[2], "target": target, "seek": resumePos]
+                    )
+                    if let spk = qRes["speaker"] as? [String: Any] {
+                        applySpeakerPayload(spk)
+                    }
+                    return
+                }
+            }
             await playTrack(curId, seek: resumePos)
         }
     }
@@ -982,13 +995,14 @@ final class CharmNativeStore: ObservableObject {
     }
 
     func nudgeLyricsOffset(delta: Double) {
-        guard !spkTrackId.isEmpty else { return }
         let next = ((lyricsOffsetS + delta) * 10.0).rounded() / 10.0
         lyricsOffsetS = max(-15.0, min(15.0, next))
         let tid = spkTrackId
+        let savedVal = lyricsOffsetS
         Task {
-            _ = PhoneMusicVault.shared.updateLyricsOffset(tid: tid, offsetS: self.lyricsOffsetS)
+            _ = PhoneMusicVault.shared.updateLyricsOffset(tid: tid.isEmpty ? "_default" : tid, offsetS: savedVal)
         }
+        showToast("Lyrics timing saved (\(String(format: "%+.1fs", savedVal)))")
     }
 
     func loadLyrics(for tid: String, force: Bool = false) async {
@@ -1002,7 +1016,7 @@ final class CharmNativeStore: ObservableObject {
         lyricsFound = (lyr["found"] as? Bool) ?? false
         lyricsSynced = (lyr["synced"] as? Bool) ?? false
         lyricsIsQuran = (lyr["is_quran"] as? Bool) ?? false
-        lyricsOffsetS = (lyr["offset_s"] as? Double) ?? 0.0
+        lyricsOffsetS = (lyr["offset_s"] as? NSNumber)?.doubleValue ?? PhoneMusicVault.shared.defaultLyricsOffset()
         lyricsPlain = (lyr["plain"] as? String) ?? ""
         let rawLines = (lyr["lines"] as? [[String: Any]]) ?? []
         lyricsLines = rawLines.enumerated().map { idx, row in

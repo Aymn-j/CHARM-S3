@@ -25,7 +25,12 @@ targets:
         excludes:
           - Resources/WebApp
           - Resources/WebApp/**
+          - Resources/QuranAudio
+          - Resources/QuranAudio/**
       - path: CHARMS3/Resources/WebApp
+        type: folder
+        buildPhase: resources
+      - path: CHARMS3/Resources/QuranAudio
         type: folder
         buildPhase: resources
     dependencies:

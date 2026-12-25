@@ -108,7 +108,62 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         loadAll()
         setupRemoteTransportControls()
         setupAudioSessionObservers()
+        // Auto-deduplicate any identical tracks already present & repair metadata in background
+        deduplicateExistingTracksLocked()
         repairExistingTracksInBackground()
+    }
+
+    private func normalizedTrackKey(_ s: String) -> String {
+        s.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9\\p{L}]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func deduplicateExistingTracksLocked() {
+        var seenKey = Set<String>()
+        var kept: [[String: Any]] = []
+        var idRemap: [String: String] = [:]
+        var keyToId: [String: String] = [:]
+        var removedAny = false
+
+        for tr in tracks {
+            guard let tid = tr["id"] as? String else { continue }
+            let nm = normalizedTrackKey((tr["name"] as? String) ?? "")
+            let bytes = (tr["bytes"] as? Int) ?? 0
+            let dur = Int(((tr["duration_s"] as? Double) ?? 0).rounded())
+            let sig = "\(nm)|\(bytes)|\(dur / 2)"
+            if !nm.isEmpty && bytes > 1024 && seenKey.contains(sig), let keepId = keyToId[sig] {
+                idRemap[tid] = keepId
+                removedAny = true
+                if let ext = tr["ext"] as? String {
+                    try? FileManager.default.removeItem(at: musicDir.appendingPathComponent("\(tid).\(ext)"))
+                }
+                try? FileManager.default.removeItem(at: coversDir.appendingPathComponent("\(tid).jpg"))
+                try? FileManager.default.removeItem(at: musicDir.appendingPathComponent("esp24k_\(tid).wav"))
+            } else {
+                if !nm.isEmpty && bytes > 1024 {
+                    seenKey.insert(sig)
+                    keyToId[sig] = tid
+                }
+                kept.append(tr)
+            }
+        }
+        guard removedAny else { return }
+        tracks = kept
+        for i in 0..<playlists.count {
+            let ids = (playlists[i]["track_ids"] as? [String]) ?? []
+            var dedupIds: [String] = []
+            var seenInPl = Set<String>()
+            for rawId in ids {
+                let mapped = idRemap[rawId] ?? rawId
+                if !seenInPl.contains(mapped) {
+                    seenInPl.insert(mapped)
+                    dedupIds.append(mapped)
+                }
+            }
+            playlists[i]["track_ids"] = dedupIds
+        }
+        saveLibraryLocked()
     }
 
     private func setupAudioSessionObservers() {
@@ -680,25 +735,67 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             cacheLyrics(tid: tid, payload: parsed)
         }
 
+        let normName = normalizedTrackKey(finalName)
+        let normFile = filename.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+
+        lock.lock()
+        // Prevent duplicate music imports (matches same filename+size OR same normalized title+duration)
+        if let existing = tracks.first(where: { tr in
+            let exBytes = (tr["bytes"] as? Int) ?? 0
+            let exFile = ((tr["orig_filename"] as? String) ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let exName = normalizedTrackKey((tr["name"] as? String) ?? "")
+            let exDur = (tr["duration_s"] as? Double) ?? 0.0
+            if exBytes == fileSize && fileSize > 4096 {
+                if !exFile.isEmpty && exFile == normFile { return true }
+                if !normName.isEmpty && exName == normName { return true }
+                if abs(exDur - durS) <= 1.2 { return true }
+            }
+            if !normName.isEmpty && exName == normName && abs(exDur - durS) <= 2.2 && durS > 5.0 {
+                return true
+            }
+            return false
+        }), let existingId = existing["id"] as? String {
+            // Link into target playlist once if not already present, and delete redundant newly copied file!
+            let targetPid = playlists.contains(where: { ($0["id"] as? String) == playlistId }) ? playlistId : activePlaylistId
+            if let pi = playlists.firstIndex(where: { ($0["id"] as? String) == targetPid }) {
+                var ids = (playlists[pi]["track_ids"] as? [String]) ?? []
+                if !ids.contains(existingId) {
+                    ids.append(existingId)
+                    playlists[pi]["track_ids"] = ids
+                    saveLibraryLocked()
+                }
+            }
+            let lib = ["tracks": tracks, "playlists": playlists, "active_playlist_id": activePlaylistId] as [String: Any]
+            lock.unlock()
+            try? FileManager.default.removeItem(at: dstURL)
+            if hasCover {
+                try? FileManager.default.removeItem(at: coversDir.appendingPathComponent("\(tid).jpg"))
+            }
+            var dupTrack = existing
+            dupTrack["duplicate"] = true
+            return (dupTrack, lib)
+        }
+
         let track: [String: Any] = [
             "id": tid,
             "name": finalName,
             "artist": finalArtist,
+            "orig_filename": filename,
             "ext": ext,
             "duration_s": durS,
             "bytes": fileSize,
             "fav": false,
             "has_cover": hasCover,
+            "cover_scanned": true,
             "is_video": isVideo,
             "created_at": Int(Date().timeIntervalSince1970)
         ]
 
-        lock.lock()
         tracks.append(track)
         let targetPid = playlists.contains(where: { ($0["id"] as? String) == playlistId }) ? playlistId : activePlaylistId
         if let pi = playlists.firstIndex(where: { ($0["id"] as? String) == targetPid }) {
             var ids = (playlists[pi]["track_ids"] as? [String]) ?? []
-            ids.append(tid)
+            if !ids.contains(tid) { ids.append(tid) }
             playlists[pi]["track_ids"] = ids
         }
         saveLibraryLocked()
@@ -879,7 +976,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return (tid, true)
     }
 
-    func playLocalFileURL(_ url: URL, title: String, artist: String = "Lecture", trackId: String? = nil, volume: Int? = nil) -> Bool {
+    func playLocalFileURL(_ url: URL, title: String, artist: String = "Lecture", trackId: String? = nil, volume: Int? = nil, seek: Double = 0.0) -> Bool {
         stopAll()
         configureAudioSession()
         do {
@@ -889,6 +986,9 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             volumePct = max(0, min(100, vol))
             p.volume = Float(volumePct) / 100.0
             p.prepareToPlay()
+            if seek > 0.2 && p.duration > 1.0 {
+                p.currentTime = min(p.duration - 0.4, max(0.0, seek))
+            }
             p.play()
 
             lock.lock()
@@ -1102,9 +1202,13 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     /// Streams directly to disk while transcoding (< 1 MB RAM!) and falls back to ID3-stripped MP3 if needed.
     func espStreamData(tid: String, startSeconds: Double = 0) -> (Data, String)? {
         guard let srcURL = trackFileURL(tid: tid) else { return nil }
-        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_\(tid).wav")
+        return espStreamData(forFileURL: srcURL, cacheKey: tid, startSeconds: startSeconds)
+    }
+
+    func espStreamData(forFileURL srcURL: URL, cacheKey: String, startSeconds: Double = 0) -> (Data, String)? {
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_\(cacheKey).wav")
         // R5: Serialize per-track transcoding and write atomically via a unique temp file so ESP32 never reads a half-written WAV!
-        let trackLock = lockForTrack(tid)
+        let trackLock = lockForTrack(cacheKey)
         trackLock.lock()
         var fullWav: Data? = nil
         if FileManager.default.fileExists(atPath: cacheURL.path),
@@ -1113,7 +1217,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             fullWav = cached
         } else {
             let tmpURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("esp24k_\(tid).tmp.\(UUID().uuidString).wav")
+                .appendingPathComponent("esp24k_\(cacheKey).tmp.\(UUID().uuidString).wav")
             try? FileManager.default.removeItem(at: tmpURL)
             do {
                 try transcodeToWav24k(srcURL: srcURL, dstURL: tmpURL)
@@ -1569,10 +1673,19 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         lock.unlock()
     }
 
+    private static let defaultLyricsOffsetKey = "charm_stage_default_lyrics_offset_s"
+
+    func defaultLyricsOffset() -> Double {
+        UserDefaults.standard.double(forKey: Self.defaultLyricsOffsetKey)
+    }
+
     func updateLyricsOffset(tid: String, offsetS: Double) -> [String: Any] {
+        let rounded = (offsetS * 10.0).rounded() / 10.0
+        UserDefaults.standard.set(rounded, forKey: Self.defaultLyricsOffsetKey)
         lock.lock()
-        var cur = lyricsCache[tid] ?? ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": 0.0]
-        cur["offset_s"] = offsetS
+        var cur = lyricsCache[tid] ?? ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": rounded]
+        cur["offset_s"] = rounded
+        cur["offset_custom"] = true
         lyricsCache[tid] = cur
         saveLyricsCacheLocked()
         lock.unlock()
@@ -1797,18 +1910,27 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     }
 
     func fetchLyrics(tid: String) async -> [String: Any] {
+        let defOff = defaultLyricsOffset()
         lock.lock()
-        if let hit = lyricsCache[tid] { lock.unlock(); return hit }
+        if var hit = lyricsCache[tid] {
+            let hasCustom = (hit["offset_custom"] as? Bool) ?? false
+            if !hasCustom {
+                hit["offset_s"] = defOff
+            }
+            lock.unlock()
+            return hit
+        }
         let tr = tracks.first(where: { ($0["id"] as? String) == tid })
         lock.unlock()
         guard let name = tr?["name"] as? String else {
-            return ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": 0]
+            return ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": defOff]
         }
         let artist = (tr?["artist"] as? String) ?? ""
         // 1) Check embedded lyrics directly inside the audio file first (100% offline!)
         if let fileURL = trackFileURL(tid: tid),
            let embedded = extractEmbeddedLyrics(from: AVURLAsset(url: fileURL), fileURL: fileURL) {
-            let out = parseLRCPayload(text: embedded, source: "embedded", name: name, artist: artist)
+            var out = parseLRCPayload(text: embedded, source: "embedded", name: name, artist: artist)
+            out["offset_s"] = defOff
             cacheLyrics(tid: tid, payload: out)
             return out
         }
@@ -1818,11 +1940,12 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
               let (data, _) = try? await URLSession.shared.data(from: url),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
               let best = arr.first else {
-            return ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": 0]
+            return ["found": false, "synced": false, "lines": [[String: Any]](), "plain": "", "offset_s": defOff]
         }
         let syncedRaw = (best["syncedLyrics"] as? String) ?? ""
         let plainRaw = (best["plainLyrics"] as? String) ?? ""
-        let out = parseLRCPayload(text: !syncedRaw.isEmpty ? syncedRaw : plainRaw, source: "lrclib", name: name, artist: artist)
+        var out = parseLRCPayload(text: !syncedRaw.isEmpty ? syncedRaw : plainRaw, source: "lrclib", name: name, artist: artist)
+        out["offset_s"] = defOff
         cacheLyrics(tid: tid, payload: out)
         return out
     }

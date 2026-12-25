@@ -969,6 +969,23 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
             return .text("Lecture not found", status: 404)
         }
+        if req.path.hasPrefix("/esp-stream/quran/") {
+            let tail = String(req.path.dropFirst("/esp-stream/quran/".count)).removingPercentEncoding ?? ""
+            let parts = tail.split(separator: "/").map(String.init)
+            if parts.count >= 2, let surah = Int(parts[1]) {
+                let recId = parts[0]
+                let seekS = Double(req.query["seek"] ?? "0") ?? 0.0
+                if let localURL = QuranOfflineVault.shared.exactLocalAudioURL(surah: surah, reciter: recId),
+                   let (data, mime) = PhoneMusicVault.shared.espStreamData(
+                       forFileURL: localURL,
+                       cacheKey: "q_\(surah)_\(recId)",
+                       startSeconds: seekS
+                   ) {
+                    return .bytes(data, contentType: mime)
+                }
+            }
+            return .text("Offline Quran audio not found", status: 404)
+        }
         if !req.path.hasPrefix("/api/") {
             return serveStaticAsset(path: req.path)
         }
@@ -1593,9 +1610,21 @@ final class CharmStudioRouter: @unchecked Sendable {
             lock.unlock()
             if espOn && !tid.isEmpty, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
                 let clamped = durS > 0 ? max(0.0, min(durS - 0.5, pos)) : max(0.0, pos)
-                let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
                 let seekParam = String(format: "%.2f", clamped)
-                let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)?seek=\(seekParam)"
+                let streamUrl: String
+                if tid.hasPrefix("q_") {
+                    let parts = tid.split(separator: "_").map(String.init)
+                    if parts.count >= 3, let sNum = Int(parts[1]) {
+                        let recId = parts[2]
+                        streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/quran/\(recId)/\(sNum)?seek=\(seekParam)"
+                    } else {
+                        let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
+                        streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)?seek=\(seekParam)"
+                    }
+                } else {
+                    let enc = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
+                    streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/music/\(enc)?seek=\(seekParam)"
+                }
                 await CharmLocalHTTPServer.shared.ensureLanAudioRelayReadyAsync()
                 lock.lock()
                 espSeekBaseS = clamped
@@ -1684,71 +1713,159 @@ final class CharmStudioRouter: @unchecked Sendable {
             PhoneMusicVault.shared.cacheLyrics(tid: tid, payload: lyr)
             return .json(["track_id": tid, "lyrics": lyr, "library": PhoneMusicVault.shared.libraryJSON()])
         }
-        if path == "/api/quran/import" && method == "POST" {
-            let surah = (jsonBody["surah"] as? Int) ?? 18
+        if path == "/api/quran/offline-status" && method == "GET" {
+            let recKey = req.query["reciter"] ?? "alafasy"
+            let nums = Array(QuranOfflineVault.shared.offlineSurahNumbers(reciter: recKey)).sorted()
+            return .json([
+                "reciter": recKey,
+                "offline_surahs": nums,
+                "downloaded_count": QuranOfflineVault.shared.downloadedCount(),
+                "used_mb": (QuranOfflineVault.shared.offlineAudioUsedMB() * 100).rounded() / 100
+            ])
+        }
+        if path == "/api/quran/download" && method == "POST" {
+            let surah = (jsonBody["surah"] as? Int) ?? 1
             let recKey = (jsonBody["reciter"] as? String) ?? "alafasy"
             let rec = QuranReciterOption.all.first(where: { $0.id == recKey }) ?? QuranReciterOption.all[0]
+            if let savedURL = await QuranOfflineVault.shared.downloadSurahAudio(surah: surah, reciter: rec) {
+                let dur = QuranOfflineVault.shared.audioDurationSeconds(for: savedURL)
+                return .json([
+                    "ok": true,
+                    "surah": surah,
+                    "reciter": rec.id,
+                    "duration_s": dur,
+                    "offline_surahs": Array(QuranOfflineVault.shared.offlineSurahNumbers(reciter: rec.id)).sorted()
+                ])
+            }
+            return .json([
+                "ok": false,
+                "detail": "Connect to Wi-Fi or cellular once to download this Surah for offline listening."
+            ], status: 503)
+        }
+        if path == "/api/quran/delete-offline" && method == "POST" {
+            if (jsonBody["all"] as? Bool) == true {
+                QuranOfflineVault.shared.deleteAllDownloadedAudio()
+            } else if let surah = jsonBody["surah"] as? Int {
+                let recKey = (jsonBody["reciter"] as? String) ?? "alafasy"
+                QuranOfflineVault.shared.deleteDownloadedAudio(surah: surah, reciter: recKey)
+            }
+            return .json(["ok": true, "used_mb": (QuranOfflineVault.shared.offlineAudioUsedMB() * 100).rounded() / 100])
+        }
+        if path == "/api/quran/import" && method == "POST" {
+            let surah = max(1, min(114, (jsonBody["surah"] as? Int) ?? 1))
+            let recKey = (jsonBody["reciter"] as? String) ?? "alafasy"
+            let seekReq = (jsonBody["seek"] as? NSNumber)?.doubleValue ?? 0.0
+            let reqRec = QuranReciterOption.all.first(where: { $0.id == recKey }) ?? QuranReciterOption.all[0]
             let vResp = await fetchSurahVersesPayload(surah: surah)
             let nameS = (vResp["name_simple"] as? String) ?? "Surah \(surah)"
+
+            // 100% Offline-First Resolution:
+            // 1) Local downloaded or bundled MP3 for chosen reciter
+            // 2) If missing, download & cache permanently offline (works whenever internet is available)
+            // 3) If truly offline, fall back to any saved offline reciter for this Surah (e.g. bundled Alafasy)
+            var effectiveRec = reqRec
+            var localURL = QuranOfflineVault.shared.exactLocalAudioURL(surah: surah, reciter: reqRec.id)
+            var statusNote: String? = nil
+            if localURL == nil {
+                localURL = await QuranOfflineVault.shared.downloadSurahAudio(surah: surah, reciter: reqRec)
+            }
+            if localURL == nil, let fb = QuranOfflineVault.shared.fallbackAnyLocalAudioURL(surah: surah) {
+                localURL = fb.url
+                effectiveRec = fb.reciter
+                statusNote = "Offline mode: playing saved \(fb.reciter.name) recitation"
+            }
+
+            let tid = "q_\(surah)_\(effectiveRec.id)"
             let title = String(format: "Surah %03d · %@", surah, nameS)
-            let tid = "q_\(surah)_\(rec.id)"
-            let mp3Url = rec.mp3URL(surah: surah)
-            let lyr = buildQuranLyricsPayload(vResp: vResp, surah: surah, reciterName: rec.name)
+            QuranOfflineVault.shared.saveLastRead(surah: surah, reciter: effectiveRec.id)
+
+            guard let audioURL = localURL else {
+                let lyr = buildQuranLyricsPayload(vResp: vResp, surah: surah, reciterName: reqRec.name, durationS: 0.0)
+                PhoneMusicVault.shared.cacheLyrics(tid: tid, payload: lyr)
+                return .json([
+                    "offline_missing": true,
+                    "detail": "Audio for \(nameS) isn't saved offline yet. Connect to internet once and tap Download — you can still read all 114 Surahs offline right now!",
+                    "lyrics": lyr,
+                    "speaker": activeSpeakerStatusJSON(),
+                    "habits": PhoneMusicVault.shared.habitsStatsJSON()
+                ])
+            }
+
+            let durS = QuranOfflineVault.shared.audioDurationSeconds(for: audioURL)
+            let lyr = buildQuranLyricsPayload(vResp: vResp, surah: surah, reciterName: effectiveRec.name, durationS: durS)
             PhoneMusicVault.shared.cacheLyrics(tid: tid, payload: lyr)
 
-            // D3: Respect active output target (puck ONLY if target == "esp" AND puck has STA internet; else iPhone ONLY!)
+            // Route to CHARM speaker via local iPhone LAN relay (ZERO internet needed!) OR locally on iPhone / JBL Go 3
             let reqTarget = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
             lock.lock()
             let og = outdoorGuardMode
-            let espSta = (espStatus["wifi_sta"] as? Bool) == true
             let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0
             lock.unlock()
             let target = (reqTarget == "esp" && og) ? "iphone" : reqTarget
-            if target == "esp" && espSta && isConn {
+            if target == "esp" && isConn, let ip = CharmLocalHTTPServer.localWiFiIPv4() {
                 PhoneMusicVault.shared.stopAll()
-                _ = try? await api.playRadio(url: mp3Url, name: title, trackId: tid, artist: rec.name)
-                lock.lock()
-                espSpeakerStreaming = true
-                espLastTrackId = tid
-                espLastTitle = title
-                espLastArtist = rec.name
-                espLastDurationS = 0.0
-                espPlayStartDate = Date()
-                espSeekBaseS = 0.0
-                espPausedPosS = 0.0
-                espPausedTrackId = tid
-                espPausedStreamUrl = mp3Url
-                espPausedIsRadio = false
-                lock.unlock()
-                PhoneMusicVault.shared.startBackgroundKeepAlive(
-                    title: title, artist: rec.name, trackId: tid, durationS: 0.0, elapsedS: 0.0
-                )
+                await CharmLocalHTTPServer.shared.ensureLanAudioRelayReadyAsync()
+                let prepared: (Data, String)? = await Task.detached(priority: .userInitiated) {
+                    PhoneMusicVault.shared.espStreamData(forFileURL: audioURL, cacheKey: tid)
+                }.value
+                if prepared != nil {
+                    let clampedSeek = durS > 1.0 ? max(0.0, min(durS - 0.5, seekReq)) : max(0.0, seekReq)
+                    let seekSuffix = clampedSeek > 0.2 ? String(format: "?seek=%.2f", clampedSeek) : ""
+                    let streamUrl = "http://\(ip):\(CharmLocalHTTPServer.shared.lanRelayPort)/esp-stream/quran/\(effectiveRec.id)/\(surah)\(seekSuffix)"
+                    if (try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: effectiveRec.name)) != nil {
+                        lock.lock()
+                        espSpeakerStreaming = true
+                        espLastTrackId = tid
+                        espLastTitle = title
+                        espLastArtist = effectiveRec.name
+                        espLastDurationS = durS
+                        espPlayStartDate = Date()
+                        espSeekBaseS = clampedSeek
+                        espPausedPosS = clampedSeek
+                        espPausedTrackId = tid
+                        espPausedStreamUrl = ""
+                        espPausedIsRadio = false
+                        lock.unlock()
+                        PhoneMusicVault.shared.startBackgroundKeepAlive(
+                            title: title, artist: effectiveRec.name, trackId: tid, durationS: durS, elapsedS: clampedSeek
+                        )
+                    } else {
+                        _ = PhoneMusicVault.shared.playLocalFileURL(audioURL, title: title, artist: effectiveRec.name, trackId: tid, seek: seekReq)
+                    }
+                } else {
+                    _ = PhoneMusicVault.shared.playLocalFileURL(audioURL, title: title, artist: effectiveRec.name, trackId: tid, seek: seekReq)
+                }
             } else {
                 lock.lock()
                 espSpeakerStreaming = false
                 espSeekBaseS = 0.0
                 espPausedTrackId = ""
                 espPausedStreamUrl = ""
+                espPausedPosS = 0.0
                 espPausedIsRadio = false
                 lock.unlock()
                 PhoneMusicVault.shared.stopBackgroundKeepAlive()
                 if isConn { _ = try? await api.stopRadio() }
-                _ = PhoneMusicVault.shared.playRemoteStream(urlStr: mp3Url, title: title, artist: rec.name, trackId: tid)
+                _ = PhoneMusicVault.shared.playLocalFileURL(audioURL, title: title, artist: effectiveRec.name, trackId: tid, seek: seekReq)
             }
             let habits = PhoneMusicVault.shared.logHabit(verses: 0, seconds: 0, surah: surah, sessionInc: 1)
             let trackObj: [String: Any] = [
-                "id": tid, "name": title, "artist": rec.name, "duration_s": 0, "bytes": 0,
+                "id": tid, "name": title, "artist": effectiveRec.name, "duration_s": durS, "bytes": 0,
                 "fav": false, "has_cover": false, "is_video": false, "created_at": Int(Date().timeIntervalSince1970)
             ]
-            return .json([
+            var respDict: [String: Any] = [
                 "track": trackObj,
                 "reused": false,
+                "offline": true,
+                "duration_s": durS,
                 "playlist_id": "p_default",
                 "library": PhoneMusicVault.shared.libraryJSON(),
                 "lyrics": lyr,
                 "speaker": activeSpeakerStatusJSON(),
                 "habits": habits
-            ])
+            ]
+            if let note = statusNote { respDict["note"] = note }
+            return .json(respDict)
         }
         if path == "/api/radio/stations" {
             if method == "GET" {
@@ -2368,6 +2485,17 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
         }
         if !tid.isEmpty {
+            if tid.hasPrefix("q_") {
+                let parts = tid.split(separator: "_").map(String.init)
+                if parts.count >= 3, let sNum = Int(parts[1]) {
+                    let resp = await invokeLocalJSON(
+                        path: "/api/quran/import",
+                        body: ["surah": sNum, "reciter": parts[2], "target": "esp", "seek": pos]
+                    )
+                    pushStatusToNativeStore()
+                    return (200..<300).contains(resp.status)
+                }
+            }
             let resp = await invokeLocalJSON(path: "/api/music/play", body: ["track_id": tid, "target": "esp", "seek": pos])
             pushStatusToNativeStore()
             return (200..<300).contains(resp.status)
@@ -2434,45 +2562,56 @@ final class CharmStudioRouter: @unchecked Sendable {
     }
 
     private func fetchQuranChaptersCached() async -> [[String: Any]] {
+        let offline = QuranOfflineVault.shared.allChaptersJSON()
+        if !offline.isEmpty { return offline }
         lock.lock(); let cached = quranChaptersCache; lock.unlock()
         if let cached { return cached }
         if let list = try? await api.fetchAllSurahs(), !list.isEmpty {
             let mapped: [[String: Any]] = list.map {
                 ["number": $0.number, "name_simple": $0.nameSimple, "name_arabic": $0.nameArabic,
                  "translated_name": $0.translatedName, "verses_count": $0.versesCount,
-                 "revelation_place": "makkah", "bismillah_pre": $0.number != 9]
+                 "revelation_place": "makkah", "bismillah_pre": $0.number != 1 && $0.number != 9]
             }
             lock.lock(); quranChaptersCache = mapped; lock.unlock()
             return mapped
         }
-        return [
-            ["number": 1, "name_simple": "Al-Fatihah", "name_arabic": "الفاتحة", "translated_name": "The Opener", "verses_count": 7, "revelation_place": "makkah", "bismillah_pre": false],
-            ["number": 18, "name_simple": "Al-Kahf", "name_arabic": "الكهف", "translated_name": "The Cave", "verses_count": 110, "revelation_place": "makkah", "bismillah_pre": true],
-            ["number": 36, "name_simple": "Ya-Sin", "name_arabic": "يس", "translated_name": "Ya Sin", "verses_count": 83, "revelation_place": "makkah", "bismillah_pre": true],
-            ["number": 55, "name_simple": "Ar-Rahman", "name_arabic": "الرحمن", "translated_name": "The Beneficent", "verses_count": 78, "revelation_place": "madinah", "bismillah_pre": true],
-            ["number": 67, "name_simple": "Al-Mulk", "name_arabic": "الملك", "translated_name": "The Sovereignty", "verses_count": 30, "revelation_place": "makkah", "bismillah_pre": true],
-            ["number": 112, "name_simple": "Al-Ikhlas", "name_arabic": "الإخلاص", "translated_name": "The Sincerity", "verses_count": 4, "revelation_place": "makkah", "bismillah_pre": true]
-        ]
+        return []
     }
 
-    private func buildQuranLyricsPayload(vResp: [String: Any], surah: Int, reciterName: String) -> [String: Any] {
+    private func buildQuranLyricsPayload(vResp: [String: Any], surah: Int, reciterName: String, durationS: Double = 0.0) -> [String: Any] {
         let verses = (vResp["verses"] as? [[String: Any]]) ?? []
-        var lines: [[String: Any]] = []
-        var t = 0.0
+        var weights: [Double] = []
+        weights.reserveCapacity(verses.count)
         for v in verses {
             let ar = (v["arabic"] as? String) ?? ""
+            let chars = max(12.0, Double(ar.count))
+            weights.append(chars)
+        }
+        let totalWeight = max(1.0, weights.reduce(0, +))
+        let hasBismillahIntro = (surah != 1 && surah != 9 && durationS > 15.0)
+        let introLead = hasBismillahIntro ? min(4.8, durationS * 0.08) : 0.0
+        let usableDur = max(0.0, durationS - introLead)
+
+        var lines: [[String: Any]] = []
+        var t = introLead
+        for (idx, v) in verses.enumerated() {
+            let ar = (v["arabic"] as? String) ?? ""
             let tr = (v["translation"] as? String) ?? ""
-            let vk = (v["verse_key"] as? String) ?? "\(surah):\(lines.count + 1)"
-            lines.append(["t": t, "text": ar, "translation": tr, "verse_key": vk])
-            let words = max(4, ar.split(separator: " ").count)
-            t += max(3.5, Double(words) * 0.65)
+            let vk = (v["verse_key"] as? String) ?? "\(surah):\(idx + 1)"
+            lines.append(["t": (t * 10.0).rounded() / 10.0, "text": ar, "translation": tr, "verse_key": vk])
+            if usableDur > 2.0 {
+                t += usableDur * (weights[idx] / totalWeight)
+            } else {
+                let words = max(4, ar.split(separator: " ").count)
+                t += max(3.5, Double(words) * 0.65)
+            }
         }
         let nameSimple = (vResp["name_simple"] as? String) ?? "Surah \(surah)"
         let nameArabic = (vResp["name_arabic"] as? String) ?? ""
         return [
             "found": !lines.isEmpty,
             "synced": !lines.isEmpty,
-            "exact_sync": false,
+            "exact_sync": durationS > 2.0,
             "is_quran": true,
             "surah": surah,
             "surah_name": nameSimple,
@@ -2488,11 +2627,15 @@ final class CharmStudioRouter: @unchecked Sendable {
             "lines": lines,
             "plain": "",
             "offset_s": 0.0,
-            "source": "quran.com"
+            "source": "offline_uthmani"
         ]
     }
 
     private func fetchSurahVersesPayload(surah: Int) async -> [String: Any] {
+        let offline = QuranOfflineVault.shared.surahVersesPayload(surah: surah)
+        if let v = offline["verses"] as? [[String: Any]], !v.isEmpty {
+            return offline
+        }
         let verses = (try? await api.fetchSurahVerses(surah: surah)) ?? []
         let chapters = await fetchQuranChaptersCached()
         let meta = chapters.first(where: { ($0["number"] as? Int) == surah })

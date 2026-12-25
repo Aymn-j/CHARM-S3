@@ -241,17 +241,65 @@ struct QuranReciterOption: Identifiable, Hashable, Sendable {
     let name: String
     let qcomId: Int?
     let mp3Prefix: String
+    let fallbackPrefix: String?
+    let fallbackPadZero: Bool
 
     func mp3URL(surah: Int) -> String {
         String(format: "%@%03d.mp3", mp3Prefix, surah)
     }
 
+    func mp3URLs(surah: Int) -> [String] {
+        var list = [mp3URL(surah: surah)]
+        if let fb = fallbackPrefix {
+            let u = fallbackPadZero
+                ? String(format: "%@%03d.mp3", fb, surah)
+                : "\(fb)\(surah).mp3"
+            if !list.contains(u) { list.append(u) }
+        }
+        return list
+    }
+
     static let all: [QuranReciterOption] = [
-        .init(id: "alafasy", name: "Mishary Alafasy", qcomId: 7, mp3Prefix: "https://download.quranicaudio.com/qdc/mishari_al_afasy/murattal/"),
-        .init(id: "dosari", name: "Yasser Al-Dosari", qcomId: 97, mp3Prefix: "https://server11.mp3quran.net/yasser/"),
-        .init(id: "maher", name: "Maher Al-Muaiqly", qcomId: nil, mp3Prefix: "https://server12.mp3quran.net/maher/"),
-        .init(id: "basit", name: "Abdul Basit", qcomId: 2, mp3Prefix: "https://server7.mp3quran.net/basit/"),
-        .init(id: "sudais", name: "Al-Sudais", qcomId: 3, mp3Prefix: "https://server11.mp3quran.net/sds/")
+        .init(
+            id: "alafasy",
+            name: "Mishary Alafasy",
+            qcomId: 7,
+            mp3Prefix: "https://server8.mp3quran.net/afs/",
+            fallbackPrefix: "https://download.quranicaudio.com/qdc/mishari_al_afasy/murattal/",
+            fallbackPadZero: false
+        ),
+        .init(
+            id: "dosari",
+            name: "Yasser Al-Dosari",
+            qcomId: 97,
+            mp3Prefix: "https://server11.mp3quran.net/yasser/",
+            fallbackPrefix: nil,
+            fallbackPadZero: true
+        ),
+        .init(
+            id: "maher",
+            name: "Maher Al-Muaiqly",
+            qcomId: nil,
+            mp3Prefix: "https://server12.mp3quran.net/maher/",
+            fallbackPrefix: nil,
+            fallbackPadZero: true
+        ),
+        .init(
+            id: "basit",
+            name: "Abdul Basit",
+            qcomId: 2,
+            mp3Prefix: "https://server7.mp3quran.net/basit/",
+            fallbackPrefix: nil,
+            fallbackPadZero: true
+        ),
+        .init(
+            id: "sudais",
+            name: "Al-Sudais",
+            qcomId: 3,
+            mp3Prefix: "https://server11.mp3quran.net/sds/",
+            fallbackPrefix: nil,
+            fallbackPadZero: true
+        )
     ]
 }
 

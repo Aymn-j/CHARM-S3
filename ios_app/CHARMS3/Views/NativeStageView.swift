@@ -283,8 +283,11 @@ struct NativeStageView: View {
 
                     Menu("Lyric Timing (\(String(format: "%+.1fs", store.lyricsOffsetS)))") {
                         Button("Earlier (-0.5s)") { store.nudgeLyricsOffset(delta: -0.5) }
+                        Button("Earlier (-0.1s)") { store.nudgeLyricsOffset(delta: -0.1) }
+                        Button("Later (+0.1s)") { store.nudgeLyricsOffset(delta: 0.1) }
                         Button("Later (+0.5s)") { store.nudgeLyricsOffset(delta: 0.5) }
-                        Button("Reset Timing") { store.nudgeLyricsOffset(delta: -store.lyricsOffsetS) }
+                        Divider()
+                        Button("Reset to 0.0s") { store.nudgeLyricsOffset(delta: -store.lyricsOffsetS) }
                     }
 
                     Button {
