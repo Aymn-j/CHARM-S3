@@ -32,6 +32,7 @@ struct NativeCameraView: View {
     @State private var thumbPop: Bool = false
     @State private var showSentrySheet: Bool = false
     @State private var showSettingsSheet: Bool = false
+    @State private var showGuestInbox: Bool = false
     @State private var lapseIntervalS: Double = 2.0
     @State private var pinchStartZoom: Double = 1.0
     @State private var showSlowCaptureRing: Bool = false
@@ -195,6 +196,11 @@ struct NativeCameraView: View {
         .sheet(isPresented: $showSettingsSheet) {
             NativeSettingsView(store: store, currentScreenName: "Camera")
                 .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showGuestInbox) {
+            NativeGuestInboxView(store: store)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -475,6 +481,25 @@ struct NativeCameraView: View {
                         store.onRequestOpenIntercom?()
                     }
                     .symbolEffect(.bounce, value: store.intercomRinging)
+
+                    Button {
+                        CharmHaptics.shared.light()
+                        showGuestInbox = true
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: store.unreadGuestCount > 0 ? "bubble.left.fill" : "bubble.left")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(store.unreadGuestCount > 0 ? Color(red: 0.376, green: 0.722, blue: 1.0) : .white.opacity(0.9))
+                                .frame(width: 36, height: 36)
+                            if store.unreadGuestCount > 0 {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 8, height: 8)
+                                    .offset(x: -5, y: 6)
+                            }
+                        }
+                    }
+                    .buttonStyle(CharmInteractiveButtonStyle())
 
                     topIconButton(
                         icon: "slider.horizontal.3",

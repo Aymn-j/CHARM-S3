@@ -283,14 +283,14 @@ struct NativeAudioView: View {
                                 .lineLimit(1)
                         }
                         HStack(spacing: 8) {
-                            // AirPlay-style output route toggle (iPhone / Puck)
+                            // Clean output route toggle (iPhone / CHARM)
                             Button {
                                 CharmHaptics.shared.medium()
                                 let next = store.spkOutputTarget == "esp" ? "iphone" : "esp"
                                 Task { await store.setOutputTarget(next) }
                             } label: {
                                 Label(
-                                    store.spkOutputTarget == "esp" ? "Puck Speaker" : "iPhone",
+                                    store.spkOutputTarget == "esp" ? "CHARM" : "iPhone",
                                     systemImage: store.spkOutputTarget == "esp" ? "hifispeaker.fill" : "iphone"
                                 )
                                 .font(.caption.weight(.semibold))
@@ -303,6 +303,11 @@ struct NativeAudioView: View {
                                 )
                             }
                             .buttonStyle(CharmInteractiveButtonStyle())
+
+                            // Native Apple Bluetooth / AirPlay Speaker Picker (JBL Go 3, AirPods, HomePod)
+                            CharmAirPlayRouteButton(tint: .white)
+                                .frame(width: 30, height: 28)
+                                .charmCapsuleGlass(interactive: true)
 
                             Button {
                                 CharmHaptics.shared.light()
@@ -518,7 +523,7 @@ struct NativeAudioView: View {
             Text(searchText.isEmpty ? "Your Music Library is Empty" : "No Matching Songs")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("Import songs or an entire album folder from Files to play on your iPhone or Puck speaker.")
+            Text("Import songs or an entire album folder from Files to play on your iPhone, Bluetooth speaker, or CHARM.")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.62))
                 .multilineTextAlignment(.center)
@@ -554,7 +559,7 @@ struct NativeAudioView: View {
                                 .foregroundStyle(.white)
                             Text(store.isLectureRecording
                                  ? formatTime(store.lectureElapsedS)
-                                 : (store.connected ? "Records cleanly through your puck's microphone" : "Records directly with your iPhone microphone"))
+                                 : (store.connected ? "Records cleanly through CHARM's microphone" : "Records directly with your iPhone microphone"))
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(store.isLectureRecording ? .red : .white.opacity(0.68))
                         }
@@ -789,7 +794,7 @@ struct NativeAudioView: View {
     }
 
     private func formatTime(_ secs: Double) -> String {
-        let s = max(0, Int(secs.rounded()))
+        let s = max(0, Int(floor(secs)))
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 }

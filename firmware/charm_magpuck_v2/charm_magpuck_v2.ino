@@ -45,6 +45,7 @@
 #include "puck_mqtt.h"
 #include "puck_cam_producer.h"
 #include "puck_sentry.h"
+#include "puck_portal.h"
 #include "puck_web_ui.h"
 #include "puck_spa_assets.h"
 
@@ -537,9 +538,12 @@ static String buildFullStatusJson() {
   doc["paused"] = false;
   doc["demo"] = false;
   doc["status_msg"] = String("Standalone ESP32 (") + puckStorageName() + ")";
-  doc["fw"] = "magpuck_v3.1";
+  doc["fw"] = "magpuck_v3.2";
   doc["ap_ssid"] = g_puck.apSsid;
   doc["ap_channel"] = g_puck.apChannel;
+  doc["captive_portal"] = g_puck.captivePortalOn;
+  doc["guest_last_id"] = (g_guestMsgCount > 0) ? g_guestMsgs[0].id : 0;
+  doc["guest_count"] = g_guestMsgCount;
   doc["batt_pct"] = nullptr;
   doc["batt_mv"] = nullptr;
   doc["charging"] = false;
@@ -2120,7 +2124,7 @@ static void startDualHttpServers() {
     cfg.server_port = 80;
     cfg.ctrl_port = 32768;
     cfg.max_open_sockets = 8;
-    cfg.max_uri_handlers = 76;
+    cfg.max_uri_handlers = 92;
     cfg.stack_size = 10240;
     cfg.core_id = 1;
     cfg.lru_purge_enable = true;
@@ -2191,8 +2195,25 @@ static void startDualHttpServers() {
         {"/api/intercom/ring",    HTTP_POST,   hIntercomRing,      nullptr},
         {"/api/intercom/config",  HTTP_POST,   hIntercomConfig,    nullptr},
         {"/api/intercom/tx",      HTTP_POST,   hIntercomTx,        nullptr},
+        {"/guest",                HTTP_GET,    hGuestPortalPage,   nullptr},
+        {"/hotspot-detect.html",  HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/library/test/success.html", HTTP_GET, hCaptiveProbe,    nullptr},
+        {"/generate_204",         HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/gen_204",              HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/connecttest.txt",      HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/ncsi.txt",             HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/canonical.html",       HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/success.txt",          HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/redirect",             HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/fwlink",               HTTP_GET,    hCaptiveProbe,      nullptr},
+        {"/api/guest/messages",   HTTP_GET,    hGuestMessagesGet,  nullptr},
+        {"/api/guest/message",    HTTP_POST,   hGuestMessagePost,  nullptr},
+        {"/api/guest/clear",      HTTP_POST,   hGuestMessagesClear,nullptr},
+        {"/api/portal/config",    HTTP_POST,   hPortalConfig,      nullptr},
+        {"/api/portal/verify",    HTTP_POST,   hPortalVerify,      nullptr},
       };
       for (const auto &u : uris) httpd_register_uri_handler(g_ctrlHttpd, &u);
+      httpd_register_err_handler(g_ctrlHttpd, HTTPD_404_NOT_FOUND, hCaptive404Handler);
     }
   }
   if (!g_streamHttpd) {
@@ -2213,6 +2234,7 @@ static void startDualHttpServers() {
 }
 
 static void stopDualHttpServers() {
+  stopCaptiveDns();
   stopIntercomAudioServer();
   if (g_streamHttpd) { httpd_stop(g_streamHttpd); g_streamHttpd = nullptr; }
   if (g_ctrlHttpd)   { httpd_stop(g_ctrlHttpd);   g_ctrlHttpd = nullptr; }
@@ -2284,6 +2306,7 @@ static void setupWifiAndServers(bool forceApOnly) {
   if (MDNS.begin("charm")) {
     MDNS.addService("http", "tcp", 80);
   }
+  startCaptiveDnsIfNeeded();
   startDualHttpServers();
 }
 
@@ -2873,6 +2896,7 @@ void setup() {
   }
 
   initPuckStorage();
+  loadGuestMessagesFromFS();
   initSseHub();
   initAudioSubsystems();
 
@@ -2970,6 +2994,7 @@ static void pollHardwareBatteryManager() {
 void loop() {
   (void)esp_task_wdt_reset();
   pollStatusLedNonBlocking();
+  pollCaptiveDns();
   pollOtaHealthConfirm(g_cam.ready, g_puck.wifiApActive || g_puck.wifiStaOk);
   pollOtaPendingReboot();
   if (g_deferredCmd.length() > 0) {

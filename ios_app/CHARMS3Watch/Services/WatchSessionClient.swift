@@ -218,7 +218,7 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
         let next = (spkTarget == "esp") ? "iphone" : "esp"
         DispatchQueue.main.async { self.spkTarget = next }
         sendPhoneCommand(["cmd": "speaker_output", "target": next], hapticOnSuccess: .click)
-        showToast(next == "esp" ? "ESP32 Speaker" : "iPhone Speaker")
+        showToast(next == "esp" ? "CHARM Speaker" : "iPhone Speaker")
     }
 
     func scheduleVolume(_ vol: Int) {
@@ -362,7 +362,7 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
                 self.busyShutter = false
                 if let img { self.liveThumb = img }
                 WKInterfaceDevice.current().play(ok ? .success : .failure)
-                self.showToast(ok ? "Saved on ESP32" : "ESP32 Offline")
+                self.showToast(ok ? "Saved on CHARM" : "CHARM Offline")
             }
         } catch {
             DispatchQueue.main.async {

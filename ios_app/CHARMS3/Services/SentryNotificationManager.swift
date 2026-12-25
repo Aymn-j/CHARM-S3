@@ -18,6 +18,7 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
 
     static let openIntercomNotification = Notification.Name("CharmOpenIntercom")
     static let openDarkroomNotification = Notification.Name("CharmOpenDarkroom")
+    static let openGuestInboxNotification = Notification.Name("CharmOpenGuestInbox")
 
     private let lock = NSLock()
     private var configured = false
@@ -88,8 +89,8 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
     func postIntercomCallAlert() {
         configure()
         let content = UNMutableNotificationContent()
-        content.title = "CHARM-S3 Intercom Call"
-        content.body = "Someone pressed the call button — tap to answer live!"
+        content.title = "CHARM Doorbell"
+        content.body = "Someone pressed the doorbell — tap to answer live!"
         content.sound = .default
         content.categoryIdentifier = Self.categoryIntercom
         content.userInfo = ["action": "intercom"]
@@ -98,6 +99,25 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
         }
         let req = UNNotificationRequest(
             identifier: "charm_intercom_\(Int(Date().timeIntervalSince1970))",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    func postGuestMessageAlert(sender: String, text: String) {
+        configure()
+        let content = UNMutableNotificationContent()
+        let who = sender.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Visitor" : sender
+        content.title = "CHARM Guest Message · \(who)"
+        content.body = text
+        content.sound = .default
+        content.userInfo = ["action": "guest"]
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
+        let req = UNNotificationRequest(
+            identifier: "charm_guest_\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 100...999))",
             content: content,
             trigger: nil
         )

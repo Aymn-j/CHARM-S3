@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -349,5 +350,23 @@ struct CharmGlassSlider: View {
             .animation(.spring(duration: 0.22, bounce: 0.25), value: isDragging)
         }
         .frame(height: 44)
+    }
+}
+
+/// Native Apple Bluetooth / AirPlay audio output picker (lets you tap straight into JBL Go 3, AirPods, HomePod, or iPhone!).
+struct CharmAirPlayRouteButton: UIViewRepresentable {
+    var tint: Color = .white
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.backgroundColor = .clear
+        v.prioritizesVideoDevices = false
+        v.tintColor = UIColor(tint)
+        v.activeTintColor = UIColor(red: 0.376, green: 0.722, blue: 1.0, alpha: 1.0)
+        return v
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.tintColor = UIColor(tint)
     }
 }

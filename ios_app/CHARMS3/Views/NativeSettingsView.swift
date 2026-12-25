@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Native iOS 26 Settings Sheet accessible from the header on every tab (§4.1.4 & §4.6).
-/// Moves all technical stats into "Device Health", keeps controls clean and plain-English,
-/// and provides Wi-Fi setup, wireless Puck Update, Home Assistant, and Report a Problem.
+/// Native iOS 26 Settings Sheet accessible from the header on every tab.
+/// Clean consumer naming ("CHARM"), Outdoor Guard Mode, Bluetooth Remote & Auto-Disarm,
+/// Wi-Fi Guest Welcome Portal, Wireless Updates, Device Health, and Report a Problem.
 struct NativeSettingsView: View {
     @ObservedObject var store: CharmNativeStore
     var currentScreenName: String = "App"
@@ -14,14 +14,19 @@ struct NativeSettingsView: View {
     @State private var homeWifiPass: String = ""
     @State private var apSsidInput: String = ""
     @State private var apPassInput: String = ""
+    @State private var ownerPinInput: String = ""
     @State private var mqttEnabled: Bool = false
     @State private var mqttHost: String = ""
     @State private var mqttPort: String = "1883"
     @State private var mqttUser: String = ""
     @State private var mqttPass: String = ""
+    @State private var bleOwnerInput: String = ""
+    @State private var scannedBle: [NativeBleDevice] = []
+    @State private var scanningBle: Bool = false
     @State private var busyAction: String? = nil
     @State private var statusBanner: String? = nil
     @State private var showReportSheet: Bool = false
+    @State private var showGuestInbox: Bool = false
     @State private var showHealthDetails: Bool = false
     @State private var diagSnapshot: [String: Any] = [:]
 
@@ -44,14 +49,28 @@ struct NativeSettingsView: View {
                     }
                 }
 
-                // Connection & Camera Behavior
-                Section("Camera & Puck") {
+                // CHARM Device & Camera Behavior
+                Section("CHARM Device") {
                     HStack {
                         Label("Status", systemImage: store.connected ? "wifi" : "wifi.slash")
                             .foregroundStyle(store.connected ? .green : .secondary)
                         Spacer()
                         Text(store.connected ? (store.wifiSta ? "Home Wi-Fi" : "Direct Wi-Fi") : (store.demoOn ? "Demo Mode" : "Offline"))
                             .foregroundStyle(.secondary)
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.outdoorGuardMode },
+                        set: { store.setOutdoorGuardMode($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Outdoor Guard Mode")
+                            Text(store.outdoorGuardMode
+                                 ? "Music stays indoors on iPhone & Bluetooth speakers; doorbell chimes indoors"
+                                 : "Allow music & sounds on CHARM's built-in speaker")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Toggle(isOn: Binding(
@@ -87,7 +106,7 @@ struct NativeSettingsView: View {
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Button Rings Doorbell")
-                            Text(store.intercomButtonMode ? "Pressing puck button rings your iPhone & Watch" : "Pressing puck button takes a photo")
+                            Text(store.intercomButtonMode ? "Single press rings your iPhone & Watch" : "Single press snaps photo · Double-tap rings doorbell")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -99,10 +118,49 @@ struct NativeSettingsView: View {
                     ))
                 }
 
-                // Wi-Fi & Wireless Updates (Phase H)
+                // Guest Welcome Portal & Bluetooth Smart Features
+                Section("Visitors & Bluetooth") {
+                    Button {
+                        CharmHaptics.shared.light()
+                        showGuestInbox = true
+                    } label: {
+                        HStack {
+                            Label("Guest Messages", systemImage: "bubble.left.and.bubble.right.fill")
+                            Spacer()
+                            if store.unreadGuestCount > 0 {
+                                Text("\(store.unreadGuestCount) new")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange, in: Capsule())
+                            } else {
+                                Text("\(store.guestMessages.count)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    NavigationLink("Wi-Fi Guest Welcome Portal") {
+                        guestPortalPage
+                    }
+
+                    NavigationLink("Bluetooth & Proximity") {
+                        bluetoothPage
+                    }
+
+                    Button {
+                        store.pingCharmLocator()
+                    } label: {
+                        Label("Find CHARM (Play Chime)", systemImage: "bell.badge.waveform.fill")
+                    }
+                    .disabled(!store.connected)
+                }
+
+                // Wi-Fi & Wireless Updates
                 Section("Wi-Fi & Updates") {
                     HStack {
-                        TextField("Puck address (192.168.4.1 or charm.local)", text: $hostInput)
+                        TextField("CHARM address (192.168.4.1 or charm.local)", text: $hostInput)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -127,7 +185,7 @@ struct NativeSettingsView: View {
                         runWirelessPuckUpdate()
                     } label: {
                         HStack {
-                            Label("Update Puck Wirelessly", systemImage: "arrow.down.circle.fill")
+                            Label("Update CHARM Wirelessly", systemImage: "arrow.down.circle.fill")
                             Spacer()
                             if busyAction == "ota" {
                                 ProgressView()
@@ -162,20 +220,20 @@ struct NativeSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     HStack {
-                        Label("Puck Storage", systemImage: "sdcard")
+                        Label("CHARM Storage", systemImage: "sdcard")
                         Spacer()
                         Text(store.storageMode == "microsd" ? "MicroSD Card" : "Saved on iPhone")
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                // Device Health (All technical telemetry lives cleanly here!)
+                // Device Health
                 Section("Device Health") {
                     DisclosureGroup("System Diagnostics", isExpanded: $showHealthDetails) {
                         healthRow("Live Speed", value: String(format: "%.1f fps", store.measuredFps))
                         healthRow("Wi-Fi Signal", value: store.rssi != 0 ? "\(store.rssi) dBm" : "Direct AP")
-                        healthRow("Puck Temperature", value: store.chipTempC > 1 ? String(format: "%.1f °C", store.chipTempC) : "—")
-                        healthRow("Firmware", value: store.firmwareVersion.isEmpty ? "—" : store.firmwareVersion)
+                        healthRow("Device Temperature", value: store.chipTempC > 1 ? String(format: "%.1f °C", store.chipTempC) : "—")
+                        healthRow("Software", value: store.firmwareVersion.isEmpty ? "—" : store.firmwareVersion)
                         if let u = diagSnapshot["uptime_s"] as? Int {
                             healthRow("Uptime", value: formatUptime(u))
                         }
@@ -194,7 +252,7 @@ struct NativeSettingsView: View {
                     }
                 }
 
-                // Support & Report a Problem (§4.6)
+                // Support & Report a Problem
                 Section("Support") {
                     Button {
                         CharmHaptics.shared.light()
@@ -223,13 +281,133 @@ struct NativeSettingsView: View {
             }
             .onAppear {
                 hostInput = store.espHost
+                bleOwnerInput = store.bleOwner
                 Task { await loadDiag() }
             }
             .sheet(isPresented: $showReportSheet) {
                 ReportProblemSheet(currentScreen: currentScreenName, diagSnapshot: diagSnapshot)
             }
+            .sheet(isPresented: $showGuestInbox) {
+                NativeGuestInboxView(store: store)
+            }
         }
         .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Wi-Fi Guest Welcome Portal Page
+    private var guestPortalPage: some View {
+        List {
+            Section {
+                Toggle("Automatic Wi-Fi Welcome Popup", isOn: Binding(
+                    get: { store.captivePortalOn },
+                    set: { next in
+                        Task {
+                            _ = await store.updatePortalConfig(enabled: next, ownerPin: ownerPinInput)
+                        }
+                    }
+                ))
+                SecureField("Owner 4-Digit PIN (default 1234)", text: $ownerPinInput)
+                    .keyboardType(.numberPad)
+                Button("Save Portal Settings") {
+                    busyAction = "portal"
+                    Task {
+                        let ok = await store.updatePortalConfig(enabled: store.captivePortalOn, ownerPin: ownerPinInput)
+                        busyAction = nil
+                        ownerPinInput = ""
+                        statusBanner = ok ? "Guest Portal settings saved." : "Could not update Guest Portal."
+                    }
+                }
+                .disabled(!store.connected || busyAction != nil)
+            } footer: {
+                Text("When enabled, anyone connecting to CHARM's Wi-Fi automatically sees a clean Welcome screen (like airport Wi-Fi) where visitors can ring the doorbell or leave you a message without seeing your camera or photos.")
+            }
+        }
+        .navigationTitle("Guest Portal")
+    }
+
+    // MARK: - Bluetooth & Proximity Page
+    private var bluetoothPage: some View {
+        List {
+            Section {
+                Picker("Bluetooth Mode", selection: Binding(
+                    get: { store.bleMode },
+                    set: { next in
+                        Task { await store.updateBleSettings(mode: next, owner: bleOwnerInput) }
+                    }
+                )) {
+                    Text("Off (Best Battery)").tag(0)
+                    Text("Camera Shutter Remote").tag(1)
+                    Text("Walk-Up Auto-Disarm").tag(2)
+                }
+                .pickerStyle(.inline)
+            } header: {
+                Text("CHARM Built-In Bluetooth")
+            } footer: {
+                if store.bleMode == 1 {
+                    Text("Open iPhone Settings → Bluetooth and pair with CHARM. Pressing CHARM's button will snap photos on your iPhone's own camera from across the room!")
+                } else if store.bleMode == 2 {
+                    Text("CHARM senses your iPhone, Apple Watch, or tracker when you walk up to the door and automatically pauses Sentry so you don't get alerts for yourself.")
+                } else {
+                    Text("For Bluetooth music speakers like your JBL Go 3, connect them to your iPhone and tap the AirPlay / Speaker button in the Audio tab.")
+                }
+            }
+
+            if store.bleMode == 2 {
+                Section("Walk-Up Owner Device") {
+                    TextField("Device Name or Address (e.g. Ayman's iPhone)", text: $bleOwnerInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Save Owner Device") {
+                        Task {
+                            await store.updateBleSettings(mode: 2, owner: bleOwnerInput)
+                            statusBanner = "Saved walk-up recognition device."
+                        }
+                    }
+                    .disabled(!store.connected)
+
+                    Button {
+                        scanningBle = true
+                        Task {
+                            let found = await store.scanBleDevices()
+                            scannedBle = found
+                            scanningBle = false
+                        }
+                    } label: {
+                        HStack {
+                            Label("Scan Nearby Bluetooth Devices", systemImage: "dot.radiowaves.left.and.right")
+                            Spacer()
+                            if scanningBle { ProgressView() }
+                        }
+                    }
+                    .disabled(!store.connected || scanningBle)
+
+                    ForEach(scannedBle) { dev in
+                        Button {
+                            bleOwnerInput = dev.name
+                            Task {
+                                await store.updateBleSettings(mode: 2, owner: dev.name)
+                                statusBanner = "CHARM will now recognize \(dev.name) at the door."
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(dev.name)
+                                        .foregroundStyle(.white)
+                                    Text(dev.addr)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("\(dev.rssi) dBm")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Bluetooth")
     }
 
     private var wifiSetupPage: some View {
@@ -257,7 +435,7 @@ struct NativeSettingsView: View {
                     }
                 } label: {
                     HStack {
-                        Text("Connect Puck to Home Wi-Fi")
+                        Text("Connect CHARM to Home Wi-Fi")
                         Spacer()
                         if busyAction == "wifi" { ProgressView() }
                     }
@@ -266,7 +444,7 @@ struct NativeSettingsView: View {
             }
 
             Section {
-                TextField("Hotspot Name (default CHARM-MAGPUCK)", text: $apSsidInput)
+                TextField("Hotspot Name (default CHARM)", text: $apSsidInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("Hotspot Password (min 8 chars)", text: $apPassInput)
@@ -289,9 +467,9 @@ struct NativeSettingsView: View {
                 }
                 .disabled(!store.connected || (apSsidInput.isEmpty && apPassInput.isEmpty) || busyAction != nil)
             } header: {
-                Text("Puck Direct Hotspot")
+                Text("CHARM Direct Wi-Fi")
             } footer: {
-                Text("Tip: Hold the puck button for 10 seconds while powering on to reset Wi-Fi settings to default.")
+                Text("Tip: Hold CHARM's button for 10 seconds while powering on to reset Wi-Fi settings to default.")
             }
         }
         .navigationTitle("Wi-Fi Setup")
@@ -332,7 +510,7 @@ struct NativeSettingsView: View {
                 }
                 .disabled(!store.connected || busyAction != nil)
             } footer: {
-                Text("Connect the puck to Home Wi-Fi first. Once enabled, CHARM-S3 appears automatically in Home Assistant with Camera, Doorbell, Motion, Night Light, and Temperature.")
+                Text("Connect CHARM to Home Wi-Fi first. Once enabled, CHARM appears automatically in Home Assistant with Camera, Doorbell, Motion, Night Light, and Temperature.")
             }
         }
         .navigationTitle("Home Assistant")
@@ -355,13 +533,13 @@ struct NativeSettingsView: View {
 
     private func runWirelessPuckUpdate() {
         busyAction = "ota"
-        statusBanner = "Checking bundled puck firmware…"
+        statusBanner = "Checking bundled CHARM software…"
         Task {
             let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/ota/push", body: [:])
             busyAction = nil
             if (res["ok"] as? Bool) == true {
                 CharmHaptics.shared.success()
-                statusBanner = "Puck updated! Restarting wirelessly…"
+                statusBanner = "CHARM updated! Restarting wirelessly…"
             } else {
                 CharmHaptics.shared.error()
                 statusBanner = (res["detail"] as? String) ?? "Wireless update unavailable on this build."
@@ -377,7 +555,7 @@ struct NativeSettingsView: View {
     }
 }
 
-// MARK: - Report a Problem Sheet (§4.6)
+// MARK: - Report a Problem Sheet
 struct ReportProblemSheet: View {
     let currentScreen: String
     let diagSnapshot: [String: Any]
@@ -414,7 +592,7 @@ struct ReportProblemSheet: View {
                         .disabled(building)
                     }
                 } footer: {
-                    Text("Includes your note, app version, puck health stats, and recent activity logs in one small shareable file.")
+                    Text("Includes your note, app version, CHARM health stats, and recent activity logs in one small shareable file.")
                 }
             }
             .navigationTitle("Report a Problem")

@@ -22,17 +22,19 @@ enum PuckBleMode : uint8_t {
 };
 
 struct PuckState {
-  // Wi-Fi & Security (FW9)
+  // Wi-Fi & Security (FW9 + Guest Captive Portal)
   bool     wifiBootOn    = true;   // Standalone phone mode enabled by default
   bool     wifiStaOk     = false;
   bool     wifiApActive  = false;
   String   staSsid       = "";
   String   staPass       = "";
-  String   apSsid        = "CHARM-MAGPUCK";
+  String   apSsid        = "CHARM";
   String   apPass        = "charm1234";
   uint8_t  apChannel     = 6;
   String   apiToken      = "";
   bool     apiTokenEnforced = false;
+  bool     captivePortalOn = true;
+  String   ownerPin      = "1234";
   String   ipStr         = "0.0.0.0";
   int32_t  rssiDbm       = 0;
 
@@ -149,12 +151,15 @@ static void loadPuckPrefs() {
   if (!g_prefs.begin("charm_v2", true)) return;
   g_puck.staSsid       = g_prefs.getString("ssid", "");
   g_puck.staPass       = g_prefs.getString("pass", "");
-  g_puck.apSsid        = g_prefs.getString("ap_ssid", "CHARM-MAGPUCK");
-  if (g_puck.apSsid.length() == 0) g_puck.apSsid = "CHARM-MAGPUCK";
+  g_puck.apSsid        = g_prefs.getString("ap_ssid", "CHARM");
+  if (g_puck.apSsid.length() == 0) g_puck.apSsid = "CHARM";
   g_puck.apPass        = g_prefs.getString("ap_pass", "charm1234");
   if (g_puck.apPass.length() > 0 && g_puck.apPass.length() < 8) g_puck.apPass = "charm1234";
   g_puck.apiToken      = g_prefs.getString("api_tok", "");
   g_puck.apiTokenEnforced = g_prefs.getBool("tok_enf", false);
+  g_puck.captivePortalOn = g_prefs.getBool("portal_on", true);
+  g_puck.ownerPin      = g_prefs.getString("owner_pin", "1234");
+  if (g_puck.ownerPin.length() < 4) g_puck.ownerPin = "1234";
   g_puck.mqttEnabled   = g_prefs.getBool("mqtt_en", false);
   g_puck.mqttHost      = g_prefs.getString("mqtt_host", "");
   g_puck.mqttPort      = g_prefs.getUShort("mqtt_port", 1883);
@@ -218,12 +223,24 @@ static void savePuckMqttPrefs(bool enabled, const String &host, uint16_t port, c
   }
 }
 
+static void savePuckPortalPrefs(bool enabled, const String &pin) {
+  g_puck.captivePortalOn = enabled;
+  if (pin.length() >= 4) g_puck.ownerPin = pin;
+  if (g_prefs.begin("charm_v2", false)) {
+    g_prefs.putBool("portal_on", g_puck.captivePortalOn);
+    g_prefs.putString("owner_pin", g_puck.ownerPin);
+    g_prefs.end();
+  }
+}
+
 static void factoryResetPuckWifiAndAuth() {
   g_puck.staSsid = "";
   g_puck.staPass = "";
-  g_puck.apSsid = "CHARM-MAGPUCK";
+  g_puck.apSsid = "CHARM";
   g_puck.apPass = "charm1234";
   g_puck.apiTokenEnforced = false;
+  g_puck.captivePortalOn = true;
+  g_puck.ownerPin = "1234";
   char tok[25];
   snprintf(tok, sizeof(tok), "%08lx%08lx%08lx",
            (unsigned long)esp_random(), (unsigned long)esp_random(), (unsigned long)esp_random());

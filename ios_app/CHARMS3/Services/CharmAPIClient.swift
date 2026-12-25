@@ -414,6 +414,33 @@ actor CharmAPIClient {
         return try decodeJSON([BleBeacon].self, data: data)
     }
 
+    func fetchGuestMessages() async throws -> [[String: Any]] {
+        let (data, _) = try await requestData(path: "/api/guest/messages", timeout: 5)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let arr = obj["messages"] as? [[String: Any]] {
+            return arr
+        }
+        return []
+    }
+
+    func clearGuestMessages() async throws {
+        _ = try await requestData(path: "/api/guest/clear", method: "POST", timeout: 5)
+    }
+
+    func updatePortalConfig(captivePortal: Bool, ownerPin: String?) async throws -> [String: Any] {
+        var body: [String: Any] = ["captive_portal": captivePortal]
+        if let pin = ownerPin, pin.count >= 4 {
+            body["owner_pin"] = pin
+        }
+        let (data, _) = try await requestData(
+            path: "/api/portal/config",
+            method: "POST",
+            jsonData: encodeDict(body),
+            timeout: 6
+        )
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["ok": true]
+    }
+
     // MARK: - Direct Quran.com v4 Public API (works whenever iPhone has cellular or Wi-Fi internet)
     func fetchSurahVerses(surah: Int) async throws -> [SurahVerse] {
         guard let url = URL(string: "https://api.quran.com/api/v4/verses/by_chapter/\(surah)?language=en&fields=text_uthmani&translations=20&per_page=300") else {

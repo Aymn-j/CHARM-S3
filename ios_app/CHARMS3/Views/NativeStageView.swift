@@ -700,7 +700,7 @@ struct NativeStageView: View {
                         HStack(spacing: 6) {
                             Image(systemName: store.spkOutputTarget == "esp" ? "hifispeaker.fill" : "iphone")
                                 .font(.footnote.weight(.semibold))
-                            Text(store.spkOutputTarget == "esp" ? "ESP32 Puck" : "iPhone")
+                            Text(store.spkOutputTarget == "esp" ? "CHARM" : "iPhone")
                                 .font(.footnote.weight(.semibold))
                         }
                         .foregroundStyle(primaryFG)
@@ -712,6 +712,10 @@ struct NativeStageView: View {
                         )
                     }
                     .buttonStyle(CharmInteractiveButtonStyle())
+
+                    CharmAirPlayRouteButton(tint: primaryFG)
+                        .frame(width: 40, height: 38)
+                        .charmCircleGlass(interactive: true)
 
                     Spacer()
 

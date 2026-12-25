@@ -80,6 +80,10 @@ final class CharmStudioRouter: @unchecked Sendable {
     private var espPausedIsRadio: Bool = false
     private var lastSeenIntercomRingSeq: Int = -1
     private var suppressSelfRingUntil: Date = .distantPast
+    private var outdoorGuardMode: Bool = UserDefaults.standard.bool(forKey: "charm_outdoor_guard")
+    private var guestMessages: [[String: Any]] = []
+    private var lastSeenGuestId: Int = 0
+    private var unreadGuestCount: Int = 0
 
     // Native Video & Timelapse Recording State
     private var videoActive: Bool = false
@@ -442,12 +446,36 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
             lock.unlock()
             if fire {
+                lock.lock(); let og = outdoorGuardMode; lock.unlock()
+                if og { PhoneMusicVault.shared.playIndoorDoorbellChime() }
                 IntercomCallManager.shared.reportIncomingDoorbellCall()
                 SentryNotificationManager.shared.postIntercomCallAlert()
                 WatchBridgeManager.shared.pushAlertToWatch(type: "doorbell", title: "Doorbell Ringing")
                 await MainActor.run {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }
+            }
+            pushStatusToNativeStore()
+        case "guest":
+            let gid = (obj["id"] as? Int) ?? Int(Date().timeIntervalSince1970)
+            let sender = (obj["sender"] as? String) ?? "Visitor"
+            let text = (obj["text"] as? String) ?? ""
+            let ts = (obj["ts"] as? Int) ?? Int(Date().timeIntervalSince1970)
+            var isNew = false
+            lock.lock()
+            if !text.isEmpty && gid > lastSeenGuestId {
+                lastSeenGuestId = gid
+                isNew = true
+                guestMessages.insert(["id": gid, "sender": sender, "text": text, "ts": ts], at: 0)
+                if guestMessages.count > 30 { guestMessages = Array(guestMessages.prefix(30)) }
+                unreadGuestCount += 1
+            }
+            let og = outdoorGuardMode
+            lock.unlock()
+            if isNew {
+                if og { PhoneMusicVault.shared.playIndoorDoorbellChime() }
+                SentryNotificationManager.shared.postGuestMessageAlert(sender: sender, text: text)
+                WatchBridgeManager.shared.pushAlertToWatch(type: "sentry", title: "\(sender): \(text)")
             }
             pushStatusToNativeStore()
         case "sentry":
@@ -520,7 +548,16 @@ final class CharmStudioRouter: @unchecked Sendable {
                     }
                 }
                 if !wasConnected {
-                    Task { await self.api.refreshAuthTokenIfNeeded() }
+                    Task {
+                        await self.api.refreshAuthTokenIfNeeded()
+                        await self.syncGuestMessagesFromCharm()
+                    }
+                }
+                if let gLastId = json["guest_last_id"] as? Int {
+                    lock.lock(); let prevId = lastSeenGuestId; lock.unlock()
+                    if gLastId > prevId {
+                        Task { await self.syncGuestMessagesFromCharm() }
+                    }
                 }
                 WatchBridgeManager.shared.pushStateThrottled()
                 pushStatusToNativeStore()
@@ -762,7 +799,10 @@ final class CharmStudioRouter: @unchecked Sendable {
                     focusBox: det.faces.first ?? det.humans.first
                 )
                 WatchBridgeManager.shared.pushAlertToWatch(type: "sentry", title: reason)
-                if shouldChime && isConn && !isDemo {
+                lock.lock(); let og = outdoorGuardMode; lock.unlock()
+                if og {
+                    PhoneMusicVault.shared.playIndoorDoorbellChime()
+                } else if shouldChime && isConn && !isDemo {
                     Task { try? await self.api.sendHardwareCommand("CHIME 1") }
                 }
                 // Background 3MP hero shot attached to this event without blocking the instant alert
@@ -1329,10 +1369,25 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
         }
         if path == "/api/speaker/output" && method == "POST" {
-            let target = (jsonBody["target"] as? String) ?? "iphone"
-            PhoneMusicVault.shared.setOutputTarget(target)
-            if target == "iphone" {
-                lock.lock(); espSpeakerStreaming = false; espSeekBaseS = 0.0; lock.unlock()
+            let reqTarget = (jsonBody["target"] as? String) ?? "iphone"
+            lock.lock(); let og = outdoorGuardMode; lock.unlock()
+            if reqTarget == "esp" && og {
+                PhoneMusicVault.shared.setOutputTarget("iphone")
+                return .json([
+                    "detail": "Outdoor Guard Mode keeps audio indoors on iPhone & Bluetooth speakers.",
+                    "speaker": activeSpeakerStatusJSON()
+                ])
+            }
+            PhoneMusicVault.shared.setOutputTarget(reqTarget)
+            if reqTarget == "iphone" {
+                lock.lock()
+                espSpeakerStreaming = false
+                espSeekBaseS = 0.0
+                espPausedTrackId = ""
+                espPausedStreamUrl = ""
+                espPausedPosS = 0.0
+                espPausedIsRadio = false
+                lock.unlock()
                 PhoneMusicVault.shared.stopBackgroundKeepAlive()
                 _ = try? await api.stopRadio()
             } else {
@@ -1344,23 +1399,27 @@ final class CharmStudioRouter: @unchecked Sendable {
             let tid = (jsonBody["track_id"] as? String) ?? ""
             let vol = jsonBody["volume"] as? Int
             let seekReq = (jsonBody["seek"] as? NSNumber)?.doubleValue ?? 0.0
-            let target = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
-            lock.lock(); let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0; lock.unlock()
+            let reqTarget = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
+            lock.lock()
+            let og = outdoorGuardMode
+            let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0
+            lock.unlock()
+            let target = (reqTarget == "esp" && og) ? "iphone" : reqTarget
             if target == "esp" {
                 guard isConn else {
-                    return .json(["detail": "Connect to CHARM-MAGPUCK Wi-Fi to play on ESP32 speaker."], status: 503)
+                    return .json(["detail": "Connect to CHARM Wi-Fi to play on CHARM speaker."], status: 503)
                 }
                 guard let ip = CharmLocalHTTPServer.localWiFiIPv4() else {
-                    return .json(["detail": "Could not detect iPhone Wi-Fi IP for ESP32 stream."], status: 503)
+                    return .json(["detail": "Could not detect iPhone Wi-Fi IP for CHARM stream."], status: 503)
                 }
                 PhoneMusicVault.shared.stopAll()
                 await CharmLocalHTTPServer.shared.ensureLanAudioRelayReadyAsync()
-                // Pre-warm/transcode WAV off the cooperative thread pool before ESP32 opens TCP so byte 0 arrives in < 5ms!
+                // Pre-warm/transcode WAV off the cooperative thread pool before CHARM opens TCP so byte 0 arrives in < 5ms!
                 let prepared: (Data, String)? = await Task.detached(priority: .userInitiated) {
                     PhoneMusicVault.shared.espStreamData(tid: tid)
                 }.value
                 guard prepared != nil else {
-                    return .json(["detail": "Could not prepare audio track for ESP32 speaker."], status: 503)
+                    return .json(["detail": "Could not prepare audio track for CHARM speaker."], status: 503)
                 }
                 let meta = PhoneMusicVault.shared.trackMeta(tid: tid)
                 let title = (meta?["name"] as? String) ?? tid
@@ -1391,7 +1450,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                     )
                     return .json(["speaker": activeSpeakerStatusJSON()])
                 } catch {
-                    return .json(["detail": "ESP32 speaker failed to open stream (\(error.localizedDescription))"], status: 503)
+                    return .json(["detail": "CHARM speaker failed to open stream (\(error.localizedDescription))"], status: 503)
                 }
             }
             lock.lock()
@@ -1404,7 +1463,7 @@ final class CharmStudioRouter: @unchecked Sendable {
             lock.unlock()
             PhoneMusicVault.shared.stopBackgroundKeepAlive()
             _ = try? await api.stopRadio()
-            _ = PhoneMusicVault.shared.playLocalTrack(tid: tid, volume: vol)
+            _ = PhoneMusicVault.shared.playLocalTrack(tid: tid, volume: vol, seek: seekReq)
             return .json(["speaker": activeSpeakerStatusJSON()])
         }
         if path == "/api/music/sync_cover" && method == "POST" {
@@ -1638,11 +1697,13 @@ final class CharmStudioRouter: @unchecked Sendable {
             PhoneMusicVault.shared.cacheLyrics(tid: tid, payload: lyr)
 
             // D3: Respect active output target (puck ONLY if target == "esp" AND puck has STA internet; else iPhone ONLY!)
-            let target = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
+            let reqTarget = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
             lock.lock()
+            let og = outdoorGuardMode
             let espSta = (espStatus["wifi_sta"] as? Bool) == true
             let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0
             lock.unlock()
+            let target = (reqTarget == "esp" && og) ? "iphone" : reqTarget
             if target == "esp" && espSta && isConn {
                 PhoneMusicVault.shared.stopAll()
                 _ = try? await api.playRadio(url: mp3Url, name: title, trackId: tid, artist: rec.name)
@@ -1733,11 +1794,13 @@ final class CharmStudioRouter: @unchecked Sendable {
                     name = (hit["name"] as? String) ?? name
                 }
             }
-            let target = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
+            let reqTarget = (jsonBody["target"] as? String) ?? PhoneMusicVault.shared.currentOutputTarget()
             lock.lock()
+            let og = outdoorGuardMode
             let espSta = (espStatus["wifi_sta"] as? Bool) == true
             let isConn = espConnected || Date().timeIntervalSince(lastEspSeenDate) < 10.0
             lock.unlock()
+            let target = (reqTarget == "esp" && og) ? "iphone" : reqTarget
             if target == "esp" && espSta && isConn {
                 PhoneMusicVault.shared.stopAll()
                 _ = try? await api.playRadio(url: url, name: name)
@@ -1953,6 +2016,45 @@ final class CharmStudioRouter: @unchecked Sendable {
             }
             return .json([[String: Any]]())
         }
+        if path == "/api/ble/scan-list" {
+            if let devs = try? await api.scanBle() {
+                let arr: [[String: Any]] = devs.map { ["name": $0.name, "addr": $0.addr, "rssi": $0.rssi, "owner": $0.owner] }
+                return .json(["devices": arr])
+            }
+            return .json(["devices": [[String: Any]]()])
+        }
+        if path == "/api/outdoor-guard" && method == "POST" {
+            let on = (jsonBody["enabled"] as? Bool) ?? false
+            lock.lock(); outdoorGuardMode = on; lock.unlock()
+            UserDefaults.standard.set(on, forKey: "charm_outdoor_guard")
+            if on {
+                PhoneMusicVault.shared.setOutputTarget("iphone")
+                lock.lock()
+                espSpeakerStreaming = false
+                espPausedTrackId = ""
+                espPausedStreamUrl = ""
+                lock.unlock()
+                _ = try? await api.stopRadio()
+            }
+            return .json(["ok": true, "outdoor_guard": on])
+        }
+        if path == "/api/guest/read" && method == "POST" {
+            lock.lock(); unreadGuestCount = 0; lock.unlock()
+            return .json(["ok": true])
+        }
+        if path == "/api/guest/clear" && method == "POST" {
+            lock.lock(); guestMessages = []; unreadGuestCount = 0; lock.unlock()
+            try? await api.clearGuestMessages()
+            return .json(["ok": true])
+        }
+        if path == "/api/portal/config" && method == "POST" {
+            let en = (jsonBody["captive_portal"] as? Bool) ?? true
+            let pin = jsonBody["owner_pin"] as? String
+            if let r = try? await api.updatePortalConfig(captivePortal: en, ownerPin: pin) {
+                return .json(r)
+            }
+            return .json(["ok": false], status: 503)
+        }
 
         return .json(["ok": true])
     }
@@ -2038,6 +2140,10 @@ final class CharmStudioRouter: @unchecked Sendable {
             "ble_mode": (es["ble_mode"] as? Int) ?? 0,
             "ble_connected": (es["ble_connected"] as? Bool) ?? false,
             "ble_owner": (es["ble_owner"] as? String) ?? "",
+            "outdoor_guard": { lock.lock(); defer { lock.unlock() }; return outdoorGuardMode }(),
+            "captive_portal": (es["captive_portal"] as? Bool) ?? true,
+            "guest_messages": { lock.lock(); defer { lock.unlock() }; return guestMessages }(),
+            "unread_guest_count": { lock.lock(); defer { lock.unlock() }; return unreadGuestCount }(),
             "telemetry": tel,
             "presets": PhonePhotoVault.presetsDict,
             "live_edit": curEdit,
@@ -2129,6 +2235,34 @@ final class CharmStudioRouter: @unchecked Sendable {
             try? await api.sendHardwareCommand("CHIME 1")
         }
         WatchBridgeManager.shared.pushStateNow()
+        pushStatusToNativeStore()
+    }
+
+    private func syncGuestMessagesFromCharm() async {
+        guard let list = try? await api.fetchGuestMessages() else { return }
+        var newestAlert: (String, String)? = nil
+        lock.lock()
+        let prevMax = lastSeenGuestId
+        var nextMax = prevMax
+        var addedCount = 0
+        for m in list {
+            if let gid = m["id"] as? Int, gid > nextMax {
+                nextMax = gid
+                if prevMax > 0 {
+                    addedCount += 1
+                    newestAlert = ((m["sender"] as? String) ?? "Visitor", (m["text"] as? String) ?? "")
+                }
+            }
+        }
+        guestMessages = list
+        lastSeenGuestId = nextMax
+        if addedCount > 0 { unreadGuestCount += addedCount }
+        let og = outdoorGuardMode
+        lock.unlock()
+        if let (who, msg) = newestAlert, !msg.isEmpty {
+            if og { PhoneMusicVault.shared.playIndoorDoorbellChime() }
+            SentryNotificationManager.shared.postGuestMessageAlert(sender: who, text: msg)
+        }
         pushStatusToNativeStore()
     }
 

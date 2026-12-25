@@ -70,7 +70,7 @@ struct NativeIntercomView: View {
 
             // Title + Call Timer
             VStack(spacing: 8) {
-                Text("CHARM-S3 Puck")
+                Text("CHARM Intercom")
                     .font(.largeTitle.weight(.bold))
                     .foregroundStyle(.white)
 
@@ -81,7 +81,7 @@ struct NativeIntercomView: View {
                         .contentTransition(.numericText())
                         .animation(.snappy, value: callSeconds)
                 } else {
-                    Text(store.intercomRinging ? "Someone pressed the doorbell" : (store.connected ? "Two-way live voice ready" : "Connect to CHARM-MAGPUCK Wi-Fi"))
+                    Text(store.intercomRinging ? "Someone pressed the doorbell" : (store.connected ? "Two-way live voice ready" : "Connect to CHARM Wi-Fi"))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.72))
                         .multilineTextAlignment(.center)

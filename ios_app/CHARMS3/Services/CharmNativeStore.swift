@@ -29,6 +29,21 @@ struct NativeSentryEvent: Identifiable, Equatable, Sendable {
     let faces: Int
 }
 
+struct NativeGuestMessage: Identifiable, Equatable, Sendable {
+    let id: Int
+    let sender: String
+    let text: String
+    let ts: Int
+}
+
+struct NativeBleDevice: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let addr: String
+    let rssi: Int
+    let isOwner: Bool
+}
+
 struct NativePresetOption: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -81,6 +96,13 @@ final class CharmNativeStore: ObservableObject {
     @Published var batteryCharging: Bool = false
     @Published var highResCapture: Bool = UserDefaults.standard.bool(forKey: "charm_highres_capture")
     @Published var cameraRotation: Int = UserDefaults.standard.integer(forKey: "charm_camera_rotation")
+    @Published var outdoorGuardMode: Bool = UserDefaults.standard.bool(forKey: "charm_outdoor_guard")
+    @Published var captivePortalOn: Bool = true
+    @Published var bleMode: Int = 0
+    @Published var bleConnected: Bool = false
+    @Published var bleOwner: String = ""
+    @Published var guestMessages: [NativeGuestMessage] = []
+    @Published var unreadGuestCount: Int = 0
     @Published var storageMode: String = "iphone_vault"
     @Published var photosCount: Int = 0
     @Published var capturesUsedMb: Double = 0.0
@@ -226,6 +248,22 @@ final class CharmNativeStore: ObservableObject {
         ipAddress = (payload["ip"] as? String) ?? "192.168.4.1"
         rssi = (payload["rssi"] as? Int) ?? 0
         storageMode = (payload["storage_mode"] as? String) ?? "iphone_vault"
+        if let og = payload["outdoor_guard"] as? Bool { outdoorGuardMode = og }
+        if let cp = payload["captive_portal"] as? Bool { captivePortalOn = cp }
+        if let bm = payload["ble_mode"] as? Int { bleMode = bm }
+        if let bc = payload["ble_connected"] as? Bool { bleConnected = bc }
+        if let bo = payload["ble_owner"] as? String { bleOwner = bo }
+        if let ugc = payload["unread_guest_count"] as? Int { unreadGuestCount = ugc }
+        if let gArr = payload["guest_messages"] as? [[String: Any]] {
+            guestMessages = gArr.compactMap { g in
+                let gid = (g["id"] as? Int) ?? 0
+                let sender = (g["sender"] as? String) ?? "Guest"
+                let text = (g["text"] as? String) ?? ""
+                let ts = (g["ts"] as? Int) ?? 0
+                guard !text.isEmpty else { return nil }
+                return NativeGuestMessage(id: gid, sender: sender, text: text, ts: ts)
+            }
+        }
 
         if let fw = payload["fw"] as? String, !fw.isEmpty {
             firmwareVersion = fw
@@ -363,10 +401,14 @@ final class CharmNativeStore: ObservableObject {
     }
 
     func applySpeakerPayload(_ spk: [String: Any]) {
-        spkPlaying = (spk["playing"] as? Bool) ?? false
-        spkPaused = (spk["paused"] as? Bool) ?? false
-        spkLoaded = (spk["loaded"] as? Bool) ?? false
         let tid = (spk["track_id"] as? String) ?? ""
+        let wasSameTrack = (tid == spkTrackId && !tid.isEmpty)
+        let prevEst = interpolatedPlaybackTime()
+        let nextPlaying = (spk["playing"] as? Bool) ?? false
+        let nextPaused = (spk["paused"] as? Bool) ?? false
+        spkPlaying = nextPlaying
+        spkPaused = nextPaused
+        spkLoaded = (spk["loaded"] as? Bool) ?? false
         spkTrackId = tid
         spkTitle = (spk["title"] as? String) ?? ""
         spkArtist = (spk["artist"] as? String) ?? ""
@@ -379,8 +421,14 @@ final class CharmNativeStore: ObservableObject {
             spkDurationS = 0.0
         }
         if CACurrentMediaTime() >= seekHoldUntil {
-            spkElapsedS = (spk["elapsed_s"] as? Double) ?? 0.0
-            spkElapsedStamp = CACurrentMediaTime()
+            let incomingEl = (spk["elapsed_s"] as? Double) ?? 0.0
+            // Smooth monotonic clock: never jitter backwards (e.g. 1:23 -> 1:22) on slight network poll lag while playing!
+            let isMinorBackwardJitter = wasSameTrack && nextPlaying && !nextPaused && incomingEl < prevEst && (prevEst - incomingEl) < 2.2
+            let isMinorForwardJitter = wasSameTrack && nextPlaying && !nextPaused && incomingEl >= prevEst && (incomingEl - prevEst) < 1.0
+            if !isMinorBackwardJitter && !isMinorForwardJitter {
+                spkElapsedS = incomingEl
+                spkElapsedStamp = CACurrentMediaTime()
+            }
         }
         if !isDraggingVolume, let v = spk["volume"] as? Int {
             spkVolume = v
@@ -754,24 +802,29 @@ final class CharmNativeStore: ObservableObject {
         Task { await loadLyrics(for: tid) }
     }
 
-    func playTrack(_ tid: String) async {
+    func playTrack(_ tid: String, seek: Double = 0.0) async {
         refreshLibraryFromVault()
+        let effectiveTarget = (outdoorGuardMode && spkOutputTarget == "esp") ? "iphone" : spkOutputTarget
+        if effectiveTarget != spkOutputTarget { spkOutputTarget = effectiveTarget }
         if let tr = tracks.first(where: { $0.id == tid }) {
             spkTrackId = tr.id
             spkTitle = tr.name
             spkArtist = tr.artist
             spkDurationS = tr.durationS
-            spkElapsedS = 0
+            spkElapsedS = seek
             spkElapsedStamp = CACurrentMediaTime()
+            seekHoldUntil = CACurrentMediaTime() + 1.4
             spkLoaded = true
             spkPlaying = true
             spkPaused = false
             loadCover(for: tid)
             Task { await loadLyrics(for: tid) }
         }
+        var body: [String: Any] = ["track_id": tid, "target": effectiveTarget, "volume": spkVolume]
+        if seek > 0.2 { body["seek"] = seek }
         let res = await CharmStudioRouter.shared.invokeNativeAPI(
             path: "/api/music/play",
-            body: ["track_id": tid, "target": spkOutputTarget, "volume": spkVolume]
+            body: body
         )
         if let spk = res["speaker"] as? [String: Any] {
             applySpeakerPayload(spk)
@@ -838,15 +891,93 @@ final class CharmNativeStore: ObservableObject {
     }
 
     func setOutputTarget(_ target: String) async {
-        let wasPlaying = spkPlaying
+        if target == "esp" && outdoorGuardMode {
+            spkOutputTarget = "iphone"
+            showToast("Outdoor Guard Mode keeps audio on iPhone & Bluetooth speakers")
+            return
+        }
+        let wasPlaying = spkPlaying && !spkPaused
         let curId = spkTrackId
+        let resumePos = interpolatedPlaybackTime()
         spkOutputTarget = target
         let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/output", body: ["target": target])
+        if let detail = res["detail"] as? String, !detail.isEmpty {
+            showToast(detail)
+        }
         if let spk = res["speaker"] as? [String: Any] {
             applySpeakerPayload(spk)
         }
+        spkOutputTarget = target
         if wasPlaying && !curId.isEmpty {
-            await playTrack(curId)
+            await playTrack(curId, seek: resumePos)
+        }
+    }
+
+    func setOutdoorGuardMode(_ on: Bool) {
+        outdoorGuardMode = on
+        UserDefaults.standard.set(on, forKey: "charm_outdoor_guard")
+        if on && spkOutputTarget == "esp" {
+            Task { await setOutputTarget("iphone") }
+        }
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/outdoor-guard", body: ["enabled": on])
+            await refreshStatusNow()
+        }
+    }
+
+    func markGuestsRead() {
+        unreadGuestCount = 0
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/guest/read", body: [:])
+        }
+    }
+
+    func clearGuestMessages() {
+        guestMessages = []
+        unreadGuestCount = 0
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/guest/clear", body: [:])
+            await refreshStatusNow()
+        }
+    }
+
+    func updatePortalConfig(enabled: Bool, ownerPin: String) async -> Bool {
+        captivePortalOn = enabled
+        var body: [String: Any] = ["captive_portal": enabled]
+        if ownerPin.count >= 4 { body["owner_pin"] = ownerPin }
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/portal/config", body: body)
+        await refreshStatusNow()
+        return (res["ok"] as? Bool) == true
+    }
+
+    func updateBleSettings(mode: Int, owner: String) async {
+        bleMode = mode
+        bleOwner = owner
+        _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/ble", body: ["mode": mode, "owner": owner])
+        await refreshStatusNow()
+    }
+
+    func scanBleDevices() async -> [NativeBleDevice] {
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(method: "GET", path: "/api/ble/scan-list", body: [:])
+        let arr = (res["devices"] as? [[String: Any]]) ?? []
+        return arr.map { d in
+            let addr = (d["addr"] as? String) ?? UUID().uuidString
+            let name = (d["name"] as? String) ?? ""
+            return NativeBleDevice(
+                id: addr,
+                name: name.isEmpty ? addr : name,
+                addr: addr,
+                rssi: (d["rssi"] as? Int) ?? -99,
+                isOwner: (d["owner"] as? Bool) ?? false
+            )
+        }
+    }
+
+    func pingCharmLocator() {
+        CharmHaptics.shared.medium()
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/hardware/command", body: ["cmd": "CHIME 1"])
+            showToast("Pinged CHARM")
         }
     }
 

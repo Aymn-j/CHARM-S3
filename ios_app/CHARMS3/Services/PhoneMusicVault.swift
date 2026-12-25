@@ -942,7 +942,47 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     }
 
     // MARK: - Playback Engine (iPhone Speaker with Live 16-Band Spectrum)
-    func playLocalTrack(tid: String, volume: Int?) -> Bool {
+    private var doorbellChimePlayer: AVAudioPlayer?
+
+    /// Plays a gentle two-tone indoor doorbell chime on iPhone / paired Bluetooth speaker (e.g. JBL Go 3)
+    /// without interrupting or wiping out the current music track metadata.
+    func playIndoorDoorbellChime() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sr = 24000
+            let dur = 1.15
+            let n = Int(Double(sr) * dur)
+            var pcm = Data(capacity: 44 + n * 2)
+            let dataSize = UInt32(n * 2)
+            let chunkSize = UInt32(36 + dataSize)
+            func le32(_ v: UInt32) { var x = v.littleEndian; pcm.append(Data(bytes: &x, count: 4)) }
+            func le16(_ v: UInt16) { var x = v.littleEndian; pcm.append(Data(bytes: &x, count: 2)) }
+            pcm.append(Data("RIFF".utf8)); le32(chunkSize); pcm.append(Data("WAVEfmt ".utf8))
+            le32(16); le16(1); le16(1); le32(UInt32(sr)); le32(UInt32(sr * 2)); le16(2); le16(16)
+            pcm.append(Data("data".utf8)); le32(dataSize)
+            for i in 0..<n {
+                let t = Double(i) / Double(sr)
+                let f: Double = t < 0.42 ? 659.25 : 523.25 // Classic E5 -> C5 ding-dong
+                let lt = t < 0.42 ? t : (t - 0.42)
+                let env = exp(-lt * 5.2) * min(1.0, lt * 60.0)
+                let wave = (sin(2.0 * .pi * f * t) * 0.65 + sin(2.0 * .pi * f * 2.0 * t) * 0.20) * env
+                var s = Int16(max(-30000, min(30000, Int(wave * 24000.0)))).littleEndian
+                pcm.append(Data(bytes: &s, count: 2))
+            }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("charm_indoor_chime.wav")
+            try? pcm.write(to: tmp, options: .atomic)
+            self.configureAudioSession()
+            if let p = try? AVAudioPlayer(contentsOf: tmp) {
+                p.volume = 0.92
+                p.prepareToPlay()
+                self.lock.lock()
+                self.doorbellChimePlayer = p
+                self.lock.unlock()
+                p.play()
+            }
+        }
+    }
+
+    func playLocalTrack(tid: String, volume: Int?, seek: Double = 0.0) -> Bool {
         guard let url = trackFileURL(tid: tid) else { return false }
         lock.lock()
         let tr = tracks.first(where: { ($0["id"] as? String) == tid })
@@ -957,6 +997,9 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             volumePct = max(0, min(100, vol))
             p.volume = Float(volumePct) / 100.0
             p.prepareToPlay()
+            if seek > 0.2 && p.duration > 1.0 {
+                p.currentTime = min(p.duration - 0.4, max(0.0, seek))
+            }
             p.play()
 
             lock.lock()

@@ -44,7 +44,7 @@ struct WatchAudioView: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: client.spkTarget == "esp" ? "hifispeaker.fill" : "iphone")
                                         .font(.system(size: 9.5, weight: .semibold))
-                                    Text(client.spkTarget == "esp" ? "ESP32" : "iPhone")
+                                    Text(client.spkTarget == "esp" ? "CHARM" : "iPhone")
                                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                                 }
                                 .foregroundStyle(client.spkTarget == "esp" ? client.accentColor : fg.opacity(0.85))
