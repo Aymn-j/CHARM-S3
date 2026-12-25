@@ -265,6 +265,19 @@ export function useNovaMusicController({
     void loadLibrary();
   }, [loadLibrary]);
 
+  // R18: Sync external volume / EQ changes from iPhone, Watch, or Lock Screen when not actively dragging
+  useEffect(() => {
+    if (!speaker) return;
+    if (volTimerRef.current === null && typeof speaker.volume === "number" && Number.isFinite(speaker.volume)) {
+      const sv = Math.max(0, Math.min(100, Math.round(speaker.volume)));
+      setVolume((cur) => (cur === sv ? cur : sv));
+    }
+    if (speaker.eq_mode && typeof speaker.eq_mode === "string") {
+      const nextEq = speaker.eq_mode;
+      setEqMode((cur) => (cur === nextEq ? cur : nextEq));
+    }
+  }, [speaker?.volume, speaker?.eq_mode]);
+
   // Bridge for zero-copy native iOS Files Folder & Multi-Audio Picker
   useEffect(() => {
     type NativeImpEv = {

@@ -5,6 +5,7 @@ struct CHARMS3App: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        CharmDiagnostics.shared.start()
         CharmLocalHTTPServer.shared.start()
         CharmStudioRouter.shared.startBackgroundEngines()
         SentryNotificationManager.shared.configure()

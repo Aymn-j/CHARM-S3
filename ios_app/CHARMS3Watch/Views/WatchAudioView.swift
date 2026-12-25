@@ -6,6 +6,7 @@ struct WatchAudioView: View {
 
     @State private var crownVol: Double = 78.0
     @State private var eqPhase: Double = 0.0
+    @FocusState private var crownFocused: Bool
 
     var body: some View {
         GeometryReader { geo in
@@ -13,7 +14,8 @@ struct WatchAudioView: View {
             let fg: Color = client.nightVisionRed ? Color(red: 1.0, green: 0.34, blue: 0.30) : .white
 
             ZStack(alignment: .trailing) {
-                VStack(spacing: isLarge ? 8 : 5) {
+                ScrollView {
+                VStack(spacing: isLarge ? 9 : 6) {
                     // Track Title + Live Animated Equalizer + Speaker Target Pill
                     VStack(spacing: 4) {
                         HStack(spacing: 5) {
@@ -118,8 +120,8 @@ struct WatchAudioView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    // Single-Row Quick Quran & Live Radio Shortcuts
-                    HStack(spacing: 5) {
+                    // 2x2 Quick Quran & Live Radio Grid (fits cleanly from 40mm SE to 49mm Ultra!)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                         quickChip("Makkah", icon: "dot.radiowaves.left.and.right", tint: client.nightVisionRed ? .red : .green, fg: fg, isLarge: isLarge) {
                             client.playMakkahLive()
                         }
@@ -134,9 +136,11 @@ struct WatchAudioView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 5)
+                .padding(.top, 26)
+                .padding(.bottom, 18)
+                .padding(.horizontal, 6)
                 .padding(.trailing, 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
 
                 // Right-Edge Crown Volume Pill Bar
                 VStack {
@@ -156,6 +160,7 @@ struct WatchAudioView: View {
             }
         }
         .focusable(isActivePage)
+        .focused($crownFocused)
         .digitalCrownRotation(
             $crownVol,
             from: 0.0,
@@ -165,6 +170,9 @@ struct WatchAudioView: View {
             isContinuous: false,
             isHapticFeedbackEnabled: true
         )
+        .onChange(of: isActivePage) { _, active in
+            crownFocused = active
+        }
         .onChange(of: crownVol) { _, val in
             guard isActivePage else { return }
             let iv = Int(val.rounded())
@@ -178,6 +186,7 @@ struct WatchAudioView: View {
             }
         }
         .onAppear {
+            crownFocused = isActivePage
             crownVol = Double(client.spkVolume)
         }
         .task(id: "\(isActivePage)-\(client.spkPlaying)") {

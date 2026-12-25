@@ -27,7 +27,9 @@ struct CameraPatch: Encodable, Sendable {
 
 actor CharmAPIClient {
     private let session: URLSession
+    private let uploadSession: URLSession
     private var baseURLString: String
+    private var apiToken: String = UserDefaults.standard.string(forKey: "charm_puck_api_token") ?? ""
 
     init(baseURL: String = "http://192.168.4.1") {
         let cfg = URLSessionConfiguration.default
@@ -36,7 +38,25 @@ actor CharmAPIClient {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
+
+        let upCfg = URLSessionConfiguration.default
+        upCfg.timeoutIntervalForRequest = 60
+        upCfg.timeoutIntervalForResource = 120
+        upCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        upCfg.waitsForConnectivity = false
+        self.uploadSession = URLSession(configuration: upCfg)
+
         self.baseURLString = Self.normalizeBase(baseURL)
+    }
+
+    private func buildURL(path: String, queryItems: [URLQueryItem] = []) -> URL? {
+        guard var comps = URLComponents(string: baseURLString + path) else { return nil }
+        if !queryItems.isEmpty {
+            var existing = comps.queryItems ?? []
+            existing.append(contentsOf: queryItems)
+            comps.queryItems = existing
+        }
+        return comps.url
     }
 
     static func normalizeBase(_ raw: String) -> String {
@@ -70,25 +90,27 @@ actor CharmAPIClient {
     }
 
     func photoURL(name: String) -> URL? {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        return URL(string: "\(baseURLString)/api/photo?name=\(enc)")
+        buildURL(path: "/api/photo", queryItems: [URLQueryItem(name: "name", value: name)])
     }
 
     func lectureFileURL(name: String) -> URL? {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        return URL(string: "\(baseURLString)/api/lectures/file?name=\(enc)")
+        buildURL(path: "/api/lectures/file", queryItems: [URLQueryItem(name: "name", value: name)])
     }
 
     private func requestData(
         path: String,
+        queryItems: [URLQueryItem] = [],
         method: String = "GET",
         jsonData: Data? = nil,
         timeout: TimeInterval = 10
     ) async throws -> (Data, HTTPURLResponse) {
-        guard let url = URL(string: baseURLString + path) else { throw CharmAPIError.invalidURL }
+        guard let url = buildURL(path: path, queryItems: queryItems) else { throw CharmAPIError.invalidURL }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         req.cachePolicy = .reloadIgnoringLocalCacheData
+        if !apiToken.isEmpty {
+            req.setValue(apiToken, forHTTPHeaderField: "X-Charm-Token")
+        }
         if let jsonData {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = jsonData
@@ -115,11 +137,71 @@ actor CharmAPIClient {
         return try decodeJSON(CharmStatus.self, data: data)
     }
 
-    func capturePhoto(saveToFlash: Bool = true) async throws -> (Data, String?) {
-        let path = saveToFlash ? "/api/capture?save=1" : "/api/capture"
-        let (data, http) = try await requestData(path: path, timeout: 14)
+    func capturePhoto(saveToFlash: Bool = true, quick: Bool = false) async throws -> (Data, String?) {
+        var items: [URLQueryItem] = []
+        if saveToFlash { items.append(URLQueryItem(name: "save", value: "1")) }
+        if quick { items.append(URLQueryItem(name: "mode", value: "quick")) }
+        let (data, http) = try await requestData(path: "/api/capture", queryItems: items, timeout: quick ? 4 : 14)
         let saved = http.value(forHTTPHeaderField: "X-Saved-File")
         return (data, saved)
+    }
+
+    func fetchDiag() async throws -> [String: Any] {
+        let (data, _) = try await requestData(path: "/api/diag", timeout: 4)
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    func refreshAuthTokenIfNeeded() async {
+        guard let (data, _) = try? await requestData(path: "/api/auth/session", timeout: 3),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tok = obj["token"] as? String, !tok.isEmpty else { return }
+        if tok != apiToken {
+            apiToken = tok
+            UserDefaults.standard.set(tok, forKey: "charm_puck_api_token")
+        }
+    }
+
+    func updateApConfig(apSsid: String, apPass: String) async throws -> [String: Any] {
+        let (data, _) = try await requestData(
+            path: "/api/wifi/ap-config",
+            method: "POST",
+            jsonData: encodeDict(["ap_ssid": apSsid, "ap_pass": apPass]),
+            timeout: 8
+        )
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["ok": true]
+    }
+
+    func updateMqttConfig(enabled: Bool, host: String, port: Int, user: String, pass: String) async throws -> [String: Any] {
+        let (data, _) = try await requestData(
+            path: "/api/mqtt/config",
+            method: "POST",
+            jsonData: encodeDict([
+                "enabled": enabled,
+                "host": host,
+                "port": port,
+                "user": user,
+                "pass": pass
+            ]),
+            timeout: 8
+        )
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["ok": true]
+    }
+
+    func pushOtaFirmware(binData: Data, sha256Hex: String) async throws -> [String: Any] {
+        guard let url = buildURL(path: "/api/ota") else { throw CharmAPIError.invalidURL }
+        var req = URLRequest(url: url, timeoutInterval: 115)
+        req.httpMethod = "POST"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(sha256Hex, forHTTPHeaderField: "X-Firmware-SHA256")
+        if !apiToken.isEmpty {
+            req.setValue(apiToken, forHTTPHeaderField: "X-Charm-Token")
+        }
+        let (data, response) = try await uploadSession.upload(for: req, from: binData)
+        guard let http = response as? HTTPURLResponse else { throw CharmAPIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw CharmAPIError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["ok": true]
     }
 
     func fetchGallery() async throws -> [GalleryPhoto] {
@@ -128,14 +210,12 @@ actor CharmAPIClient {
     }
 
     func downloadPhoto(name: String) async throws -> Data {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        let (data, _) = try await requestData(path: "/api/photo?name=\(enc)", timeout: 14)
+        let (data, _) = try await requestData(path: "/api/photo", queryItems: [URLQueryItem(name: "name", value: name)], timeout: 14)
         return data
     }
 
     func deletePhoto(name: String) async throws {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        _ = try await requestData(path: "/api/photo?name=\(enc)", method: "DELETE")
+        _ = try await requestData(path: "/api/photo", queryItems: [URLQueryItem(name: "name", value: name)], method: "DELETE")
     }
 
     func sendHardwareCommand(_ cmd: String) async throws {
@@ -154,9 +234,10 @@ actor CharmAPIClient {
         zone: String,
         cooldownS: Int,
         chime: Bool,
-        showBoxes: Bool
+        showBoxes: Bool,
+        mode: String? = nil
     ) async throws -> CharmStatus {
-        let body = try encodeDict([
+        var payload: [String: Any] = [
             "enabled": enabled,
             "armed": enabled,
             "sensitivity": sensitivity,
@@ -164,7 +245,11 @@ actor CharmAPIClient {
             "cooldown_s": cooldownS,
             "chime": chime,
             "show_boxes": showBoxes
-        ])
+        ]
+        if let mode, !mode.isEmpty {
+            payload["mode"] = mode
+        }
+        let body = try encodeDict(payload)
         let (data, _) = try await requestData(path: "/api/sentry", method: "POST", jsonData: body)
         return try decodeJSON(CharmStatus.self, data: data)
     }
@@ -189,8 +274,7 @@ actor CharmAPIClient {
     }
 
     func deleteLecture(name: String) async throws {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        _ = try await requestData(path: "/api/lectures/delete?name=\(enc)", method: "DELETE")
+        _ = try await requestData(path: "/api/lectures/delete", queryItems: [URLQueryItem(name: "name", value: name)], method: "DELETE")
     }
 
     func playLectureOnESP(name: String, volume: Int) async throws -> CharmStatus {
@@ -203,8 +287,7 @@ actor CharmAPIClient {
     }
 
     func downloadLectureWAV(name: String) async throws -> Data {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-        let (data, _) = try await requestData(path: "/api/lectures/file?name=\(enc)", timeout: 25)
+        let (data, _) = try await requestData(path: "/api/lectures/file", queryItems: [URLQueryItem(name: "name", value: name)], timeout: 25)
         return data
     }
 
@@ -220,14 +303,13 @@ actor CharmAPIClient {
         let chars: [Character] = rawStem.unicodeScalars.map { allowed.contains($0) ? Character($0) : Character("_") }
         let cleaned = String(chars.prefix(40))
         let safe = (cleaned.isEmpty ? "track_\(Int(Date().timeIntervalSince1970) % 10000)" : String(cleaned)) + ".mp3"
-        let enc = safe.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? safe
-        guard let url = URL(string: "\(baseURLString)/api/music/upload?name=\(enc)") else {
+        guard let url = buildURL(path: "/api/music/upload", queryItems: [URLQueryItem(name: "name", value: safe)]) else {
             throw CharmAPIError.invalidURL
         }
-        var req = URLRequest(url: url, timeoutInterval: 45)
+        var req = URLRequest(url: url, timeoutInterval: 110)
         req.httpMethod = "POST"
         req.setValue("audio/mpeg", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: req, from: mp3Data)
+        let (data, response) = try await uploadSession.upload(for: req, from: mp3Data)
         guard let http = response as? HTTPURLResponse else { throw CharmAPIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw CharmAPIError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
@@ -246,8 +328,7 @@ actor CharmAPIClient {
     }
 
     func deleteOfflineTrack(id: String) async throws -> [MusicTrackItem] {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
-        let (data, _) = try await requestData(path: "/api/music/delete?name=\(enc)", method: "DELETE")
+        let (data, _) = try await requestData(path: "/api/music/delete", queryItems: [URLQueryItem(name: "name", value: id)], method: "DELETE")
         struct DelResp: Decodable { let library: MusicLibraryResp }
         return try decodeJSON(DelResp.self, data: data).library.tracks
     }

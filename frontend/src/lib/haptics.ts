@@ -78,7 +78,7 @@ const INTERACTIVE_GLASS_SELECTOR = [
   ".apple-cam-hud-icon",
   ".apple-mode-half",
   ".nv-ctrl",
-  ".nv-chip",
+  ".nv-eq-chip",
   ".nv-eq-step-btn",
   ".nv-eq-current-btn",
   ".dynamic-island",
@@ -153,7 +153,7 @@ export function installGlobalIosHaptics(): () => void {
       el.classList.contains("apple-cam-hud-pill") ||
       el.classList.contains("apple-cam-hud-icon") ||
       el.classList.contains("apple-mode-half") ||
-      el.classList.contains("nv-chip") ||
+      el.classList.contains("nv-eq-chip") ||
       el.closest(".ios26-sliding-seg")
     ) {
       triggerHaptic("selection");

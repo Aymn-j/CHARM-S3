@@ -123,6 +123,21 @@ struct NativeIntercomView: View {
             ambientBackdrop
                 .ignoresSafeArea()
         }
+        .overlay(alignment: .top) {
+            if let msg = store.toastMessage, !msg.isEmpty {
+                Text(msg)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .charmCapsuleGlass(tint: Color.red.opacity(0.32))
+                    .padding(.top, 68)
+                    .padding(.horizontal, 24)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: store.toastMessage)
         .preferredColorScheme(.dark)
         .onAppear {
             startMeterLoop()
@@ -146,15 +161,24 @@ struct NativeIntercomView: View {
                 Color(red: 0.02, green: 0.035, blue: 0.08)
 
                 if let snap = store.liveFrame ?? store.latestThumbImage {
+                    let showLiveVideo = store.intercomActive && store.liveFrame != nil && (store.rssi == 0 || store.rssi > -78)
                     Image(uiImage: snap)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
-                        .blur(radius: 50)
-                        .saturation(1.2)
-                        .opacity(0.30)
+                        .blur(radius: showLiveVideo ? 4 : 50)
+                        .saturation(showLiveVideo ? 1.05 : 1.2)
+                        .opacity(showLiveVideo ? 0.56 : 0.30)
+                        .animation(.easeInOut(duration: 0.3), value: showLiveVideo)
                 }
+
+                // Subtle contrast vignette so call controls stay sharp over live video
+                LinearGradient(
+                    colors: [Color.black.opacity(0.45), Color.black.opacity(0.18), Color.black.opacity(0.58)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
 
                 RadialGradient(
                     colors: [

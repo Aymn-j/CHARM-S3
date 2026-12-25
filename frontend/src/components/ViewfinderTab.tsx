@@ -124,7 +124,7 @@ export function ViewfinderTab({
   const [modePillExpanded, setModePillExpanded] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [mobileEv, setMobileEv] = useState<number>(0);
-  const [mobileFillFrame, setMobileFillFrame] = useState<boolean>(true);
+  const [mobileFillFrame, setMobileFillFrame] = useState<boolean>(false);
   const [mobileCapMode, setMobileCapMode] = useState<CameraCaptureMode>("photo");
   const [focusTap, setFocusTap] = useState<{ x: number; y: number; key: number } | null>(null);
   const [panelMode, setPanelMode] = useState<"optics" | "video" | "tactical">("optics");

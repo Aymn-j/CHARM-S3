@@ -104,7 +104,7 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
-    func postIntruderAlert(reason: String, jpegData: Data) {
+    func postIntruderAlert(reason: String, jpegData: Data, focusBox: CGRect? = nil) {
         configure()
         let content = UNMutableNotificationContent()
         content.title = "CHARM-S3 Guard Alert"
@@ -116,7 +116,7 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
             content.interruptionLevel = .timeSensitive
         }
 
-        if let thumbData = makeNotificationThumb(jpegData: jpegData) {
+        if let thumbData = makeNotificationThumb(jpegData: jpegData, focusBox: focusBox) {
             let tmpURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("sentry_alert_\(UUID().uuidString.prefix(8)).jpg")
             do {
@@ -134,14 +134,37 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
-    private func makeNotificationThumb(jpegData: Data) -> Data? {
-        guard let img = UIImage(data: jpegData) else { return nil }
-        let targetSize = CGSize(width: 360, height: 270)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        let scaled = renderer.image { _ in
-            img.draw(in: CGRect(origin: .zero, size: targetSize))
+    private func makeNotificationThumb(jpegData: Data, focusBox: CGRect?) -> Data? {
+        guard let img = UIImage(data: jpegData), img.size.width > 1, img.size.height > 1 else { return nil }
+        var sourceImg = img
+        // R12: Center-crop generously around the detected face/person so notifications highlight the visitor clearly
+        if let box = focusBox, let cg = img.cgImage, box.width > 0.01, box.height > 0.01 {
+            let imgW = CGFloat(cg.width)
+            let imgH = CGFloat(cg.height)
+            let side = max(box.width * imgW, box.height * imgH) * 2.2
+            let clampedSide = max(min(imgW, imgH) * 0.45, min(min(imgW, imgH), side))
+            let cx = box.midX * imgW
+            let cy = box.midY * imgH
+            let rx = max(0, min(imgW - clampedSide, cx - clampedSide * 0.5))
+            let ry = max(0, min(imgH - clampedSide, cy - clampedSide * 0.5))
+            let cropRect = CGRect(x: rx, y: ry, width: clampedSide, height: clampedSide).integral
+            if let cropped = cg.cropping(to: cropRect) {
+                sourceImg = UIImage(cgImage: cropped, scale: 1.0, orientation: .up)
+            }
         }
-        return scaled.jpegData(compressionQuality: 0.65)
+        let maxDim: CGFloat = 360.0
+        let scale = min(maxDim / sourceImg.size.width, maxDim / sourceImg.size.height)
+        let targetSize = CGSize(
+            width: max(1, (sourceImg.size.width * scale).rounded()),
+            height: max(1, (sourceImg.size.height * scale).rounded())
+        )
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: fmt)
+        let scaled = renderer.image { _ in
+            sourceImg.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return scaled.jpegData(compressionQuality: 0.72)
     }
 
     // Show banners + play sound even while app is open in foreground

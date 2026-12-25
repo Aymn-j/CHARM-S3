@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, PhoneCall, PhoneOff } from "lucide-react";
-import { AudioTab } from "./components/AudioTab";
-import { DarkroomTab } from "./components/DarkroomTab";
-import { IntercomSheet } from "./components/IntercomSheet";
 import { NovaAmbientBackdrop, type NovaThemeKey } from "./components/NovaAmbientBackdrop";
 import type { VizMode } from "./components/NovaControlCenter";
 import { NovaFmpCard } from "./components/NovaFmpCard";
 import { NovaHeader } from "./components/NovaHeader";
-import { NovaKaraokeStage } from "./components/NovaKaraokeStage";
-import { QuranRadioTab } from "./components/QuranRadioTab";
 import { TelegramLiquidDock } from "./components/TelegramLiquidDock";
 import { ViewfinderTab } from "./components/ViewfinderTab";
+
+const AudioTab = lazy(() => import("./components/AudioTab").then((m) => ({ default: m.AudioTab })));
+const DarkroomTab = lazy(() => import("./components/DarkroomTab").then((m) => ({ default: m.DarkroomTab })));
+const IntercomSheet = lazy(() => import("./components/IntercomSheet").then((m) => ({ default: m.IntercomSheet })));
+const NovaKaraokeStage = lazy(() => import("./components/NovaKaraokeStage").then((m) => ({ default: m.NovaKaraokeStage })));
+const QuranRadioTab = lazy(() => import("./components/QuranRadioTab").then((m) => ({ default: m.QuranRadioTab })));
 import { useNovaMusicController } from "./hooks/useNovaMusicController";
 import { api, initAuthFromUrl } from "./lib/api";
 import { installGlobalIosHaptics, isNativeIosWebView, openNativeModal, syncNativeIosChrome, triggerHaptic } from "./lib/haptics";
@@ -26,7 +27,7 @@ const ASPECT_OPTIONS: { key: AspectRatio; label: string; ratio: number }[] = [
   { key: "9:16", label: "9:16 Story", ratio: 9 / 16 },
 ];
 
-const DEFAULT_EDIT: EditParams = {
+export const DEFAULT_EDIT: EditParams = {
   preset: "pixel_hdr",
   exposure: 0,
   contrast: 8,
@@ -37,7 +38,7 @@ const DEFAULT_EDIT: EditParams = {
   vignette: 10,
   grain: 6,
   sharpness: 28,
-  undistort: 45,
+  undistort: 25,
   rotate: 0,
   aspect: "4:3",
   focus_mode: false,
@@ -220,6 +221,7 @@ export default function App() {
   const prevIntercomRingSeqRef = useRef<number | null>(null);
   const irLockUntilRef = useRef<number>(0);
   const irDebounceRef = useRef<number | null>(null);
+  const liveEditDebounceRef = useRef<number | null>(null);
 
   const setIrPwmSmooth = useCallback((nextPwm: number) => {
     const clamped = Math.max(0, Math.min(255, Math.round(nextPwm)));
@@ -437,12 +439,12 @@ export default function App() {
 
   useEffect(() => {
     const id = setInterval(() => {
-      if (document.hidden || fastPoll) return;
+      if (document.hidden) return;
       if (tabRef.current === "quran" && upgradingIdsRef.current.size === 0) return;
       void refreshPhotos();
     }, isStandalone ? 12000 : 6000);
     return () => clearInterval(id);
-  }, [refreshPhotos, fastPoll, isStandalone]);
+  }, [refreshPhotos, isStandalone]);
 
   // Histogram HTTP fallback ONLY when WebSocket is disconnected
   useEffect(() => {
@@ -564,14 +566,18 @@ export default function App() {
     };
   };
 
-  const pushLiveEdit = async (next: EditParams) => {
+  const pushLiveEdit = useCallback(async (next: EditParams) => {
     setLiveEdit(next);
-    try {
-      await api.setLiveEdit(next);
-    } catch (e: unknown) {
-      setErrorMsg(e instanceof Error ? e.message : "Failed to update live grade");
+    if (liveEditDebounceRef.current !== null) {
+      window.clearTimeout(liveEditDebounceRef.current);
     }
-  };
+    liveEditDebounceRef.current = window.setTimeout(() => {
+      liveEditDebounceRef.current = null;
+      void api.setLiveEdit(next).catch((e: unknown) => {
+        setErrorMsg(e instanceof Error ? e.message : "Failed to update live grade");
+      });
+    }, 80);
+  }, []);
 
   const handleCapture = async (mode: "photo" | "raw_yuv" | "burst_hdr" | "bracket_hdr" | "live_photo") => {
     setErrorMsg(null);
@@ -888,7 +894,7 @@ export default function App() {
           key={tab}
           className={`ios-tab-stage mx-auto max-w-7xl w-full flex-1 sm:px-6 md:py-2.5 md:pb-4 flex flex-col min-h-0 ${
             tab === "camera"
-              ? "px-2.5 pt-1.5 pb-[calc(62px+env(safe-area-inset-bottom))] overflow-hidden md:overflow-visible"
+              ? "ios-tab-stage--camera px-2.5 pt-1.5 pb-[calc(62px+env(safe-area-inset-bottom))] overflow-hidden md:overflow-visible"
               : "px-3 py-2.5 pb-36"
           }`}
         >
@@ -943,78 +949,84 @@ export default function App() {
               onToast={flashToast}
             />
           ) : tab === "darkroom" ? (
-            <DarkroomTab
-              photos={photos}
-              selectedPhoto={selectedPhoto}
-              setSelectedId={setSelectedId}
-              imgVer={imgVer}
-              livePlaySeq={livePlaySeq}
-              darkEdit={darkEdit}
-              setDarkEdit={setDarkEdit}
-              presetsList={presetsList}
-              applyPresetToEdit={applyPresetToEdit}
-              aspectOptions={ASPECT_OPTIONS}
-              playingLive={playingLive}
-              startLivePlayback={startLivePlayback}
-              showOrig={showOrig}
-              setShowOrig={setShowOrig}
-              compareSplit={compareSplit}
-              setCompareSplit={setCompareSplit}
-              splitPct={splitPct}
-              setSplitPct={setSplitPct}
-              busyApply={busyApply}
-              onSaveDarkroom={handleSaveDarkroom}
-              onDelete={handleDelete}
-              onToast={flashToast}
-            />
+            <Suspense fallback={null}>
+              <DarkroomTab
+                photos={photos}
+                selectedPhoto={selectedPhoto}
+                setSelectedId={setSelectedId}
+                imgVer={imgVer}
+                livePlaySeq={livePlaySeq}
+                darkEdit={darkEdit}
+                setDarkEdit={setDarkEdit}
+                presetsList={presetsList}
+                applyPresetToEdit={applyPresetToEdit}
+                aspectOptions={ASPECT_OPTIONS}
+                playingLive={playingLive}
+                startLivePlayback={startLivePlayback}
+                showOrig={showOrig}
+                setShowOrig={setShowOrig}
+                compareSplit={compareSplit}
+                setCompareSplit={setCompareSplit}
+                splitPct={splitPct}
+                setSplitPct={setSplitPct}
+                busyApply={busyApply}
+                onSaveDarkroom={handleSaveDarkroom}
+                onDelete={handleDelete}
+                onToast={flashToast}
+              />
+            </Suspense>
           ) : tab === "quran" ? (
-            <QuranRadioTab
-              status={status}
-              streamActive={audioActive}
-              music={music}
-              onRefreshStatus={async () => { await refreshStatus(); }}
-              onOpenNoorStage={() => {
-                if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: "quran_noor" })) {
-                  setKaraokeSkinHint("quran_noor");
-                  setKaraokeOpen(true);
-                }
-              }}
-              onError={setErrorMsg}
-              onToast={flashToast}
-            />
+            <Suspense fallback={null}>
+              <QuranRadioTab
+                status={status}
+                streamActive={audioActive}
+                music={music}
+                onRefreshStatus={async () => { await refreshStatus(); }}
+                onOpenNoorStage={() => {
+                  if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: "quran_noor" })) {
+                    setKaraokeSkinHint("quran_noor");
+                    setKaraokeOpen(true);
+                  }
+                }}
+                onError={setErrorMsg}
+                onToast={flashToast}
+              />
+            </Suspense>
           ) : (
-            <AudioTab
-              status={status}
-              streamActive={audioActive}
-              lectures={lectures}
-              lectureTitle={lectureTitle}
-              setLectureTitle={setLectureTitle}
-              busyLecture={busyLecture}
-              onToggleLectureMic={toggleLectureMic}
-              onRefreshPhotos={refreshPhotos}
-              music={music}
-              vizMode={vizMode}
-              setVizMode={setVizMode}
-              hifiPriority={hifiPriority}
-              onToggleHifi={() => void toggleHifiPriority()}
-              lyricsEnabled={lyricsEnabled}
-              onToggleLyrics={() => setLyricsEnabled((v) => !v)}
-              onOpenKaraoke={() => {
-                if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: null })) {
-                  setKaraokeSkinHint(null);
-                  setKaraokeOpen(true);
-                }
-              }}
-              onOpenIntercom={() => {
-                triggerHaptic("medium");
-                if (!openNativeModal({ action: "openIntercom", autoAnswer: false })) {
-                  setIntercomOpen(true);
-                }
-              }}
-              onRefreshStatus={async () => { await refreshStatus(); }}
-              onError={setErrorMsg}
-              onToast={flashToast}
-            />
+            <Suspense fallback={null}>
+              <AudioTab
+                status={status}
+                streamActive={audioActive}
+                lectures={lectures}
+                lectureTitle={lectureTitle}
+                setLectureTitle={setLectureTitle}
+                busyLecture={busyLecture}
+                onToggleLectureMic={toggleLectureMic}
+                onRefreshPhotos={refreshPhotos}
+                music={music}
+                vizMode={vizMode}
+                setVizMode={setVizMode}
+                hifiPriority={hifiPriority}
+                onToggleHifi={() => void toggleHifiPriority()}
+                lyricsEnabled={lyricsEnabled}
+                onToggleLyrics={() => setLyricsEnabled((v) => !v)}
+                onOpenKaraoke={() => {
+                  if (!openNativeModal({ action: "openStage", trackId: status?.speaker?.track_id ?? null, skin: null })) {
+                    setKaraokeSkinHint(null);
+                    setKaraokeOpen(true);
+                  }
+                }}
+                onOpenIntercom={() => {
+                  triggerHaptic("medium");
+                  if (!openNativeModal({ action: "openIntercom", autoAnswer: false })) {
+                    setIntercomOpen(true);
+                  }
+                }}
+                onRefreshStatus={async () => { await refreshStatus(); }}
+                onError={setErrorMsg}
+                onToast={flashToast}
+              />
+            </Suspense>
           )}
         </main>
       </div>
@@ -1034,30 +1046,38 @@ export default function App() {
         }}
       />
 
-      <NovaKaraokeStage
-        open={karaokeOpen}
-        onClose={() => {
-          setKaraokeOpen(false);
-          setKaraokeSkinHint(null);
-        }}
-        preferredSkin={karaokeSkinHint}
-        music={music}
-        speaker={status?.speaker}
-        streamActive={audioActive}
-        onToast={flashToast}
-        onError={setErrorMsg}
-      />
+      {karaokeOpen && (
+        <Suspense fallback={null}>
+          <NovaKaraokeStage
+            open={karaokeOpen}
+            onClose={() => {
+              setKaraokeOpen(false);
+              setKaraokeSkinHint(null);
+            }}
+            preferredSkin={karaokeSkinHint}
+            music={music}
+            speaker={status?.speaker}
+            streamActive={audioActive}
+            onToast={flashToast}
+            onError={setErrorMsg}
+          />
+        </Suspense>
+      )}
 
-      <IntercomSheet
-        open={intercomOpen}
-        status={status}
-        onClose={() => setIntercomOpen(false)}
-        onRefreshStatus={async () => {
-          await refreshStatus();
-        }}
-        onError={setErrorMsg}
-        onToast={flashToast}
-      />
+      {intercomOpen && (
+        <Suspense fallback={null}>
+          <IntercomSheet
+            open={intercomOpen}
+            status={status}
+            onClose={() => setIntercomOpen(false)}
+            onRefreshStatus={async () => {
+              await refreshStatus();
+            }}
+            onError={setErrorMsg}
+            onToast={flashToast}
+          />
+        </Suspense>
+      )}
 
       {/* iOS 26 Progressive Soft Scroll-Edge Glass Veil above native floating tab bar (scrolling tabs only) */}
       {!karaokeOpen && !intercomOpen && tab !== "camera" && (

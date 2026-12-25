@@ -2598,7 +2598,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
     width: auto !important;
   }
 
-  .ios-tab-stage {
+  .ios-tab-stage:not(.ios-tab-stage--camera) {
     padding-bottom: calc(116px + env(safe-area-inset-bottom)) !important;
   }
 }
@@ -3014,7 +3014,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 .lg-morph-pill::after,
 .apple-cam-hud-icon::after,
 .apple-mode-half::after,
-.nv-chip::after,
+.nv-eq-chip::after,
 .nv-eq-step-btn::after,
 .nv-eq-current-btn::after,
 .nova-btn::after,
@@ -3040,7 +3040,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 .lg-morph-pill.is-tg-pressed::after,
 .apple-cam-hud-icon.is-tg-pressed::after,
 .apple-mode-half.is-tg-pressed::after,
-.nv-chip.is-tg-pressed::after,
+.nv-eq-chip.is-tg-pressed::after,
 .nv-eq-step-btn.is-tg-pressed::after,
 .nv-eq-current-btn.is-tg-pressed::after,
 .nova-btn.is-tg-pressed::after,
@@ -3057,7 +3057,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 .lg-morph-pill.is-tg-pressed,
 .nova-cc-btn.is-tg-pressed,
 .dynamic-island.is-tg-pressed,
-.nv-chip.is-tg-pressed {
+.nv-eq-chip.is-tg-pressed {
   transform: scale(0.955) !important;
   background: rgba(255, 255, 255, 0.095) !important;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24) !important;
@@ -3067,7 +3067,7 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
 .lg-morph-pill.is-tg-dragging,
 .nova-cc-btn.is-tg-dragging,
 .dynamic-island.is-tg-dragging,
-.nv-chip.is-tg-dragging {
+.nv-eq-chip.is-tg-dragging {
   transform: translate3d(var(--tg-dx, 0px), var(--tg-dy, 0px), 0) scale(1.025) !important;
   background: rgba(255, 255, 255, 0.125) !important;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26) !important;
@@ -3522,14 +3522,14 @@ button, [role="button"], .nova-topbar, .nova-mobile-dock, .nova-mobile-orb, .nov
   .nv-eq-stepper {
     height: 36px !important;
   }
-  .nv-chip {
+  .nv-eq-chip {
     height: 36px !important;
     padding: 0 12px !important;
     font-size: 11.5px !important;
     position: relative;
     overflow: hidden;
   }
-  .nv-track-row {
+  .nv-track-item {
     padding: 10px 10px !important;
   }
   .nv-eq-popover {

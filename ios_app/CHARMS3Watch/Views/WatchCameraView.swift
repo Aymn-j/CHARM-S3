@@ -12,6 +12,7 @@ struct WatchCameraView: View {
     @State private var crownIdx: Double = 0
     @State private var showLookHud: Bool = false
     @State private var lookHideWork: DispatchWorkItem?
+    @FocusState private var crownFocused: Bool
 
     private var activeLookLabel: String {
         WatchSessionClient.filmOptions.first(where: { $0.id == client.preset })?.label ?? "Pixel HDR+"
@@ -32,14 +33,12 @@ struct WatchCameraView: View {
                 if let img = client.liveThumb {
                     Image(uiImage: img)
                         .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
+                        .scaledToFit()
+                        .frame(maxWidth: geo.size.width, maxHeight: geo.size.height)
                         .colorMultiply(client.nightVisionRed ? Color(red: 1.0, green: 0.28, blue: 0.24) : .white)
-                        .ignoresSafeArea()
                         .overlay(
                             LinearGradient(
-                                colors: [Color.black.opacity(0.62), .clear, Color.black.opacity(0.76)],
+                                colors: [Color.black.opacity(0.55), .clear, Color.black.opacity(0.72)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -119,7 +118,7 @@ struct WatchCameraView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 6)
-                    .padding(.top, 2)
+                    .padding(.top, 28)
 
                     Spacer()
 
@@ -174,11 +173,12 @@ struct WatchCameraView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.bottom, isLarge ? 6 : 3)
+                    .padding(.bottom, 16)
                 }
             }
         }
         .focusable(isActivePage)
+        .focused($crownFocused)
         .digitalCrownRotation(
             $crownIdx,
             from: 0.0,
@@ -188,6 +188,9 @@ struct WatchCameraView: View {
             isContinuous: true,
             isHapticFeedbackEnabled: true
         )
+        .onChange(of: isActivePage) { _, active in
+            crownFocused = active
+        }
         .onChange(of: crownIdx) { _, val in
             guard isActivePage else { return }
             let opts = WatchSessionClient.filmOptions
@@ -198,6 +201,7 @@ struct WatchCameraView: View {
             }
         }
         .onAppear {
+            crownFocused = isActivePage
             if let idx = WatchSessionClient.filmOptions.firstIndex(where: { $0.id == client.preset }) {
                 crownIdx = Double(idx)
             }

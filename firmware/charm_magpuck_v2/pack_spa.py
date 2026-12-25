@@ -1,4 +1,6 @@
-"""Pack built React SPA (frontend/dist/) into a gzipped PROGMEM C header for ESP32-S3."""
+"""Pack built React SPA (frontend/dist/) into a gzipped PROGMEM C header for ESP32-S3.
+Supports code-split /assets/*.js and /assets/*.css chunks via SPA_ASSET_TABLE[].
+"""
 from __future__ import annotations
 
 import gzip
@@ -24,24 +26,16 @@ def main() -> None:
     assert index_html.exists(), f"Missing {index_html} — run npm run build first"
 
     assets_dir = DIST / "assets"
-    js_files = sorted(assets_dir.glob("index-*.js"))
-    css_files = sorted(assets_dir.glob("index-*.css"))
-    assert js_files and css_files, f"Missing index-*.js/css in {assets_dir}"
+    js_files = sorted(assets_dir.glob("*.js"))
+    css_files = sorted(assets_dir.glob("*.css"))
+    entry_js = [f for f in js_files if f.name.startswith("index-")]
+    entry_css = [f for f in css_files if f.name.startswith("index-")]
+    assert entry_js and entry_css, f"Missing index-*.js/css in {assets_dir}"
 
-    js_file = js_files[-1]
-    css_file = css_files[-1]
+    js_file = entry_js[-1]
+    css_file = entry_css[-1]
     manifest_file = DIST / "manifest.webmanifest"
     icon_svg = DIST / "icon.svg"
-
-    items = [
-        ("SPA_INDEX_GZ", index_html.read_bytes(), "/"),
-        ("SPA_JS_GZ", js_file.read_bytes(), f"/assets/{js_file.name}"),
-        ("SPA_CSS_GZ", css_file.read_bytes(), f"/assets/{css_file.name}"),
-    ]
-    if manifest_file.exists():
-        items.append(("SPA_MANIFEST_GZ", manifest_file.read_bytes(), "/manifest.webmanifest"))
-    if icon_svg.exists():
-        items.append(("SPA_ICON_SVG_GZ", icon_svg.read_bytes(), "/icon.svg"))
 
     parts = [
         "#pragma once",
@@ -55,15 +49,71 @@ def main() -> None:
 
     total_raw = 0
     total_gz = 0
-    for cname, raw, route in items:
+
+    def emit(cname: str, raw: bytes, route: str) -> int:
+        nonlocal total_raw, total_gz
         gz = gzip.compress(raw, compresslevel=9, mtime=0)
         total_raw += len(raw)
         total_gz += len(gz)
-        print(f"  {route:32s} raw={len(raw):7d} B -> gz={len(gz):7d} B")
+        print(f"  {route:40s} raw={len(raw):7d} B -> gz={len(gz):7d} B")
         parts.append(to_c_array(cname, gz))
+        return len(gz)
+
+    emit("SPA_INDEX_GZ", index_html.read_bytes(), "/")
+    if manifest_file.exists():
+        emit("SPA_MANIFEST_GZ", manifest_file.read_bytes(), "/manifest.webmanifest")
+    if icon_svg.exists():
+        emit("SPA_ICON_SVG_GZ", icon_svg.read_bytes(), "/icon.svg")
+
+    table_entries: list[str] = []
+    # Entry JS & CSS keep their canonical symbols too
+    emit("SPA_JS_GZ", js_file.read_bytes(), f"/assets/{js_file.name}")
+    table_entries.append(
+        f'  {{"/assets/{js_file.name}", "application/javascript; charset=utf-8", SPA_JS_GZ, SPA_JS_GZ_LEN}},'
+    )
+    emit("SPA_CSS_GZ", css_file.read_bytes(), f"/assets/{css_file.name}")
+    table_entries.append(
+        f'  {{"/assets/{css_file.name}", "text/css; charset=utf-8", SPA_CSS_GZ, SPA_CSS_GZ_LEN}},'
+    )
+
+    # All additional lazy-loaded chunks
+    chunk_idx = 0
+    for f in js_files:
+        if f == js_file:
+            continue
+        cname = f"SPA_CHUNK_JS_{chunk_idx}_GZ"
+        emit(cname, f.read_bytes(), f"/assets/{f.name}")
+        table_entries.append(
+            f'  {{"/assets/{f.name}", "application/javascript; charset=utf-8", {cname}, {cname}_LEN}},'
+        )
+        chunk_idx += 1
+
+    css_idx = 0
+    for f in css_files:
+        if f == css_file:
+            continue
+        cname = f"SPA_CHUNK_CSS_{css_idx}_GZ"
+        emit(cname, f.read_bytes(), f"/assets/{f.name}")
+        table_entries.append(
+            f'  {{"/assets/{f.name}", "text/css; charset=utf-8", {cname}, {cname}_LEN}},'
+        )
+        css_idx += 1
+
+    parts.append(
+        "struct SpaAssetEntry {\n"
+        "  const char *path;\n"
+        "  const char *mime;\n"
+        "  const uint8_t *data;\n"
+        "  size_t len;\n"
+        "};\n"
+    )
+    parts.append("static const SpaAssetEntry SPA_ASSET_TABLE[] = {")
+    parts.extend(table_entries)
+    parts.append("};")
+    parts.append(f"static const size_t SPA_ASSET_COUNT = {len(table_entries)};\n")
 
     OUT.write_text("\n".join(parts), encoding="utf-8")
-    print(f"Wrote {OUT.name}: total raw={total_raw/1024:.1f} KB -> gz={total_gz/1024:.1f} KB ({len(items)} assets)")
+    print(f"Wrote {OUT.name}: total raw={total_raw/1024:.1f} KB -> gz={total_gz/1024:.1f} KB ({len(table_entries)} /assets/* chunks)")
 
 
 if __name__ == "__main__":

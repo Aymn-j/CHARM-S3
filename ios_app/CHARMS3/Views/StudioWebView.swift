@@ -40,7 +40,7 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         let bg = UIColor(red: 0.024, green: 0.047, blue: 0.102, alpha: 1.0)
         view.backgroundColor = bg
 
-        // Tab 0: 100% Native iOS 26 Liquid Glass Camera ViewController
+        // Tab 0: 100% Native iOS 26 Liquid Glass Camera
         let cameraHost = UIHostingController(rootView: NativeCameraView(store: CharmNativeStore.shared))
         cameraHost.view.backgroundColor = .black
         cameraHost.tabBarItem = UITabBarItem(
@@ -50,26 +50,37 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         )
         cameraHost.tabBarItem.tag = 0
 
-        // Tabs 1-3: Persistent WebApp studio tabs (Darkroom, Audio, Quran)
-        let webSpecs: [(Int, String, String, String)] = [
-            (1, "Darkroom", "slider.horizontal.3", "slider.horizontal.3"),
-            (2, "Audio", "waveform", "waveform"),
-            (3, "Quran", "book.pages", "book.pages.fill")
-        ]
-        let webVCs: [UIViewController] = webSpecs.map { spec in
-            let vc = UIViewController()
-            vc.view.backgroundColor = bg
-            let item = UITabBarItem(
-                title: spec.1,
-                image: UIImage(systemName: spec.2),
-                selectedImage: UIImage(systemName: spec.3)
-            )
-            item.tag = spec.0
-            vc.tabBarItem = item
-            return vc
-        }
+        // Tab 1: 100% Native iOS 26 Liquid Glass Darkroom
+        let darkroomHost = UIHostingController(rootView: NativeDarkroomView(store: CharmNativeStore.shared))
+        darkroomHost.view.backgroundColor = bg
+        darkroomHost.tabBarItem = UITabBarItem(
+            title: "Darkroom",
+            image: UIImage(systemName: "slider.horizontal.3"),
+            selectedImage: UIImage(systemName: "slider.horizontal.3")
+        )
+        darkroomHost.tabBarItem.tag = 1
 
-        let allVCs: [UIViewController] = [cameraHost] + webVCs
+        // Tab 2: 100% Native iOS 26 Liquid Glass Audio & Voice Notes
+        let audioHost = UIHostingController(rootView: NativeAudioView(store: CharmNativeStore.shared))
+        audioHost.view.backgroundColor = bg
+        audioHost.tabBarItem = UITabBarItem(
+            title: "Audio",
+            image: UIImage(systemName: "waveform"),
+            selectedImage: UIImage(systemName: "waveform")
+        )
+        audioHost.tabBarItem.tag = 2
+
+        // Tab 3: 100% Native iOS 26 Liquid Glass Quran & Radio
+        let quranHost = UIHostingController(rootView: NativeQuranView(store: CharmNativeStore.shared))
+        quranHost.view.backgroundColor = bg
+        quranHost.tabBarItem = UITabBarItem(
+            title: "Quran",
+            image: UIImage(systemName: "book.pages"),
+            selectedImage: UIImage(systemName: "book.pages.fill")
+        )
+        quranHost.tabBarItem.tag = 3
+
+        let allVCs: [UIViewController] = [cameraHost, darkroomHost, audioHost, quranHost]
         self.viewControllers = allVCs
         self.selectedIndex = 0
         self.overrideUserInterfaceStyle = .dark
@@ -77,7 +88,7 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         self.tabBar.unselectedItemTintColor = UIColor(white: 1.0, alpha: 0.64)
         // Leave UITabBar appearance untouched on iOS 26 so Apple's native crystal Liquid Glass renders purely!
 
-        // Build single persistent WKWebView (attached to Darkroom tab so Camera stays 100% native)
+        // Build hidden WebView only if explicitly needed later; keep tabs 100% native SwiftUI!
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -87,35 +98,19 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         cfg.userContentController.add(self, name: "charmChrome")
         cfg.userContentController.add(self, name: "charmPickMedia")
         cfg.userContentController.add(self, name: "charmNative")
-
-        let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.navigationDelegate = self
-        wv.uiDelegate = self
-        wv.isOpaque = false
-        wv.backgroundColor = bg
-        wv.scrollView.backgroundColor = bg
-        wv.scrollView.contentInsetAdjustmentBehavior = .never
-        wv.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-        wv.scrollView.showsHorizontalScrollIndicator = false
-        wv.scrollView.bounces = true
-        wv.scrollView.delaysContentTouches = false
-        wv.scrollView.canCancelContentTouches = true
-        wv.scrollView.decelerationRate = .normal
-        wv.allowsBackForwardNavigationGestures = false
-        wv.allowsLinkPreview = false
-        wv.translatesAutoresizingMaskIntoConstraints = false
-        self.webView = wv
+        self.webView = WKWebView(frame: .zero, configuration: cfg)
+        self.webView.navigationDelegate = self
+        self.webView.uiDelegate = self
 
         selectionHaptic.prepare()
         lightHaptic.prepare()
         mediumHaptic.prepare()
 
-        attachWebView(to: webVCs[0])
         wireNativeStoreCallbacks()
 
         let initialCount = PhonePhotoVault.shared.listPhotos().count
         if initialCount > 0 {
-            webVCs[0].tabBarItem.badgeValue = "\(initialCount)"
+            darkroomHost.tabBarItem.badgeValue = "\(initialCount)"
         }
 
         NotificationCenter.default.addObserver(
@@ -136,13 +131,15 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePhotosChangedNotification),
+            name: PhonePhotoVault.photosChangedNotification,
+            object: nil
+        )
 
-        CharmLocalHTTPServer.shared.whenReady { [weak self] in
-            guard let self else { return }
-            let port = CharmLocalHTTPServer.shared.port
-            if let url = URL(string: "http://127.0.0.1:\(port)/") {
-                self.webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-            }
+        CharmLocalHTTPServer.shared.whenReady {
+            // Local HTTP server & LAN audio relay ready for ESP32 streaming
         }
     }
 
@@ -185,13 +182,6 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         guard let idx = Self.tabKeys.firstIndex(of: key),
               let vcs = self.viewControllers, idx < vcs.count else { return }
         self.selectedIndex = idx
-        if idx > 0 {
-            attachWebView(to: vcs[idx])
-            triggerJSAction("typeof window.__charmSetTab === 'function'", "window.__charmSetTab('\(key)');")
-            if key == "darkroom" {
-                webView.evaluateJavaScript("window.__charmRefreshPhotos && window.__charmRefreshPhotos();", completionHandler: nil)
-            }
-        }
     }
 
     // MARK: - Native Full-Screen Modal Presenters (Intercom, Stage, Video Player)
@@ -295,20 +285,8 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
     }
 
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
-        let idx = selectedIndex
-        guard idx > 0 else {
-            // Tab 0 is 100% NativeCameraView — never attach WKWebView here!
-            return
-        }
-        attachWebView(to: viewController)
-        guard !isSyncingFromJS else { return }
-        if idx < Self.tabKeys.count {
-            let key = Self.tabKeys[idx]
-            webView.evaluateJavaScript("window.__charmSetTab && window.__charmSetTab('\(key)');", completionHandler: nil)
-            if key == "darkroom" {
-                webView.evaluateJavaScript("window.__charmRefreshPhotos && window.__charmRefreshPhotos();", completionHandler: nil)
-            }
-        }
+        selectionHaptic.selectionChanged()
+        selectionHaptic.prepare()
     }
 
     // MARK: - JS -> Native Bridge (`charmHaptic`, `charmChrome`, `charmPickMedia`, `charmNative`)
@@ -590,6 +568,17 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
         _ = SentryNotificationManager.shared.consumePendingAction()
         DispatchQueue.main.async { [weak self] in
             self?.switchToTab(key: "darkroom")
+        }
+    }
+
+    @objc private func handlePhotosChangedNotification() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let count = PhonePhotoVault.shared.listPhotos().count
+            if let vcs = self.viewControllers, vcs.count > 1 {
+                vcs[1].tabBarItem.badgeValue = count > 0 ? "\(count)" : nil
+            }
+            self.webView?.evaluateJavaScript("window.__charmRefreshPhotos && window.__charmRefreshPhotos();", completionHandler: nil)
         }
     }
 

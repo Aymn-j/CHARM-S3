@@ -222,13 +222,54 @@ static String runPassiveBleRadarJson(uint32_t sec = 2) {
   return out;
 }
 
+static SemaphoreHandle_t g_bleCacheMtx = nullptr;
+static String g_bleCachedRadarJson = "[]";
+static volatile bool g_bleScanRunning = false;
+static uint32_t g_bleLastScanDoneMs = 0;
+
+static void bleRadarWorkerTask(void *arg) {
+  uint32_t sec = (uint32_t)(uintptr_t)arg;
+  String res = runPassiveBleRadarJson(sec);
+  if (g_bleCacheMtx && xSemaphoreTake(g_bleCacheMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+    g_bleCachedRadarJson = res;
+    g_bleLastScanDoneMs = millis();
+    xSemaphoreGive(g_bleCacheMtx);
+  }
+  g_bleScanRunning = false;
+  vTaskDelete(nullptr);
+}
+
+static void triggerAsyncBleRadarScan(uint32_t sec = 2) {
+  if (!g_bleCacheMtx) g_bleCacheMtx = xSemaphoreCreateMutex();
+  if (g_bleScanRunning) return;
+  g_bleScanRunning = true;
+  if (xTaskCreatePinnedToCore(bleRadarWorkerTask, "bleScan", 4096, (void *)(uintptr_t)constrain((int)sec, 1, 3), 1, nullptr, 0) != pdPASS) {
+    g_bleScanRunning = false;
+  }
+}
+
+static String getCachedBleRadarJsonAndRefresh() {
+  if (!g_bleCacheMtx) g_bleCacheMtx = xSemaphoreCreateMutex();
+  String out = "[]";
+  uint32_t lastDone = 0;
+  if (g_bleCacheMtx && xSemaphoreTake(g_bleCacheMtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+    out = g_bleCachedRadarJson;
+    lastDone = g_bleLastScanDoneMs;
+    xSemaphoreGive(g_bleCacheMtx);
+  }
+  if (!g_bleScanRunning && (lastDone == 0 || (millis() - lastDone) > 4000UL)) {
+    triggerAsyncBleRadarScan(2);
+  }
+  return out;
+}
+
 static void pollBlePresenceIfNeeded() {
   if (g_puck.bleMode != BLE_MODE_RADAR || !g_puck.sentryArmed || g_puck.bleOwnerMatch.length() < 3) {
     return;
   }
-  if (g_puck.radioPlaying) return; // Don't interrupt active TLS radio packet flow
+  if (g_puck.radioPlaying || g_bleScanRunning) return; // Never block loop() or interrupt TLS radio!
   uint32_t now = millis();
   if (now - g_lastBlePresenceScanMs < 14000UL) return;
   g_lastBlePresenceScanMs = now;
-  (void)runPassiveBleRadarJson(1);
+  triggerAsyncBleRadarScan(1);
 }

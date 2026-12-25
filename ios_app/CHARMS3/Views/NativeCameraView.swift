@@ -34,6 +34,12 @@ struct NativeCameraView: View {
     @State private var showSettingsSheet: Bool = false
     @State private var lapseIntervalS: Double = 2.0
     @State private var pinchStartZoom: Double = 1.0
+    @State private var showSlowCaptureRing: Bool = false
+    @State private var burstCount: Int = 0
+    @State private var isBursting: Bool = false
+    @State private var burstTask: Task<Void, Never>? = nil
+    @State private var tapFocusPoint: CGPoint? = nil
+    @State private var tapFocusHideTask: Task<Void, Never>? = nil
 
     @Namespace private var glassNS
     @Namespace private var opticNS
@@ -99,6 +105,30 @@ struct NativeCameraView: View {
                         .allowsHitTesting(false)
                 }
 
+                // Tap-to-Expose Focus Reticle (§4.2)
+                if let pt = tapFocusPoint {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.yellow.opacity(0.92), lineWidth: 1.8)
+                        .frame(width: 68, height: 68)
+                        .position(pt)
+                        .transition(.scale(scale: 1.25).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
+
+                // Burst Counter Pill during Long-Press Burst (§4.2)
+                if isBursting && burstCount > 0 {
+                    Text("BURST · \(burstCount)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .charmCapsuleGlass(tint: .yellow.opacity(0.22))
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 14)
+                        .transition(.scale.combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
+
                 // Expandable Morphing Glass Drawer floats over lower viewfinder edge without jumping video!
                 if let drawer = openDrawer {
                     VStack {
@@ -116,11 +146,13 @@ struct NativeCameraView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-            .onTapGesture {
+            .onTapGesture { loc in
                 if openDrawer != nil {
                     withAnimation(.spring(duration: 0.32, bounce: 0.2)) {
                         openDrawer = nil
                     }
+                } else if store.connected || store.demoOn {
+                    handleTapToExpose(at: loc)
                 }
             }
 
@@ -161,8 +193,8 @@ struct NativeCameraView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSettingsSheet) {
-            NativeCameraSettingsSheet(store: store)
-                .presentationDetents([.medium, .large])
+            NativeSettingsView(store: store, currentScreenName: "Camera")
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -393,6 +425,21 @@ struct NativeCameraView: View {
                 .buttonStyle(CharmInteractiveButtonStyle())
 
                 Spacer()
+
+                // Battery Chip (shown automatically when puck reports battery level, §4.2)
+                if let batt = store.batteryPct {
+                    HStack(spacing: 4) {
+                        Image(systemName: store.batteryCharging ? "battery.100.bolt" : (batt <= 20 ? "battery.25" : "battery.75"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(batt <= 20 ? .red : (store.batteryCharging ? .green : .white))
+                        Text("\(batt)%")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .charmCapsuleGlass()
+                }
 
                 // Quick Action Liquid Glass Pill (Night Vision, Sentry, Intercom, Settings)
                 HStack(spacing: 4) {
@@ -950,40 +997,103 @@ struct NativeCameraView: View {
     }
 
     private var shutterButton: some View {
-        Button {
-            handleShutterTap()
-        } label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(.white.opacity(0.95), lineWidth: 4)
-                    .frame(width: 76, height: 76)
+        ZStack {
+            Circle()
+                .strokeBorder(isBursting ? Color.yellow : .white.opacity(0.95), lineWidth: 4)
+                .frame(width: 76, height: 76)
 
-                if captureMode == .photo {
-                    Circle()
-                        .fill(store.isCapturing ? .white.opacity(0.55) : .white)
-                        .frame(width: 62, height: 62)
-                        .overlay {
-                            if store.isCapturing {
-                                ProgressView().tint(.black)
-                            }
+            if captureMode == .photo {
+                Circle()
+                    .fill((store.isCapturing || isBursting) ? .white.opacity(0.65) : .white)
+                    .frame(width: isBursting ? 54 : 62, height: isBursting ? 54 : 62)
+                    .overlay {
+                        if showSlowCaptureRing {
+                            ProgressView().tint(.black)
                         }
-                } else {
-                    RoundedRectangle(
-                        cornerRadius: isRecordingAnything ? 10 : 31,
-                        style: .continuous
-                    )
-                    .fill(Color.red)
-                    .frame(
-                        width: isRecordingAnything ? 30 : 62,
-                        height: isRecordingAnything ? 30 : 62
-                    )
-                    .animation(.spring(duration: 0.28, bounce: 0.28), value: isRecordingAnything)
+                    }
+                    .animation(.spring(duration: 0.2, bounce: 0.25), value: isBursting)
+            } else {
+                RoundedRectangle(
+                    cornerRadius: isRecordingAnything ? 10 : 31,
+                    style: .continuous
+                )
+                .fill(Color.red)
+                .frame(
+                    width: isRecordingAnything ? 30 : 62,
+                    height: isRecordingAnything ? 30 : 62
+                )
+                .animation(.spring(duration: 0.28, bounce: 0.28), value: isRecordingAnything)
+            }
+        }
+        .contentShape(Circle())
+        .onTapGesture {
+            guard store.connected || store.demoOn else { return }
+            handleShutterTap()
+        }
+        .onLongPressGesture(minimumDuration: 0.32, pressing: { pressing in
+            guard captureMode == .photo, (store.connected || store.demoOn) else { return }
+            if pressing {
+                startBurstCapture()
+            } else {
+                stopBurstCapture()
+            }
+        }, perform: {})
+        .opacity((store.connected || store.demoOn) ? 1.0 : 0.45)
+    }
+
+    private func handleTapToExpose(at point: CGPoint) {
+        CharmHaptics.shared.light()
+        tapFocusHideTask?.cancel()
+        withAnimation(.spring(duration: 0.22, bounce: 0.25)) {
+            tapFocusPoint = point
+        }
+        // Subtle smart exposure nudge toward balanced lighting when tapping bright/dark areas
+        let targetEv: Double = store.liveExposure == 0 ? 8 : 0
+        store.setLiveExposure(targetEv)
+        tapFocusHideTask = Task {
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    tapFocusPoint = nil
                 }
             }
         }
-        .buttonStyle(CharmShutterButtonStyle())
-        .disabled(!store.connected && !store.demoOn)
-        .opacity((store.connected || store.demoOn) ? 1.0 : 0.45)
+    }
+
+    private func startBurstCapture() {
+        guard !isBursting else { return }
+        isBursting = true
+        burstCount = 0
+        CharmHaptics.shared.heavy()
+        burstTask?.cancel()
+        burstTask = Task {
+            while !Task.isCancelled && isBursting && burstCount < 12 {
+                let ok = await store.capturePhoto(quickOverride: true)
+                if ok {
+                    burstCount += 1
+                    CharmHaptics.shared.light()
+                    flashWhiteOpacity = 0.28
+                    withAnimation(.easeOut(duration: 0.14)) { flashWhiteOpacity = 0.0 }
+                    thumbPop = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { thumbPop = false }
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000) // 4 fps Quick Shot burst (§4.2)
+            }
+        }
+    }
+
+    private func stopBurstCapture() {
+        burstTask?.cancel()
+        burstTask = nil
+        if isBursting {
+            let total = burstCount
+            isBursting = false
+            if total > 0 {
+                store.showToast("Saved \(total) burst photos")
+            }
+            burstCount = 0
+        }
     }
 
     private var looksButton: some View {
@@ -1090,7 +1200,14 @@ struct NativeCameraView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
             withAnimation(.easeOut(duration: 0.24)) { flashWhiteOpacity = 0.0 }
         }
+        let ringTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { showSlowCaptureRing = true }
+        }
         let ok = await store.capturePhoto()
+        ringTask.cancel()
+        showSlowCaptureRing = false
         if ok {
             thumbPop = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
@@ -1142,9 +1259,11 @@ struct NativeSentrySheet: View {
                             .charmCircleGlass(tint: store.sentryEnabled ? .green.opacity(0.3) : nil)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(store.sentryEnabled ? "Sentry Guard Armed" : "Sentry Guard Off")
+                            Text(store.sentryEnabled ? (store.puckGuardingMode ? "Puck is Guarding" : "Sentry Guard Armed") : "Sentry Guard Off")
                                 .font(.headline)
-                            Text(store.sentryEnabled ? "Watches for faces & people and alerts your iPhone & Watch" : "Turn on to auto-capture snapshots on motion")
+                            Text(store.sentryEnabled
+                                 ? (store.puckGuardingMode ? "Standalone motion watch active while phone sleeps" : "Watches for faces & people and alerts your iPhone & Watch")
+                                 : "Turn on to auto-capture snapshots on motion")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1199,6 +1318,21 @@ struct NativeSentrySheet: View {
                         get: { store.sentryShowBoxes },
                         set: { store.updateSentry(showBoxes: $0) }
                     ))
+
+                    Toggle(isOn: Binding(
+                        get: { store.sentrySoundEnabled },
+                        set: {
+                            CharmHaptics.shared.selection()
+                            store.updateSentry(soundSentry: $0)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sound Sentry")
+                            Text("Alerts on knocks, alarms, cries & breaking glass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 Section {
@@ -1217,7 +1351,16 @@ struct NativeSentrySheet: View {
                                 dismiss()
                                 store.onRequestSwitchTab?("darkroom")
                             } label: {
-                                HStack {
+                                HStack(spacing: 12) {
+                                    if !ev.photoId.isEmpty,
+                                       let (d, _) = PhonePhotoVault.shared.fileData(id: ev.photoId, kind: "thumb"),
+                                       let ui = UIImage(data: d) {
+                                        Image(uiImage: ui)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 44, height: 44)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(ev.reason)
                                             .font(.subheadline.weight(.semibold))

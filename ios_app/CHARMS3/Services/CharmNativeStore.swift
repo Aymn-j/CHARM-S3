@@ -76,6 +76,11 @@ final class CharmNativeStore: ObservableObject {
     @Published var chimeOn: Bool = true
     @Published var chipTempC: Double = 0.0
     @Published var psramFreeKb: Int = 0
+    @Published var firmwareVersion: String = ""
+    @Published var batteryPct: Int? = nil
+    @Published var batteryCharging: Bool = false
+    @Published var highResCapture: Bool = UserDefaults.standard.bool(forKey: "charm_highres_capture")
+    @Published var cameraRotation: Int = UserDefaults.standard.integer(forKey: "charm_camera_rotation")
     @Published var storageMode: String = "iphone_vault"
     @Published var photosCount: Int = 0
     @Published var capturesUsedMb: Double = 0.0
@@ -90,7 +95,7 @@ final class CharmNativeStore: ObservableObject {
     @Published var activePreset: String = "pixel_hdr"
     @Published var liveExposure: Double = 0.0
     @Published var zoomFactor: Double = 1.0
-    @Published var undistortAmount: Double = 45.0
+    @Published var undistortAmount: Double = 25.0
     @Published var isCapturing: Bool = false
     @Published var isVideoRecording: Bool = false
     @Published var isTimelapseActive: Bool = false
@@ -112,6 +117,8 @@ final class CharmNativeStore: ObservableObject {
     @Published var sentryCooldownS: Int = 12
     @Published var sentryChime: Bool = true
     @Published var sentryShowBoxes: Bool = true
+    @Published var sentrySoundEnabled: Bool = false
+    @Published var puckGuardingMode: Bool = false
     @Published var sentryDetections: Int = 0
     @Published var sentryLastReason: String = ""
     @Published var sentryEvents: [NativeSentryEvent] = []
@@ -172,8 +179,26 @@ final class CharmNativeStore: ObservableObject {
     var onPhotosCountChanged: ((Int) -> Void)?
 
     private init() {
+        if let cached = CharmDiagnostics.shared.loadStatusCache() {
+            applyStatusSnapshot(cached)
+        }
         refreshThumbFromVault()
         refreshLibraryFromVault()
+        if cameraRotation != 0 {
+            let rot = cameraRotation
+            Task {
+                _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: ["rotate": rot])
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: PhonePhotoVault.photosChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshThumbFromVault()
+            }
+        }
     }
 
     // MARK: - Live Frame & Status Push (called by CharmStudioRouter)
@@ -188,6 +213,11 @@ final class CharmNativeStore: ObservableObject {
         }
     }
 
+    func receiveLiveSentryBoxes(faces: [CGRect], humans: [CGRect]) {
+        self.faceBoxes = faces
+        self.humanBoxes = humans
+    }
+
     func applyStatusSnapshot(_ payload: [String: Any]) {
         connected = (payload["connected"] as? Bool) ?? false
         demoOn = (payload["demo"] as? Bool) ?? false
@@ -197,7 +227,24 @@ final class CharmNativeStore: ObservableObject {
         rssi = (payload["rssi"] as? Int) ?? 0
         storageMode = (payload["storage_mode"] as? String) ?? "iphone_vault"
 
+        if let fw = payload["fw"] as? String, !fw.isEmpty {
+            firmwareVersion = fw
+        }
+        if let bp = payload["batt_pct"] as? Int {
+            batteryPct = bp
+            batteryCharging = (payload["charging"] as? Bool) ?? false
+        } else {
+            batteryPct = nil
+        }
+
         if let tel = payload["telemetry"] as? [String: Any] {
+            if let fw = tel["fw"] as? String, !fw.isEmpty {
+                firmwareVersion = fw
+            }
+            if let bp = tel["batt_pct"] as? Int {
+                batteryPct = bp
+                batteryCharging = (tel["charging"] as? Bool) ?? false
+            }
             if let f = tel["fps"] as? Double, f > 0.1 {
                 measuredFps = f
             } else if !connected && !demoOn {
@@ -259,6 +306,8 @@ final class CharmNativeStore: ObservableObject {
             sentryCooldownS = (sen["cooldown_s"] as? Int) ?? 12
             sentryChime = (sen["chime"] as? Bool) ?? true
             sentryShowBoxes = (sen["show_boxes"] as? Bool) ?? true
+            sentrySoundEnabled = (sen["sound_sentry"] as? Bool) ?? false
+            puckGuardingMode = (sen["puck_guarding"] as? Bool) ?? false
             sentryDetections = (sen["detections"] as? Int) ?? 0
             sentryLastReason = (sen["last_reason"] as? String) ?? ""
 
@@ -352,6 +401,10 @@ final class CharmNativeStore: ObservableObject {
         if !tid.isEmpty && tid != lastLoadedLyricsId {
             Task { await self.loadLyrics(for: tid) }
         }
+    }
+
+    var interpolatedElapsedS: Double {
+        interpolatedPlaybackTime()
     }
 
     func interpolatedPlaybackTime(at now: CFTimeInterval = CACurrentMediaTime()) -> Double {
@@ -513,11 +566,33 @@ final class CharmNativeStore: ObservableObject {
         }
     }
 
-    func capturePhoto() async -> Bool {
+    func setHighResCapture(_ on: Bool) {
+        highResCapture = on
+        UserDefaults.standard.set(on, forKey: "charm_highres_capture")
+    }
+
+    func setCameraRotation(_ deg: Int) {
+        let norm = ((deg % 360) + 360) % 360
+        cameraRotation = norm
+        UserDefaults.standard.set(norm, forKey: "charm_camera_rotation")
+        Task {
+            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/live-edit", body: ["rotate": norm])
+        }
+    }
+
+    func setChimeEnabled(_ on: Bool) {
+        setChime(on)
+    }
+
+    func capturePhoto(quickOverride: Bool? = nil) async -> Bool {
         guard !isCapturing else { return false }
         isCapturing = true
         defer { isCapturing = false }
-        let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/capture", body: ["mode": "photo"])
+        let useQuick = quickOverride ?? !highResCapture
+        let res = await CharmStudioRouter.shared.invokeNativeAPI(
+            path: "/api/capture",
+            body: ["mode": useQuick ? "quick" : "photo", "quick": useQuick]
+        )
         refreshThumbFromVault()
         if res["id"] != nil {
             CharmHaptics.shared.success()
@@ -588,7 +663,8 @@ final class CharmNativeStore: ObservableObject {
         zone: String? = nil,
         cooldownS: Int? = nil,
         chime: Bool? = nil,
-        showBoxes: Bool? = nil
+        showBoxes: Bool? = nil,
+        soundSentry: Bool? = nil
     ) {
         var body: [String: Any] = [:]
         if let enabled { sentryEnabled = enabled; body["enabled"] = enabled }
@@ -597,6 +673,7 @@ final class CharmNativeStore: ObservableObject {
         if let cooldownS { sentryCooldownS = cooldownS; body["cooldown_s"] = cooldownS }
         if let chime { sentryChime = chime; body["chime"] = chime }
         if let showBoxes { sentryShowBoxes = showBoxes; body["show_boxes"] = showBoxes }
+        if let soundSentry { sentrySoundEnabled = soundSentry; body["sound_sentry"] = soundSentry }
         Task {
             _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/sentry", body: body)
             await refreshStatusNow()
@@ -715,6 +792,10 @@ final class CharmNativeStore: ObservableObject {
         if let spk = res["speaker"] as? [String: Any] {
             applySpeakerPayload(spk)
         }
+    }
+
+    func skipTrack(delta: Int) async {
+        await stepTrack(delta: delta)
     }
 
     func stepTrack(delta: Int) async {

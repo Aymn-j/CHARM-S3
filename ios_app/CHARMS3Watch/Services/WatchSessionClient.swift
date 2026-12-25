@@ -17,10 +17,10 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
 
     static let filmOptions: [FilmOption] = [
         FilmOption(id: "pixel_hdr", label: "Pixel HDR+"),
-        FilmOption(id: "natural", label: "Natural"),
-        FilmOption(id: "kodak_94", label: "Gold '94"),
-        FilmOption(id: "ccd_2002", label: "2002 CCD"),
-        FilmOption(id: "trix_400", label: "Tri-X B&W"),
+        FilmOption(id: "gold94", label: "Gold '94"),
+        FilmOption(id: "ccd2002", label: "2002 CCD"),
+        FilmOption(id: "polaroid", label: "Polaroid 600"),
+        FilmOption(id: "leica_mono", label: "Leica Mono"),
         FilmOption(id: "nvg_p43", label: "NVG P43"),
         FilmOption(id: "flir_thermal", label: "Thermal")
     ]
@@ -58,6 +58,7 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
     private var volumeDebounceWork: DispatchWorkItem?
     private var presetDebounceWork: DispatchWorkItem?
     private var toastClearWork: DispatchWorkItem?
+    private var shutterTimeoutWork: DispatchWorkItem?
 
     private override init() {
         super.init()
@@ -118,7 +119,18 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
 
     func triggerSnap() {
         guard !busyShutter else { return }
-        DispatchQueue.main.async { self.busyShutter = true }
+        DispatchQueue.main.async {
+            self.busyShutter = true
+            self.shutterTimeoutWork?.cancel()
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self, self.busyShutter else { return }
+                self.busyShutter = false
+                WKInterfaceDevice.current().play(.failure)
+                self.showToast("Capture timed out")
+            }
+            self.shutterTimeoutWork = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: timeout)
+        }
         WKInterfaceDevice.current().play(.click)
 
         if WCSession.isSupported() && WCSession.default.isReachable {
@@ -126,9 +138,10 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
                 self?.applySnapshot(reply)
                 let ok = (reply["ok"] as? Bool) ?? true
                 DispatchQueue.main.async {
+                    self?.shutterTimeoutWork?.cancel()
                     self?.busyShutter = false
                     WKInterfaceDevice.current().play(ok ? .success : .failure)
-                    self?.showToast(ok ? "Saved 3MP" : "Snap failed")
+                    self?.showToast(ok ? "Saved Photo" : "Snap failed")
                 }
             }, errorHandler: { [weak self] _ in
                 Task { await self?.directSnap() }
@@ -413,5 +426,23 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         applySnapshot(applicationContext)
+    }
+
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        applySnapshot(message)
+        if let alertType = message["alert_type"] as? String {
+            let title = (message["title"] as? String) ?? "CHARM-S3 Alert"
+            DispatchQueue.main.async {
+                if alertType == "doorbell" {
+                    WKInterfaceDevice.current().play(.notification)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                        WKInterfaceDevice.current().play(.directionUp)
+                    }
+                } else {
+                    WKInterfaceDevice.current().play(.retry)
+                }
+                self.showToast(title)
+            }
+        }
     }
 }

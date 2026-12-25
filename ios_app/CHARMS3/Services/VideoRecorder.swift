@@ -27,7 +27,10 @@ final class NativeVideoRecorder: @unchecked Sendable {
     func start(width: Int = 640, height: Int = 480, fixedPlaybackFps: Double? = nil) throws {
         var thrown: Error?
         encodeQueue.sync {
-            guard !recording else { return }
+            if recording {
+                thrown = NSError(domain: "CHARM", code: -4, userInfo: [NSLocalizedDescriptionKey: "Recording already in progress"])
+                return
+            }
             let w = max(160, (width / 2) * 2)
             let h = max(120, (height / 2) * 2)
             let url = FileManager.default.temporaryDirectory
@@ -150,14 +153,32 @@ final class NativeVideoRecorder: @unchecked Sendable {
                 } else {
                     outDur = max(0.2, self.lastPtsSeconds > 0 ? self.lastPtsSeconds : realDur)
                 }
+                if wtr.status != .writing {
+                    let err = wtr.error ?? NSError(domain: "CHARM", code: -5, userInfo: [NSLocalizedDescriptionKey: "Video writer interrupted"])
+                    wtr.cancelWriting()
+                    try? FileManager.default.removeItem(at: url)
+                    self.writer = nil
+                    self.input = nil
+                    self.adaptor = nil
+                    self.outputURL = nil
+                    cont.resume(throwing: err)
+                    return
+                }
                 inp.markAsFinished()
                 wtr.finishWriting {
                     self.encodeQueue.async {
+                        let status = wtr.status
+                        let err = wtr.error
                         self.writer = nil
                         self.input = nil
                         self.adaptor = nil
                         self.outputURL = nil
-                        cont.resume(returning: (url, totalFrames, outDur))
+                        if status == .completed {
+                            cont.resume(returning: (url, totalFrames, outDur))
+                        } else {
+                            try? FileManager.default.removeItem(at: url)
+                            cont.resume(throwing: err ?? NSError(domain: "CHARM", code: -6, userInfo: [NSLocalizedDescriptionKey: "Video finalize failed"]))
+                        }
                     }
                 }
             }

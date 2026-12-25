@@ -22,14 +22,26 @@ enum PuckBleMode : uint8_t {
 };
 
 struct PuckState {
-  // Wi-Fi
+  // Wi-Fi & Security (FW9)
   bool     wifiBootOn    = true;   // Standalone phone mode enabled by default
   bool     wifiStaOk     = false;
   bool     wifiApActive  = false;
   String   staSsid       = "";
   String   staPass       = "";
+  String   apSsid        = "CHARM-MAGPUCK";
+  String   apPass        = "charm1234";
+  uint8_t  apChannel     = 6;
+  String   apiToken      = "";
+  bool     apiTokenEnforced = false;
   String   ipStr         = "0.0.0.0";
   int32_t  rssiDbm       = 0;
+
+  // Home Assistant MQTT (FW11)
+  bool     mqttEnabled   = false;
+  String   mqttHost      = "";
+  uint16_t mqttPort      = 1883;
+  String   mqttUser      = "";
+  String   mqttPass      = "";
 
   // Audio & Standalone Radio
   uint8_t  spkVolume     = 78;     // 0..100 hardware gain ramp target
@@ -53,6 +65,7 @@ struct PuckState {
 
   // Standalone Sentry + BLE Presence Auto-Disarm
   bool     sentryArmed       = false;
+  bool     sentryPassive     = false;      // Phone Vision owns sentry while actively streaming
   bool     sentryDisarmedBle = false;
   uint16_t sentryCooldownS   = 12;
   String   sentrySensitivity = "balanced"; // "low" | "balanced" | "high"
@@ -136,6 +149,17 @@ static void loadPuckPrefs() {
   if (!g_prefs.begin("charm_v2", true)) return;
   g_puck.staSsid       = g_prefs.getString("ssid", "");
   g_puck.staPass       = g_prefs.getString("pass", "");
+  g_puck.apSsid        = g_prefs.getString("ap_ssid", "CHARM-MAGPUCK");
+  if (g_puck.apSsid.length() == 0) g_puck.apSsid = "CHARM-MAGPUCK";
+  g_puck.apPass        = g_prefs.getString("ap_pass", "charm1234");
+  if (g_puck.apPass.length() > 0 && g_puck.apPass.length() < 8) g_puck.apPass = "charm1234";
+  g_puck.apiToken      = g_prefs.getString("api_tok", "");
+  g_puck.apiTokenEnforced = g_prefs.getBool("tok_enf", false);
+  g_puck.mqttEnabled   = g_prefs.getBool("mqtt_en", false);
+  g_puck.mqttHost      = g_prefs.getString("mqtt_host", "");
+  g_puck.mqttPort      = g_prefs.getUShort("mqtt_port", 1883);
+  g_puck.mqttUser      = g_prefs.getString("mqtt_user", "");
+  g_puck.mqttPass      = g_prefs.getString("mqtt_pass", "");
   g_puck.spkVolume     = (uint8_t)constrain((int)g_prefs.getUChar("vol", 78), 0, 100);
   g_puck.wifiBootOn    = g_prefs.getBool("wifi_boot", true);
   g_puck.photoCounter      = g_prefs.getUInt("pseq", 1);
@@ -152,6 +176,67 @@ static void loadPuckPrefs() {
   g_puck.sentryShowBoxes   = g_prefs.getBool("s_box", true);
   g_puck.intercomButtonMode = g_prefs.getBool("ic_btn", false);
   g_prefs.end();
+
+  // FW9: Generate persistent per-device random API token on first boot
+  if (g_puck.apiToken.length() < 16) {
+    char tok[25];
+    snprintf(tok, sizeof(tok), "%08lx%08lx%08lx",
+             (unsigned long)esp_random(), (unsigned long)esp_random(), (unsigned long)esp_random());
+    g_puck.apiToken = String(tok);
+    if (g_prefs.begin("charm_v2", false)) {
+      g_prefs.putString("api_tok", g_puck.apiToken);
+      g_prefs.end();
+    }
+  }
+}
+
+static void savePuckApPrefs(const String &apSsid, const String &apPass, bool updateEnf = false, bool enforceTok = false) {
+  if (apSsid.length() > 0) g_puck.apSsid = apSsid;
+  if (apPass.length() >= 8) g_puck.apPass = apPass;
+  if (updateEnf) g_puck.apiTokenEnforced = enforceTok;
+  if (g_prefs.begin("charm_v2", false)) {
+    g_prefs.putString("ap_ssid", g_puck.apSsid);
+    g_prefs.putString("ap_pass", g_puck.apPass);
+    if (updateEnf) g_prefs.putBool("tok_enf", g_puck.apiTokenEnforced);
+    g_prefs.end();
+  }
+}
+
+static void savePuckMqttPrefs(bool enabled, const String &host, uint16_t port, const String &user, const String &pass) {
+  g_puck.mqttEnabled = enabled;
+  g_puck.mqttHost = host;
+  g_puck.mqttPort = (port == 0) ? 1883 : port;
+  g_puck.mqttUser = user;
+  g_puck.mqttPass = pass;
+  if (g_prefs.begin("charm_v2", false)) {
+    g_prefs.putBool("mqtt_en", g_puck.mqttEnabled);
+    g_prefs.putString("mqtt_host", g_puck.mqttHost);
+    g_prefs.putUShort("mqtt_port", g_puck.mqttPort);
+    g_prefs.putString("mqtt_user", g_puck.mqttUser);
+    g_prefs.putString("mqtt_pass", g_puck.mqttPass);
+    g_prefs.end();
+  }
+}
+
+static void factoryResetPuckWifiAndAuth() {
+  g_puck.staSsid = "";
+  g_puck.staPass = "";
+  g_puck.apSsid = "CHARM-MAGPUCK";
+  g_puck.apPass = "charm1234";
+  g_puck.apiTokenEnforced = false;
+  char tok[25];
+  snprintf(tok, sizeof(tok), "%08lx%08lx%08lx",
+           (unsigned long)esp_random(), (unsigned long)esp_random(), (unsigned long)esp_random());
+  g_puck.apiToken = String(tok);
+  if (g_prefs.begin("charm_v2", false)) {
+    g_prefs.putString("ssid", "");
+    g_prefs.putString("pass", "");
+    g_prefs.putString("ap_ssid", g_puck.apSsid);
+    g_prefs.putString("ap_pass", g_puck.apPass);
+    g_prefs.putString("api_tok", g_puck.apiToken);
+    g_prefs.putBool("tok_enf", false);
+    g_prefs.end();
+  }
 }
 
 static void savePuckIntercomBtnPref(bool onePressCall) {

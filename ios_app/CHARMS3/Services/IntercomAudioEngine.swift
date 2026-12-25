@@ -1,5 +1,94 @@
 import AVFoundation
 import Foundation
+import Network
+
+/// Standard Intel/DVI 4:1 IMA-ADPCM codec matching ESP32 `puck_intercom.h` bit-for-bit.
+/// Cuts two-way intercom Wi-Fi airtime by 4x for dramatically better range and zero stutter!
+private struct ImaAdpcmCodec {
+    static let indexTable: [Int] = [
+        -1, -1, -1, -1, 2, 4, 6, 8,
+        -1, -1, -1, -1, 2, 4, 6, 8
+    ]
+    static let stepTable: [Int] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+        34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+        157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544,
+        598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+        2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+        6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+        18500, 20350, 22385, 24623, 27086, 29794, 32767
+    ]
+
+    var pred: Int = 0
+    var index: Int = 0
+
+    mutating func reset() { pred = 0; index = 0 }
+
+    mutating func encodeNibble(_ sample: Int16) -> UInt8 {
+        var step = Self.stepTable[index]
+        var diff = Int(sample) - pred
+        var nib: UInt8 = 0
+        if diff < 0 { nib = 8; diff = -diff }
+        var vpdiff = step >> 3
+        if diff >= step { nib |= 4; diff -= step; vpdiff += step }
+        step >>= 1
+        if diff >= step { nib |= 2; diff -= step; vpdiff += step }
+        step >>= 1
+        if diff >= step { nib |= 1; vpdiff += step }
+        pred += (nib & 8) != 0 ? -vpdiff : vpdiff
+        pred = max(-32768, min(32767, pred))
+        index = max(0, min(88, index + Self.indexTable[Int(nib & 15)]))
+        return nib & 0x0F
+    }
+
+    mutating func encodeFramedPacket(pcmBytes: Data, seq: UInt16) -> Data {
+        let sampleCount = (pcmBytes.count / 2) & ~1
+        let pairs = sampleCount / 2
+        let payloadLen = UInt16(4 + pairs)
+        var out = Data(capacity: 4 + Int(payloadLen))
+        var seqLE = seq.littleEndian
+        var lenLE = payloadLen.littleEndian
+        var predLE = Int16(max(-32768, min(32767, pred))).littleEndian
+        out.append(Data(bytes: &seqLE, count: 2))
+        out.append(Data(bytes: &lenLE, count: 2))
+        out.append(Data(bytes: &predLE, count: 2))
+        out.append(UInt8(max(0, min(88, index))))
+        out.append(0)
+        pcmBytes.withUnsafeBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<pairs {
+                let lo = encodeNibble(Int16(littleEndian: samples[i * 2]))
+                let hi = encodeNibble(Int16(littleEndian: samples[i * 2 + 1]))
+                out.append(lo | (hi << 4))
+            }
+        }
+        return out
+    }
+
+    static func decodeBlock(_ payload: Data) -> [Int16] {
+        guard payload.count >= 5 else { return [] }
+        let b = [UInt8](payload)
+        var pred = Int(Int16(bitPattern: UInt16(b[0]) | (UInt16(b[1]) << 8)))
+        var idx = max(0, min(88, Int(b[2])))
+        var out: [Int16] = []
+        out.reserveCapacity((b.count - 4) * 2)
+        for i in 4..<b.count {
+            let byte = b[i]
+            for nib in [byte & 0x0F, (byte >> 4) & 0x0F] {
+                let step = stepTable[idx]
+                var vpdiff = step >> 3
+                if (nib & 4) != 0 { vpdiff += step }
+                if (nib & 2) != 0 { vpdiff += (step >> 1) }
+                if (nib & 1) != 0 { vpdiff += (step >> 2) }
+                pred += (nib & 8) != 0 ? -vpdiff : vpdiff
+                pred = max(-32768, min(32767, pred))
+                idx = max(0, min(88, idx + indexTable[Int(nib & 15)]))
+                out.append(Int16(pred))
+            }
+        }
+        return out
+    }
+}
 
 /// Native Real-Time Two-Way Wi-Fi Telecom / Walkie-Talkie Audio Engine for CHARM-S3.
 /// - Downlink: Streams live 16 kHz PCM from ESP32 Port 82 (`GET /mic_stream`) straight into
@@ -19,12 +108,23 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     private var rxSession: URLSession?
     private var rxTask: URLSessionDataTask?
     private var rxURL: URL?
+    private var rxFallbackWavURL: URL?
+    private var rxUseAdpcm: Bool = true
+    private var rxAdpcmBuf = Data()
     private var rxReconnectCount = 0
     private var rxHeaderRemaining = 44
     private var rxCarryByte: UInt8? = nil
     private var rxQueuedFrames: Int = 0
     private var rxAgcGain: Float = 2.6
     private var rxRejected = false
+
+    // FW6: Persistent Port 83 TCP ADPCM uplink + HTTP fallback
+    private let txTcpQueue = DispatchQueue(label: "com.charms3.intercom.tx83", qos: .userInteractive)
+    private var txTcpConn: NWConnection?
+    private var txTcpReady: Bool = false
+    private var txTcpHost: String = "192.168.4.1"
+    private var txAdpcm = ImaAdpcmCodec()
+    private var txSeq: UInt16 = 1
 
     // Strictly serialized FIFO uplink TX state with generation guard
     private var txSession: URLSession
@@ -53,6 +153,52 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     private var rxLevel: Int = 0
     private var txLevel: Int = 0
     private var espBaseHost: String = "http://192.168.4.1"
+    private var lastErrorMessage: String? = nil
+
+    var lastError: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastErrorMessage
+    }
+
+    func ensureMicPermission() async -> Bool {
+        if #available(iOS 17.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted:
+                return true
+            case .denied:
+                lock.lock(); lastErrorMessage = "Allow microphone in Settings to talk."; lock.unlock()
+                return false
+            case .undetermined:
+                let granted = await AVAudioApplication.requestRecordPermission()
+                if !granted {
+                    lock.lock(); lastErrorMessage = "Allow microphone in Settings to talk."; lock.unlock()
+                }
+                return granted
+            @unknown default:
+                return false
+            }
+        } else {
+            let sess = AVAudioSession.sharedInstance()
+            switch sess.recordPermission {
+            case .granted:
+                return true
+            case .denied:
+                lock.lock(); lastErrorMessage = "Allow microphone in Settings to talk."; lock.unlock()
+                return false
+            case .undetermined:
+                let granted = await withCheckedContinuation { cont in
+                    sess.requestRecordPermission { ok in cont.resume(returning: ok) }
+                }
+                if !granted {
+                    lock.lock(); lastErrorMessage = "Allow microphone in Settings to talk."; lock.unlock()
+                }
+                return granted
+            @unknown default:
+                return false
+            }
+        }
+    }
 
     private override init() {
         let cfg = URLSessionConfiguration.ephemeral
@@ -78,15 +224,21 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
     func start(espHost: String) -> Bool {
         stop()
+        lock.lock(); lastErrorMessage = nil; lock.unlock()
         PhoneMusicVault.shared.stopAll()
 
         let normalized = CharmAPIClient.normalizeBase(espHost)
         guard let hostComps = URLComponents(string: normalized), let host = hostComps.host else {
+            lock.lock(); lastErrorMessage = "Camera address unavailable."; lock.unlock()
             return false
         }
-        let micURLStr = "http://\(host):82/mic_stream"
+        let adpcmURLStr = "http://\(host):82/mic_adpcm"
+        let wavURLStr = "http://\(host):82/mic_stream"
         let talkURLStr = "\(normalized)/api/intercom/tx"
-        guard let micURL = URL(string: micURLStr), let talkURL = URL(string: talkURLStr) else {
+        guard let adpcmURL = URL(string: adpcmURLStr),
+              let wavURL = URL(string: wavURLStr),
+              let talkURL = URL(string: talkURLStr) else {
+            lock.lock(); lastErrorMessage = "Could not connect to puck voice channel."; lock.unlock()
             return false
         }
 
@@ -108,12 +260,14 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
                 try? sess.setInputGain(1.0)
             }
         } catch {
+            lock.lock(); lastErrorMessage = "Allow microphone in Settings or close other calls."; lock.unlock()
             return false
         }
 
         let eng = AVAudioEngine()
         let pNode = AVAudioPlayerNode()
         guard let pFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false) else {
+            lock.lock(); lastErrorMessage = "Audio format unsupported."; lock.unlock()
             return false
         }
         // Touch inputNode before eng.start() so CoreAudio initializes the hardware mic bus immediately
@@ -127,6 +281,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             pNode.volume = 1.0
             pNode.play()
         } catch {
+            lock.lock(); lastErrorMessage = "Could not start live audio. Try again."; lock.unlock()
             return false
         }
 
@@ -137,10 +292,16 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
         lock.lock()
         self.espBaseHost = normalized
-        self.rxURL = micURL
+        self.rxURL = adpcmURL
+        self.rxFallbackWavURL = wavURL
+        self.rxUseAdpcm = true
+        self.rxAdpcmBuf.removeAll(keepingCapacity: true)
         self.rxReconnectCount = 0
         self.rxRejected = false
         self.txURL = talkURL
+        self.txTcpHost = host
+        self.txAdpcm.reset()
+        self.txSeq = 1
         self.txGeneration &+= 1
         self.engine = eng
         self.playerNode = pNode
@@ -214,16 +375,55 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             }
         }
 
-        openRxStreamLocked(url: micURL, session: rxSess)
+        openTxTcpSocket(host: host)
+        openRxStreamLocked(url: adpcmURL, session: rxSess, adpcm: true)
         return true
     }
 
-    private func openRxStreamLocked(url: URL, session: URLSession) {
+    private func openTxTcpSocket(host: String) {
+        lock.lock()
+        let old = txTcpConn
+        txTcpConn = nil
+        txTcpReady = false
+        lock.unlock()
+        old?.cancel()
+
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = 3
+        let params = NWParameters(tls: nil, tcp: tcp)
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: 83)!, using: params)
+        conn.stateUpdateHandler = { [weak self] st in
+            guard let self else { return }
+            self.lock.lock()
+            let same = (self.txTcpConn === conn)
+            switch st {
+            case .ready:
+                if same { self.txTcpReady = true }
+            case .failed, .cancelled:
+                if same {
+                    self.txTcpReady = false
+                    self.txTcpConn = nil
+                }
+            default:
+                break
+            }
+            self.lock.unlock()
+        }
+        lock.lock()
+        txTcpConn = conn
+        lock.unlock()
+        conn.start(queue: txTcpQueue)
+    }
+
+    private func openRxStreamLocked(url: URL, session: URLSession, adpcm: Bool) {
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let task = session.dataTask(with: req)
         lock.lock()
-        self.rxHeaderRemaining = 44
+        self.rxUseAdpcm = adpcm
+        self.rxAdpcmBuf.removeAll(keepingCapacity: true)
+        self.rxHeaderRemaining = adpcm ? 0 : 44
         self.rxCarryByte = nil
         self.rxRejected = false
         self.rxTask = task
@@ -286,9 +486,14 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let hadTap = tapInstalled
         let obs = routeObserver
         let iObs = interruptObserver
+        let tcpConn = txTcpConn
+        txTcpConn = nil
+        txTcpReady = false
         routeObserver = nil
         interruptObserver = nil
         rxURL = nil
+        rxFallbackWavURL = nil
+        rxAdpcmBuf.removeAll(keepingCapacity: false)
         rxReconnectCount = 0
         rxRejected = false
         txGeneration &+= 1
@@ -315,6 +520,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         if let iObs { NotificationCenter.default.removeObserver(iObs) }
         rTask?.cancel()
         rSess?.invalidateAndCancel()
+        tcpConn?.cancel()
         if hadTap { eng?.inputNode.removeTap(onBus: 0) }
         pNode?.stop()
         eng?.stop()
@@ -534,8 +740,37 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             return
         }
         let pkt = txQueue.removeFirst()
+        let useTcp = txTcpReady && txTcpConn != nil
+        let conn = txTcpConn
+        let seq = txSeq
+        if useTcp {
+            txSeq &+= 1
+            if txSeq == 0 { txSeq = 1 }
+        }
+        let framedAdpcm: Data? = useTcp ? txAdpcm.encodeFramedPacket(pcmBytes: pkt, seq: seq) : nil
         lock.unlock()
 
+        // FW6: Primary path — persistent Port 83 TCP ADPCM (4x less airtime, zero HTTP overhead!)
+        if let conn, let adpcmPkt = framedAdpcm {
+            conn.send(content: adpcmPkt, completion: .contentProcessed { [weak self] err in
+                if err != nil {
+                    self?.lock.lock()
+                    if self?.txTcpConn === conn {
+                        self?.txTcpReady = false
+                        self?.txTcpConn = nil
+                    }
+                    let host = self?.txTcpHost ?? "192.168.4.1"
+                    let active = self?.isActive ?? false
+                    self?.lock.unlock()
+                    conn.cancel()
+                    if active { self?.openTxTcpSocket(host: host) }
+                }
+                self?.drainNextTxPacket(gen: gen)
+            })
+            return
+        }
+
+        // Seamless backward-compatible fallback for older firmware: HTTP POST /api/intercom/tx
         var req = URLRequest(url: url, timeoutInterval: 0.9)
         req.httpMethod = "POST"
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -545,7 +780,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         }.resume()
     }
 
-    // MARK: - Downlink (`URLSessionDataDelegate`: ESP32 Port 82 WAV Stream -> Boosted iPhone Speaker + Auto-Reconnect)
+    // MARK: - Downlink (`URLSessionDataDelegate`: Port 82 ADPCM / WAV Stream -> Boosted iPhone Speaker + Auto-Reconnect)
     func urlSession(
         _ session: URLSession,
         dataTask: URLSessionDataTask,
@@ -554,6 +789,12 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     ) {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             lock.lock()
+            let wasAdpcm = rxUseAdpcm
+            if wasAdpcm && http.statusCode == 404, let fb = rxFallbackWavURL {
+                // Auto-downgrade cleanly to legacy WAV stream on un-flashed older firmware
+                rxURL = fb
+                rxUseAdpcm = false
+            }
             rxRejected = true
             lock.unlock()
             completionHandler(.cancel)
@@ -568,6 +809,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let sameTask = (rxTask === task)
         let url = rxURL
         let sess = rxSession
+        let useAdpcm = rxUseAdpcm
         let attempt = rxReconnectCount
         if active && sameTask {
             rxReconnectCount = min(attempt + 1, 20)
@@ -577,14 +819,14 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
 
         guard active && sameTask, let url, let sess else { return }
         // Never permanently die when user walks temporarily out of Wi-Fi range!
-        let delayS = min(2.0, 0.30 + Double(min(attempt, 14)) * 0.12)
+        let delayS = min(2.0, 0.25 + Double(min(attempt, 14)) * 0.12)
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delayS) { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let stillActive = self.isActive && self.rxSession === sess
             self.lock.unlock()
             if stillActive {
-                self.openRxStreamLocked(url: url, session: sess)
+                self.openRxStreamLocked(url: url, session: sess, adpcm: useAdpcm)
             }
         }
     }
@@ -596,30 +838,50 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             return
         }
         rxReconnectCount = 0
-        var slice = data
-        if rxHeaderRemaining > 0 {
-            let skip = min(rxHeaderRemaining, slice.count)
-            rxHeaderRemaining -= skip
-            slice = slice.dropFirst(skip)
-        }
-        if slice.isEmpty {
-            lock.unlock()
-            return
-        }
-        var pcm = Data()
-        if let carry = rxCarryByte {
-            pcm.append(carry)
-            rxCarryByte = nil
-        }
-        pcm.append(slice)
-        if pcm.count % 2 == 1 {
-            rxCarryByte = pcm.removeLast()
+        let adpcmMode = rxUseAdpcm
+        var decodedSamples: [Int16] = []
+        var rawPcm = Data()
+        if adpcmMode {
+            rxAdpcmBuf.append(data)
+            while rxAdpcmBuf.count >= 4 {
+                let b0 = rxAdpcmBuf[rxAdpcmBuf.startIndex + 2]
+                let b1 = rxAdpcmBuf[rxAdpcmBuf.startIndex + 3]
+                let plen = Int(UInt16(b0) | (UInt16(b1) << 8))
+                if plen < 5 || plen > 2048 {
+                    rxAdpcmBuf.removeAll(keepingCapacity: true)
+                    break
+                }
+                if rxAdpcmBuf.count < 4 + plen { break }
+                let payload = Data(rxAdpcmBuf[(rxAdpcmBuf.startIndex + 4)..<(rxAdpcmBuf.startIndex + 4 + plen)])
+                rxAdpcmBuf.removeFirst(4 + plen)
+                decodedSamples.append(contentsOf: ImaAdpcmCodec.decodeBlock(payload))
+            }
+        } else {
+            var slice = data
+            if rxHeaderRemaining > 0 {
+                let skip = min(rxHeaderRemaining, slice.count)
+                rxHeaderRemaining -= skip
+                slice = slice.dropFirst(skip)
+            }
+            if !slice.isEmpty {
+                if let carry = rxCarryByte {
+                    rawPcm.append(carry)
+                    rxCarryByte = nil
+                }
+                rawPcm.append(slice)
+                if rawPcm.count % 2 == 1 {
+                    rxCarryByte = rawPcm.removeLast()
+                }
+            }
         }
         let queuedFrames = rxQueuedFrames
         let talkingNow = isTalking
         var rxAgc = rxAgcGain
         lock.unlock()
 
+        let pcm: Data = adpcmMode
+            ? decodedSamples.withUnsafeBytes { Data($0) }
+            : rawPcm
         let sampleCount = pcm.count / 2
         guard sampleCount > 0 else { return }
         // Skip scheduling while talking so echo-ducked silence doesn't pile up

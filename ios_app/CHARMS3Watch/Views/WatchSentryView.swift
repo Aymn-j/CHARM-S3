@@ -78,6 +78,8 @@ struct WatchSentryView: View {
                     .buttonStyle(.bordered)
                     .tint(client.nightVisionRed ? .red : .orange)
                 }
+                .padding(.top, 26)
+                .padding(.bottom, 18)
                 .padding(.horizontal, 6)
             }
         }

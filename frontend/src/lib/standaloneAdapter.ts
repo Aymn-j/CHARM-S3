@@ -522,9 +522,20 @@ export function getStandaloneTimelapseStatus(): TimelapseStatus {
   };
 }
 
+function findLiveViewfinderImg(): HTMLImageElement | null {
+  const candidates = [
+    document.getElementById("charm-live-img-mobile"),
+    document.getElementById("charm-live-img"),
+  ] as (HTMLImageElement | null)[];
+  for (const el of candidates) {
+    if (el && el.complete && el.naturalWidth >= 16) return el;
+  }
+  return candidates[0] ?? candidates[1] ?? null;
+}
+
 function startCanvasRec(kind: "video" | "timelapse", fps: number, intervalS: number): void {
   if (_rec.active) return;
-  const img = document.getElementById("charm-live-img") as HTMLImageElement | null;
+  const img = findLiveViewfinderImg();
   if (!img || !img.complete || img.naturalWidth < 16) {
     throw new Error("Live viewfinder is not ready yet — wait 1s and try again");
   }
@@ -564,7 +575,7 @@ function startCanvasRec(kind: "video" | "timelapse", fps: number, intervalS: num
 
   const stepMs = kind === "video" ? Math.max(55, Math.round(1000 / Math.max(6, fps))) : Math.max(500, intervalS * 1000);
   _rec.timer = window.setInterval(() => {
-    const live = document.getElementById("charm-live-img") as HTMLImageElement | null;
+    const live = findLiveViewfinderImg();
     if (!live || !live.complete || live.naturalWidth < 16 || !_rec.canvas) return;
     try {
       ctx.drawImage(live, 0, 0, _rec.canvas.width, _rec.canvas.height);

@@ -163,7 +163,7 @@ export function NovaMusicPanel({
       const rect = canvas.getBoundingClientRect();
       const cssW = Math.max(240, rect.width || canvas.clientWidth || 440);
       const cssH = Math.max(96, rect.height || canvas.clientHeight || 122);
-      const dpr = Math.max(2, window.devicePixelRatio || 1);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const targetW = Math.round(cssW * dpr);
       const targetH = Math.round(cssH * dpr);
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -243,7 +243,7 @@ export function NovaMusicPanel({
           ctx.strokeStyle = ly.stroke;
           ctx.lineWidth = 1.4;
           ctx.shadowColor = ly.stroke;
-          ctx.shadowBlur = live ? 12 : 2;
+          ctx.shadowBlur = 0;
           ctx.stroke();
         }
         ctx.restore();
@@ -280,7 +280,7 @@ export function NovaMusicPanel({
           ctx.strokeStyle = pass === 0 ? "#fb7185" : "#fbbf24";
           ctx.lineWidth = pass === 0 ? 2.1 : 1.3;
           ctx.shadowColor = pass === 0 ? "#f43f5e" : "#f59e0b";
-          ctx.shadowBlur = live ? 12 : 3;
+          ctx.shadowBlur = 0;
           ctx.stroke();
         }
       } else if (vizMode === "chrome_rings") {
@@ -300,7 +300,7 @@ export function NovaMusicPanel({
           ctx.strokeStyle = sp.col;
           ctx.lineWidth = 2.0;
           ctx.shadowColor = sp.col;
-          ctx.shadowBlur = live ? 12 : 3;
+          ctx.shadowBlur = 0;
           ctx.stroke();
           ctx.restore();
         }
@@ -308,7 +308,7 @@ export function NovaMusicPanel({
         ctx.arc(cx, cy, 4 + low * 8, 0, Math.PI * 2);
         ctx.fillStyle = "#ffffff";
         ctx.shadowColor = "#67e8f9";
-        ctx.shadowBlur = live ? 14 : 2;
+        ctx.shadowBlur = 0;
         ctx.fill();
       } else if (vizMode === "velvet_bars") {
         // Sleek glossy glassmorphic spectrum columns with floor reflection
@@ -418,7 +418,7 @@ export function NovaMusicPanel({
           ctx.strokeStyle = color;
           ctx.lineWidth = width;
           ctx.shadowColor = glow;
-          ctx.shadowBlur = live ? 8 : 2;
+          ctx.shadowBlur = 0;
           ctx.stroke();
         };
 
@@ -457,7 +457,7 @@ export function NovaMusicPanel({
         ctx.strokeStyle = sumStroke as unknown as string;
         ctx.lineWidth = 1.9;
         ctx.shadowColor = "rgba(103, 232, 249, 0.75)";
-        ctx.shadowBlur = live ? 9 : 2;
+        ctx.shadowBlur = 0;
         ctx.stroke();
       } else if (vizMode === "carrier") {
         // Three distinct RGB frequency-band modulated carrier waves
@@ -480,7 +480,7 @@ export function NovaMusicPanel({
           ctx.strokeStyle = b.col;
           ctx.lineWidth = 1.75;
           ctx.shadowColor = b.col;
-          ctx.shadowBlur = live ? 9 : 2;
+          ctx.shadowBlur = 0;
           ctx.stroke();
         }
       } else if (vizMode === "phase") {
@@ -517,7 +517,7 @@ export function NovaMusicPanel({
         ctx.strokeStyle = "#38bdf8";
         ctx.lineWidth = 1.6;
         ctx.shadowColor = "#38bdf8";
-        ctx.shadowBlur = live ? 8 : 2;
+        ctx.shadowBlur = 0;
         ctx.stroke();
 
         ctx.beginPath();
@@ -525,7 +525,7 @@ export function NovaMusicPanel({
         ctx.strokeStyle = "#f472b6";
         ctx.lineWidth = 1.5;
         ctx.shadowColor = "#f472b6";
-        ctx.shadowBlur = live ? 8 : 2;
+        ctx.shadowBlur = 0;
         ctx.stroke();
       } else if (vizMode === "lissajous") {
         // CRT XY harmonic Lissajous figure driven by low/mid/high audio energy
@@ -551,7 +551,7 @@ export function NovaMusicPanel({
         ctx.strokeStyle = lg;
         ctx.lineWidth = 2.0;
         ctx.shadowColor = "rgba(52, 211, 153, 0.85)";
-        ctx.shadowBlur = live ? 10 : 3;
+        ctx.shadowBlur = 0;
         ctx.stroke();
 
         // Inner Lissajous ghost echo
@@ -602,7 +602,7 @@ export function NovaMusicPanel({
         ctx.strokeStyle = "#67e8f9";
         ctx.lineWidth = 1.8;
         ctx.shadowColor = "rgba(103, 232, 249, 0.85)";
-        ctx.shadowBlur = live ? 9 : 2;
+        ctx.shadowBlur = 0;
         ctx.stroke();
 
         ctx.beginPath();
@@ -641,7 +641,7 @@ export function NovaMusicPanel({
           ctx.strokeStyle = `hsla(${hue}, 95%, 68%, ${alpha.toFixed(2)})`;
           ctx.lineWidth = r === 0 ? 1.85 : 1.1;
           ctx.shadowColor = r === 0 ? "#67e8f9" : "transparent";
-          ctx.shadowBlur = r === 0 && live ? 7 : 0;
+          ctx.shadowBlur = 0;
           ctx.stroke();
         }
       } else if (vizMode === "dna_helix") {
@@ -708,7 +708,7 @@ export function NovaMusicPanel({
         ctx.strokeStyle = lineGrad;
         ctx.lineWidth = 1.9;
         ctx.shadowColor = "rgba(56, 189, 248, 0.75)";
-        ctx.shadowBlur = live ? 9 : 2;
+        ctx.shadowBlur = 0;
         ctx.stroke();
 
         pts.forEach(([x, y]) => {
@@ -772,14 +772,30 @@ export function NovaMusicPanel({
         : null;
     if (canvas && ro) ro.observe(canvas);
 
+    let inViewport = true;
+    const io =
+      canvas && typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              inViewport = entries[0]?.isIntersecting ?? true;
+            },
+            { threshold: 0.05 },
+          )
+        : null;
+    if (canvas && io) io.observe(canvas);
+
     if (!isSpkPlaying) {
       drawScope(barsRef.current, 0.4, false);
-      return () => ro?.disconnect();
+      return () => {
+        ro?.disconnect();
+        io?.disconnect();
+      };
     }
 
     const renderWave = (ts: number) => {
       raf = requestAnimationFrame(renderWave);
-      if (ts - lastDraw < 30) return;
+      const modalOpen = Boolean((window as unknown as { __charmNativeModalOpen?: boolean }).__charmNativeModalOpen);
+      if (document.hidden || !inViewport || modalOpen || ts - lastDraw < 33) return;
       lastDraw = ts;
       phase += 0.22;
       drawScope(barsRef.current, phase, true);
@@ -788,6 +804,7 @@ export function NovaMusicPanel({
     return () => {
       cancelAnimationFrame(raf);
       ro?.disconnect();
+      io?.disconnect();
     };
   }, [isSpkPlaying, vizMode]);
 

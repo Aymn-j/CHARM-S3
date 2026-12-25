@@ -10,6 +10,7 @@ import UIKit
 /// backed by unlimited iPhone storage (`Documents/Photos/`) + automatic Apple Photos saving.
 final class PhonePhotoVault: @unchecked Sendable {
     static let shared = PhonePhotoVault()
+    static let photosChangedNotification = Notification.Name("CharmPhotosChanged")
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let lock = NSLock()
     private let dirURL: URL
@@ -67,7 +68,7 @@ final class PhonePhotoVault: @unchecked Sendable {
     static let defaultEdit: [String: Any] = [
         "preset": "pixel_hdr", "exposure": 0, "contrast": 8, "highlights": -16, "shadows": 16,
         "warmth": 3, "saturation": 8, "vignette": 10, "grain": 6, "sharpness": 28,
-        "undistort": 45, "rotate": 0, "aspect": "4:3", "focus_mode": false,
+        "undistort": 25, "rotate": 0, "aspect": "4:3", "focus_mode": false,
         "ir_fix": true, "date_stamp": false, "frame_style": "none"
     ]
 
@@ -198,6 +199,10 @@ final class PhonePhotoVault: @unchecked Sendable {
         if records.count > 250 { records = Array(records.prefix(250)) }
         saveIndexLocked()
         lock.unlock()
+        DispatchQueue.main.async {
+            CharmStudioRouter.shared.invalidateStorageCache()
+            NotificationCenter.default.post(name: Self.photosChangedNotification, object: pid)
+        }
         return item
     }
 
@@ -205,6 +210,8 @@ final class PhonePhotoVault: @unchecked Sendable {
         let origURL = dirURL.appendingPathComponent("\(id)_orig.jpg")
         let rendURL = dirURL.appendingPathComponent("\(id)_rend.jpg")
         let thumbURL = dirURL.appendingPathComponent("\(id)_thumb.jpg")
+        let alignedURL = dirURL.appendingPathComponent("\(id)_aligned.jpg")
+        try? FileManager.default.removeItem(at: alignedURL)
         if let origData = try? Data(contentsOf: origURL), let origImg = UIImage(data: origData) {
             let rendered = renderImage(origImg, edit: edit)
             if let jpg = rendered.jpegData(compressionQuality: 0.92) {
@@ -217,11 +224,18 @@ final class PhonePhotoVault: @unchecked Sendable {
         }
 
         lock.lock()
-        defer { lock.unlock() }
-        guard let idx = records.firstIndex(where: { ($0["id"] as? String) == id }) else { return nil }
+        guard let idx = records.firstIndex(where: { ($0["id"] as? String) == id }) else {
+            lock.unlock()
+            return nil
+        }
         records[idx]["edit"] = edit
         saveIndexLocked()
-        return records[idx]
+        let updated = records[idx]
+        lock.unlock()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.photosChangedNotification, object: id)
+        }
+        return updated
     }
 
     func previewPhotoJPEG(id: String, edit: [String: Any]) -> Data? {
@@ -273,6 +287,21 @@ final class PhonePhotoVault: @unchecked Sendable {
     }
 
     func fileData(id: String, kind: String) -> (Data, String)? {
+        if kind == "raw_aligned" {
+            let alignedURL = dirURL.appendingPathComponent("\(id)_aligned.jpg")
+            if let cached = try? Data(contentsOf: alignedURL), !cached.isEmpty {
+                return (cached, "image/jpeg")
+            }
+            let origURL = dirURL.appendingPathComponent("\(id)_orig.jpg")
+            if let origData = try? Data(contentsOf: origURL), let origImg = UIImage(data: origData) {
+                let edit = (getPhoto(id)?["edit"] as? [String: Any]) ?? Self.defaultEdit
+                let aligned = renderAlignedRawImage(origImg, edit: edit)
+                if let jpg = aligned.jpegData(compressionQuality: 0.90) {
+                    try? jpg.write(to: alignedURL, options: .atomic)
+                    return (jpg, "image/jpeg")
+                }
+            }
+        }
         let fname: String
         let mime: String
         switch kind {
@@ -295,15 +324,22 @@ final class PhonePhotoVault: @unchecked Sendable {
     }
 
     func deletePhoto(id: String) -> Bool {
-        for suf in ["_orig.jpg", "_rend.jpg", "_thumb.jpg", "_live.mp4"] {
+        for suf in ["_orig.jpg", "_rend.jpg", "_thumb.jpg", "_aligned.jpg", "_live.mp4"] {
             try? FileManager.default.removeItem(at: dirURL.appendingPathComponent("\(id)\(suf)"))
         }
         lock.lock()
         let before = records.count
         records.removeAll { ($0["id"] as? String) == id }
+        let removed = records.count < before
         saveIndexLocked()
         lock.unlock()
-        return records.count < before
+        if removed {
+            DispatchQueue.main.async {
+                CharmStudioRouter.shared.invalidateStorageCache()
+                NotificationCenter.default.post(name: Self.photosChangedNotification, object: id)
+            }
+        }
+        return removed
     }
 
     /// Fast pixel corruption detector catching OV3660 green vertical stripe desync
@@ -399,9 +435,16 @@ final class PhonePhotoVault: @unchecked Sendable {
     }
 
     // MARK: - Metal GPU CoreImage Full Studio ISP
-    /// Builds the full CoreImage filter graph on Apple Metal GPU without materializing a CPU bitmap,
-    /// allowing `NativeVideoRecorder` to render straight into a `32BGRA` `CVPixelBuffer` in < 1.5 ms!
-    func renderCIImage(_ image: UIImage, edit: [String: Any]) -> CIImage? {
+    /// R13: Geometry-only render (EXIF orient, rotate, undistort, zoom, aspect crop) so Compare split-wipe aligns cleanly!
+    func renderAlignedRawImage(_ image: UIImage, edit: [String: Any]) -> UIImage {
+        guard let ci = applyGeometryCI(image, edit: edit),
+              let cg = ciContext.createCGImage(ci, from: ci.extent) else {
+            return image
+        }
+        return UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+    }
+
+    private func applyGeometryCI(_ image: UIImage, edit: [String: Any]) -> CIImage? {
         guard var current = CIImage(image: image) else { return nil }
         // Respect EXIF orientation so portrait images never rotate sideways
         let exifOri: CGImagePropertyOrientation = {
@@ -438,14 +481,12 @@ final class PhonePhotoVault: @unchecked Sendable {
         if undistortVal > 2 {
             let ext = current.extent
             let center = CGPoint(x: ext.midX, y: ext.midY)
-            // Negative CIBumpDistortion scale pulls bowed edges inward for natural portrait proportions
             let bd = CIFilter.bumpDistortion()
             bd.inputImage = current
             bd.center = center
             bd.radius = Float(hypot(ext.width, ext.height) * 0.56)
             bd.scale = Float(-min(0.45, (undistortVal / 100.0) * 0.42))
             if let out = bd.outputImage {
-                // Crop slightly inside to avoid curved border artifacts, then re-center at (0,0)
                 let trim = min(0.14, (undistortVal / 100.0) * 0.11)
                 let ix = ext.width * CGFloat(trim) * 0.5
                 let iy = ext.height * CGFloat(trim) * 0.5
@@ -487,6 +528,13 @@ final class PhonePhotoVault: @unchecked Sendable {
                 current = current.transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
             }
         }
+        return current
+    }
+
+    /// Builds the full CoreImage filter graph on Apple Metal GPU without materializing a CPU bitmap,
+    /// allowing `NativeVideoRecorder` to render straight into a `32BGRA` `CVPixelBuffer` in < 1.5 ms!
+    func renderCIImage(_ image: UIImage, edit: [String: Any]) -> CIImage? {
+        guard var current = applyGeometryCI(image, edit: edit) else { return nil }
 
         // 3. Preset tone signature
         let preset = (edit["preset"] as? String) ?? "pixel_hdr"

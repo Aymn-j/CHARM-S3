@@ -41,6 +41,20 @@ final class WatchBridgeManager: NSObject, WCSessionDelegate, @unchecked Sendable
         try? session.updateApplicationContext(snap)
     }
 
+    func pushAlertToWatch(type: String, title: String) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        var msg = CharmStudioRouter.shared.watchStateSnapshot()
+        msg["alert_type"] = type
+        msg["title"] = title
+        if session.isReachable {
+            session.sendMessage(msg, replyHandler: nil, errorHandler: nil)
+        } else {
+            try? session.updateApplicationContext(msg)
+        }
+    }
+
     // MARK: - WCSessionDelegate
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         if activationState == .activated {

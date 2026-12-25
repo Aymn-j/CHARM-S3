@@ -13,7 +13,31 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     static let shared = PhoneMusicVault()
 
     private let lock = NSLock()
+    private let transcodeMapLock = NSLock()
+    private var transcodeLocks: [String: NSLock] = [:]
     private let musicDir: URL
+
+    private static let isoDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let weekdayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EE"
+        return f
+    }()
+
+    private func lockForTrack(_ tid: String) -> NSLock {
+        transcodeMapLock.lock()
+        defer { transcodeMapLock.unlock() }
+        if let existing = transcodeLocks[tid] { return existing }
+        let created = NSLock()
+        transcodeLocks[tid] = created
+        return created
+    }
     private let coversDir: URL
     private let libURL: URL
     private let habitsURL: URL
@@ -27,6 +51,12 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     private var filePlayer: AVAudioPlayer?
     private var streamPlayer: AVPlayer?
     private var bgKeepAlivePlayer: AVAudioPlayer?
+    private var bgKeepAlivePaused: Bool = false
+    private var bgKeepAliveTitle: String = ""
+    private var bgKeepAliveArtist: String = ""
+    private var bgKeepAliveTrackId: String? = nil
+    private var bgKeepAliveDurationS: Double = 0.0
+    private var sleepTimerWork: DispatchWorkItem? = nil
     private var isPlaying: Bool = false
     private var isPaused: Bool = false
     private var isLoaded: Bool = false
@@ -170,6 +200,11 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     func startBackgroundKeepAlive(title: String, artist: String, trackId: String?, durationS: Double, elapsedS: Double) {
         configureAudioSession()
         lock.lock()
+        bgKeepAlivePaused = false
+        bgKeepAliveTitle = title
+        bgKeepAliveArtist = artist
+        bgKeepAliveTrackId = trackId
+        bgKeepAliveDurationS = durationS
         if bgKeepAlivePlayer == nil {
             let wav = Self.makeSilentLoopWav()
             if let p = try? AVAudioPlayer(data: wav) {
@@ -202,11 +237,42 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         }
     }
 
+    func pauseBackgroundKeepAlive(elapsedS: Double) {
+        lock.lock()
+        bgKeepAlivePaused = true
+        bgKeepAlivePlayer?.pause()
+        let title = bgKeepAliveTitle
+        let artist = bgKeepAliveArtist
+        let tid = bgKeepAliveTrackId
+        let durS = bgKeepAliveDurationS
+        lock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: title.isEmpty ? "CHARM-S3 Speaker" : title,
+                MPMediaItemPropertyArtist: artist.isEmpty ? "ESP32 Speaker" : artist,
+                MPNowPlayingInfoPropertyPlaybackRate: 0.0,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsedS),
+                MPNowPlayingInfoPropertyIsLiveStream: durS <= 0.5
+            ]
+            if durS > 0.5 {
+                info[MPMediaItemPropertyPlaybackDuration] = durS
+            }
+            if let tid, !tid.isEmpty,
+               let imgData = self?.coverData(tid: tid),
+               let img = UIImage(data: imgData) {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
+    }
+
     func stopBackgroundKeepAlive() {
         lock.lock()
-        let wasKeepingAlive = (bgKeepAlivePlayer != nil)
+        let wasKeepingAlive = (bgKeepAlivePlayer != nil || bgKeepAlivePaused)
         bgKeepAlivePlayer?.stop()
         bgKeepAlivePlayer = nil
+        bgKeepAlivePaused = false
         let hasLocal = (filePlayer != nil || streamPlayer != nil)
         lock.unlock()
         if wasKeepingAlive && !hasLocal {
@@ -249,12 +315,13 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     private func resumeFromRemote() {
         configureAudioSession()
         lock.lock()
-        let espKeep = (bgKeepAlivePlayer != nil)
-        if let fp = filePlayer, !fp.isPlaying { fp.play(); isPaused = false; isPlaying = true }
-        else if let sp = streamPlayer, isPaused { sp.play(); isPaused = false; isPlaying = true }
+        let espKeep = (bgKeepAlivePlayer != nil || bgKeepAlivePaused)
+        var resumedLocal = false
+        if let fp = filePlayer, !fp.isPlaying { fp.play(); isPaused = false; isPlaying = true; resumedLocal = true }
+        else if let sp = streamPlayer, isPaused { sp.play(); isPaused = false; isPlaying = true; resumedLocal = true }
         lock.unlock()
-        if espKeep {
-            Task { _ = await CharmStudioRouter.shared.handleWatchCommand(["cmd": "speaker_toggle"]) }
+        if espKeep && !resumedLocal {
+            Task { _ = await CharmStudioRouter.shared.resumeEspPlayback() }
         } else {
             updateNowPlayingInfo()
         }
@@ -262,7 +329,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
 
     private func pauseFromRemote() {
         lock.lock()
-        let espKeep = (bgKeepAlivePlayer != nil)
+        let espKeep = (bgKeepAlivePlayer != nil && !bgKeepAlivePaused)
         if let fp = filePlayer, fp.isPlaying { fp.pause(); isPaused = true; isPlaying = false }
         else if let sp = streamPlayer, !isPaused { sp.pause(); isPaused = true; isPlaying = false }
         lock.unlock()
@@ -372,6 +439,18 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     func libraryJSON() -> [String: Any] {
         lock.lock()
         defer { lock.unlock() }
+        // R17: Auto-verify cover files on disk so broken cover URLs never appear
+        var mutated = false
+        for i in 0..<tracks.count {
+            if (tracks[i]["has_cover"] as? Bool) == true, let tid = tracks[i]["id"] as? String {
+                let covPath = coversDir.appendingPathComponent("\(tid).jpg").path
+                if !FileManager.default.fileExists(atPath: covPath) {
+                    tracks[i]["has_cover"] = false
+                    mutated = true
+                }
+            }
+        }
+        if mutated { saveLibraryLocked() }
         return [
             "tracks": tracks,
             "playlists": playlists,
@@ -475,12 +554,14 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
                 let fileURL = self.musicDir.appendingPathComponent("\(tid).\(ext)")
                 guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
                 let hasCov = (tr["has_cover"] as? Bool) ?? false
+                let coverScanned = (tr["cover_scanned"] as? Bool) ?? false
                 let curDur = (tr["duration_s"] as? Double) ?? 0
                 let curArtist = (tr["artist"] as? String) ?? ""
                 let curName = (tr["name"] as? String) ?? ""
                 let fSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
                 let looksEstimated = fSize > 0 && abs(curDur - (Double(fSize) / 16000.0)) < 1.5
-                let needsRepair = !hasCov || looksEstimated || curArtist == "iPhone Library" || curArtist.isEmpty || curName.contains("-(")
+                let needsCoverScan = !hasCov && !coverScanned
+                let needsRepair = needsCoverScan || looksEstimated || curArtist == "iPhone Library" || curArtist.isEmpty || curName.contains("-(")
                 guard needsRepair else { continue }
 
                 let id3 = self.parseRawID3Tags(fileURL: fileURL)
@@ -500,6 +581,10 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
 
                 self.lock.lock()
                 if let idx = self.tracks.firstIndex(where: { ($0["id"] as? String) == tid }) {
+                    if !coverScanned {
+                        self.tracks[idx]["cover_scanned"] = true
+                        changed = true
+                    }
                     if newCover && !hasCov {
                         self.tracks[idx]["has_cover"] = true
                         changed = true
@@ -740,6 +825,8 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             try? FileManager.default.removeItem(at: u)
         }
         try? FileManager.default.removeItem(at: coversDir.appendingPathComponent("\(tid).jpg"))
+        // R11: Remove cached 24 kHz ESP32 WAV and cached lyrics when deleting a track
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_\(tid).wav"))
         lock.lock()
         tracks.removeAll { ($0["id"] as? String) == tid }
         for i in playlists.indices {
@@ -747,9 +834,13 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             ids.removeAll { $0 == tid }
             playlists[i]["track_ids"] = ids
         }
+        if lyricsCache.removeValue(forKey: tid) != nil {
+            saveLyricsCacheLocked()
+        }
         saveLibraryLocked()
         let lib = ["tracks": tracks, "playlists": playlists, "active_playlist_id": activePlaylistId] as [String: Any]
         lock.unlock()
+        CharmStudioRouter.shared.invalidateStorageCache()
         return lib
     }
 
@@ -969,25 +1060,40 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
     func espStreamData(tid: String, startSeconds: Double = 0) -> (Data, String)? {
         guard let srcURL = trackFileURL(tid: tid) else { return nil }
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_\(tid).wav")
+        // R5: Serialize per-track transcoding and write atomically via a unique temp file so ESP32 never reads a half-written WAV!
+        let trackLock = lockForTrack(tid)
+        trackLock.lock()
         var fullWav: Data? = nil
         if FileManager.default.fileExists(atPath: cacheURL.path),
            let cached = try? Data(contentsOf: cacheURL, options: .mappedIfSafe),
            cached.count > 100 {
             fullWav = cached
         } else {
-            try? FileManager.default.removeItem(at: cacheURL)
+            let tmpURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("esp24k_\(tid).tmp.\(UUID().uuidString).wav")
+            try? FileManager.default.removeItem(at: tmpURL)
             do {
-                try transcodeToWav24k(srcURL: srcURL, dstURL: cacheURL)
-                if let d = try? Data(contentsOf: cacheURL, options: .mappedIfSafe), d.count > 100 {
-                    fullWav = d
+                try transcodeToWav24k(srcURL: srcURL, dstURL: tmpURL)
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: tmpURL.path),
+                   let sz = (attrs[.size] as? NSNumber)?.intValue, sz > 100 {
+                    try? FileManager.default.removeItem(at: cacheURL)
+                    try FileManager.default.moveItem(at: tmpURL, to: cacheURL)
+                    if let d = try? Data(contentsOf: cacheURL, options: .mappedIfSafe), d.count > 100 {
+                        fullWav = d
+                    }
+                } else {
+                    try? FileManager.default.removeItem(at: tmpURL)
                 }
-            } catch {}
+            } catch {
+                try? FileManager.default.removeItem(at: tmpURL)
+            }
             if fullWav == nil,
                srcURL.pathExtension.lowercased() == "wav",
                let d = try? Data(contentsOf: srcURL, options: .mappedIfSafe), d.count > 100 {
                 fullWav = d
             }
         }
+        trackLock.unlock()
         if let wav = fullWav {
             if startSeconds > 0.15 && wav.count > 44 + 4800 {
                 let pcmTotal = wav.count - 44
@@ -1214,7 +1320,26 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
 
     func setSleepTimer(minutes: Int) {
         lock.lock()
-        sleepUntilTs = minutes > 0 ? (Date().timeIntervalSince1970 + Double(minutes * 60)) : 0
+        sleepTimerWork?.cancel()
+        sleepTimerWork = nil
+        if minutes > 0 {
+            let secs = Double(minutes * 60)
+            sleepUntilTs = Date().timeIntervalSince1970 + secs
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.sleepUntilTs = 0
+                self.sleepTimerWork = nil
+                self.lock.unlock()
+                Task {
+                    _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/stop", body: [:])
+                }
+            }
+            sleepTimerWork = work
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + secs, execute: work)
+        } else {
+            sleepUntilTs = 0
+        }
         lock.unlock()
     }
 
@@ -1226,6 +1351,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         streamPlayer = nil
         bgKeepAlivePlayer?.stop()
         bgKeepAlivePlayer = nil
+        bgKeepAlivePaused = false
         isPlaying = false
         isPaused = false
         isLoaded = false
@@ -1247,8 +1373,13 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         lock.lock()
         if sleepUntilTs > 0 && Date().timeIntervalSince1970 >= sleepUntilTs {
             sleepUntilTs = 0
+            sleepTimerWork?.cancel()
+            sleepTimerWork = nil
             lock.unlock()
             stopAll()
+            Task {
+                _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/stop", body: [:])
+            }
             lock.lock()
         }
         defer { lock.unlock() }
@@ -1475,11 +1606,30 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         let b = [UInt8](hdr)
         guard b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 else { return (nil, nil, nil, nil) } // "ID3"
         let major = b[3]
+        let tagFlags = b[5]
         guard major == 3 || major == 4 else { return (nil, nil, nil, nil) }
         let tagSize = (Int(b[6] & 0x7F) << 21) | (Int(b[7] & 0x7F) << 14) | (Int(b[8] & 0x7F) << 7) | Int(b[9] & 0x7F)
         let readCap = min(tagSize, 6 * 1024 * 1024)
         guard readCap > 10, let body = try? fh.read(upToCount: readCap) else { return (nil, nil, nil, nil) }
-        let bytes = [UInt8](body)
+
+        func removeUnsync(_ input: ArraySlice<UInt8>) -> [UInt8] {
+            var out: [UInt8] = []
+            out.reserveCapacity(input.count)
+            var prevFF = false
+            for byte in input {
+                if prevFF && byte == 0x00 {
+                    prevFF = false
+                    continue
+                }
+                out.append(byte)
+                prevFF = (byte == 0xFF)
+            }
+            return out
+        }
+
+        // R10: Honour whole-tag unsynchronisation (0x80) and extended header (0x40) flags
+        let rawBytes = [UInt8](body)
+        let bytes: [UInt8] = (tagFlags & 0x80) != 0 ? removeUnsync(rawBytes[...]) : rawBytes
 
         func decodeText(_ enc: UInt8, _ slice: ArraySlice<UInt8>) -> String? {
             let data = Data(slice)
@@ -1500,6 +1650,16 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         var lyrics: String? = nil
 
         var pos = 0
+        if (tagFlags & 0x40) != 0 && bytes.count >= 4 {
+            if major == 4 {
+                let extSize = (Int(bytes[0] & 0x7F) << 21) | (Int(bytes[1] & 0x7F) << 14) | (Int(bytes[2] & 0x7F) << 7) | Int(bytes[3] & 0x7F)
+                if extSize >= 6 && extSize < bytes.count { pos = extSize }
+            } else {
+                let extSize = (Int(bytes[0]) << 24) | (Int(bytes[1]) << 16) | (Int(bytes[2]) << 8) | Int(bytes[3])
+                if extSize >= 6 && (4 + extSize) < bytes.count { pos = 4 + extSize }
+            }
+        }
+
         while pos + 10 <= bytes.count {
             if bytes[pos] == 0 { break }
             let fid = String(bytes: bytes[pos..<(pos + 4)], encoding: .ascii) ?? ""
@@ -1509,47 +1669,53 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             } else {
                 fsize = (Int(bytes[pos + 4]) << 24) | (Int(bytes[pos + 5]) << 16) | (Int(bytes[pos + 6]) << 8) | Int(bytes[pos + 7])
             }
+            let frameFlag2 = bytes[pos + 9]
             pos += 10
             if fsize <= 0 || pos + fsize > bytes.count { break }
+            let framePayload: [UInt8]
+            if major == 4 && (frameFlag2 & 0x02) != 0 && (tagFlags & 0x80) == 0 {
+                framePayload = removeUnsync(bytes[pos..<(pos + fsize)])
+            } else {
+                framePayload = Array(bytes[pos..<(pos + fsize)])
+            }
+            let fpCount = framePayload.count
 
-            if fid == "TIT2", fsize > 1, title == nil {
-                title = decodeText(bytes[pos], bytes[(pos + 1)..<(pos + fsize)])
-            } else if fid == "TPE1", fsize > 1, artist == nil {
-                artist = decodeText(bytes[pos], bytes[(pos + 1)..<(pos + fsize)])
-            } else if fid == "APIC", fsize > 16, artwork == nil {
-                let end = pos + fsize
-                let enc = bytes[pos]
-                var p = pos + 1
+            if fid == "TIT2", fpCount > 1, title == nil {
+                title = decodeText(framePayload[0], framePayload[1..<fpCount])
+            } else if fid == "TPE1", fpCount > 1, artist == nil {
+                artist = decodeText(framePayload[0], framePayload[1..<fpCount])
+            } else if fid == "APIC", fpCount > 16, artwork == nil {
+                let enc = framePayload[0]
+                var p = 1
                 // Skip MIME string (null-terminated)
-                while p < end && bytes[p] != 0 { p += 1 }
+                while p < fpCount && framePayload[p] != 0 { p += 1 }
                 p += 2 // skip null + picture type byte
                 // Skip description string
                 if enc == 1 || enc == 2 {
-                    while p + 1 < end {
-                        if bytes[p] == 0 && bytes[p + 1] == 0 { p += 2; break }
+                    while p + 1 < fpCount {
+                        if framePayload[p] == 0 && framePayload[p + 1] == 0 { p += 2; break }
                         p += 2
                     }
                 } else {
-                    while p < end && bytes[p] != 0 { p += 1 }
+                    while p < fpCount && framePayload[p] != 0 { p += 1 }
                     p += 1
                 }
-                if p < end {
-                    artwork = Data(bytes[p..<end])
+                if p < fpCount {
+                    artwork = Data(framePayload[p..<fpCount])
                 } else {
-                    // Fallback: locate JPEG (FF D8 FF) or PNG (89 50 4E 47) magic inside APIC frame
-                    var scan = pos
-                    while scan + 4 < end {
-                        if (bytes[scan] == 0xFF && bytes[scan + 1] == 0xD8 && bytes[scan + 2] == 0xFF) ||
-                           (bytes[scan] == 0x89 && bytes[scan + 1] == 0x50 && bytes[scan + 2] == 0x4E && bytes[scan + 3] == 0x47) {
-                            artwork = Data(bytes[scan..<end])
+                    var scan = 0
+                    while scan + 4 < fpCount {
+                        if (framePayload[scan] == 0xFF && framePayload[scan + 1] == 0xD8 && framePayload[scan + 2] == 0xFF) ||
+                           (framePayload[scan] == 0x89 && framePayload[scan + 1] == 0x50 && framePayload[scan + 2] == 0x4E && framePayload[scan + 3] == 0x47) {
+                            artwork = Data(framePayload[scan..<fpCount])
                             break
                         }
                         scan += 1
                     }
                 }
-            } else if fid == "USLT", fsize > 5, lyrics == nil {
-                let enc = bytes[pos]
-                let frameSlice = bytes[(pos + 4)..<(pos + fsize)]
+            } else if fid == "USLT", fpCount > 5, lyrics == nil {
+                let enc = framePayload[0]
+                let frameSlice = framePayload[4..<fpCount]
                 var descEnd = frameSlice.startIndex
                 if enc == 1 || enc == 2 {
                     while descEnd + 1 < frameSlice.endIndex {
@@ -1618,12 +1784,10 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         return out
     }
 
-    // MARK: - Quranly Habit Tracker
+    // MARK: - Quranly Habit Tracker (R8: reuse static DateFormatters under lock)
     private func dayKey(offsetDays: Int) -> String {
         let d = Calendar.current.date(byAdding: .day, value: -offsetDays, to: Date()) ?? Date()
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: d)
+        return Self.isoDayFormatter.string(from: d)
     }
 
     func habitsStatsJSON() -> [String: Any] {
@@ -1658,8 +1822,6 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
         var off = isAct(dayKey(offsetDays: 0)) ? 0 : 1
         while isAct(dayKey(offsetDays: off)) { streak += 1; off += 1 }
 
-        let df = DateFormatter()
-        df.dateFormat = "EE"
         var last7: [[String: Any]] = []
         for i in stride(from: 6, through: 0, by: -1) {
             let dk = dayKey(offsetDays: i)
@@ -1669,7 +1831,7 @@ final class PhoneMusicVault: NSObject, @unchecked Sendable {
             let sc = (it["seconds"] as? Double) ?? 0
             last7.append([
                 "day": dk,
-                "label": String(df.string(from: dt).prefix(2)),
+                "label": String(Self.weekdayFormatter.string(from: dt).prefix(2)),
                 "verses": vc,
                 "minutes": (sc / 6.0).rounded() / 10.0,
                 "active": vc > 0 || sc >= 20,

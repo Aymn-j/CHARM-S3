@@ -29,14 +29,22 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "freertos/event_groups.h"
 #include "img_converters.h"
 #include <lwip/sockets.h>
 
 #include "puck_state.h"
+#include "puck_sse.h"
 #include "puck_radio.h"
 #include "puck_ble.h"
 #include "puck_lecture.h"
 #include "puck_intercom.h"
+#include "puck_ota.h"
+#include "puck_power.h"
+#include "puck_mqtt.h"
+#include "puck_cam_producer.h"
+#include "puck_sentry.h"
 #include "puck_web_ui.h"
 #include "puck_spa_assets.h"
 
@@ -154,40 +162,22 @@ static uint16_t g_seq = 0;
 static uint32_t g_lastStatusMs = 0;
 static uint32_t g_lastFrameMs = 0;
 static volatile bool g_httpStreamActive = false;
-static volatile bool g_sentryPendingSnap = false;
-static uint32_t g_sentryLastBoxMs = 0;
+static volatile int g_streamViewerCount = 0;
+static volatile uint32_t g_lastStreamClientMs = 0;
+static uint32_t g_lastCaptureMs = 0;
+static uint32_t g_captureFailures = 0;
+static uint32_t g_statusLedOffAtMs = 0;
 
-static void evaluateSentryMotion(size_t jpegLen) {
-  if (!g_puck.sentryArmed || g_puck.sentryDisarmedBle || g_puck.lecRecording) {
-    g_puck.sentryMotionPct = 0;
-    return;
-  }
-  static uint32_t lastEvalMs = 0;
-  static size_t prevLen = 0;
-  static uint8_t streak = 0;
-  uint32_t now = millis();
-  if (now - lastEvalMs < 220UL) return;
-  lastEvalMs = now;
+void flashStatusLedNonBlocking(uint16_t ms) {
+  digitalWrite(STATUS_LED_PIN, HIGH);
+  g_statusLedOffAtMs = millis() + (uint32_t)ms;
+}
 
-  if (prevLen > 1000 && jpegLen > 1000) {
-    size_t diff = (jpegLen > prevLen) ? (jpegLen - prevLen) : (prevLen - jpegLen);
-    float pct = (float)diff / (float)prevLen;
-    g_puck.sentryMotionPct = (uint8_t)constrain((int)(pct * 100.0f), 0, 100);
-    float thresh = (g_puck.sentrySensitivity == "high") ? 0.04f : ((g_puck.sentrySensitivity == "low") ? 0.15f : 0.08f);
-    uint32_t cdMs = (uint32_t)max((uint16_t)4, g_puck.sentryCooldownS) * 1000UL;
-    if (pct >= thresh) {
-      g_sentryLastBoxMs = now;
-      streak++;
-    } else {
-      streak = 0;
-    }
-    if (streak >= 2 && (now - g_puck.lastMotionMs > cdMs)) {
-      streak = 0;
-      g_puck.lastMotionMs = now;
-      g_sentryPendingSnap = true;
-    }
+static void pollStatusLedNonBlocking() {
+  if (g_statusLedOffAtMs > 0 && (int32_t)(millis() - g_statusLedOffAtMs) >= 0) {
+    g_statusLedOffAtMs = 0;
+    if (!g_puck.lecRecording) digitalWrite(STATUS_LED_PIN, LOW);
   }
-  prevLen = jpegLen;
 }
 
 // Button state
@@ -222,7 +212,7 @@ static volatile bool g_camLiveIdle = true;
 
 static void pollSerialCommands(bool deferNonAudio = false);
 static void handleCommandBuf(const char *raw, size_t len, bool fromUsb = true);
-static void camLiveTask(void *);
+static void camProducerTask(void *);
 static bool g_inSendPacket = false;
 static String g_deferredCmd = "";
 static bool initCamera();
@@ -295,6 +285,28 @@ static void releaseCameraExclusive() {
   if (g_camMtx) xSemaphoreGive(g_camMtx);
   g_camHoldForCmd = false;
 }
+
+static void restorePreviewSettings();
+
+// FW2: RAII scope guard guaranteeing preview restoration + camera unlock on ANY return path!
+struct CamExclusiveGuard {
+  bool restorePreview;
+  bool ledActive;
+  bool locked;
+  explicit CamExclusiveGuard(bool restoreOnExit = true, bool blinkLed = false)
+      : restorePreview(restoreOnExit), ledActive(blinkLed), locked(true) {
+    acquireCameraExclusive();
+    if (ledActive) digitalWrite(STATUS_LED_PIN, HIGH);
+  }
+  void releaseEarly() {
+    if (!locked) return;
+    if (restorePreview) restorePreviewSettings();
+    if (ledActive && !g_puck.lecRecording) digitalWrite(STATUS_LED_PIN, LOW);
+    releaseCameraExclusive();
+    locked = false;
+  }
+  ~CamExclusiveGuard() { releaseEarly(); }
+};
 
 // -----------------------------------------------------------------------------
 // USB-CDC Binary Packet Framing
@@ -395,71 +407,116 @@ static String buildTelemetryJson() {
   int32_t aecRows = s_aecRows, vtsRows = s_vtsRows, agcRaw = s_agcRaw;
   g_puck.rssiDbm = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
 
-  String j;
-  j.reserve(1350);
-  j += "{";
-  j += "\"fw\":\"magpuck_v2.9\",";
-  j += "\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
-  j += "\"cam_err\":" + String(g_cam.camErr) + ",";
-  j += "\"sensor\":\"" + g_cam.sensorName + "\",";
-  j += "\"storage\":\"" + String(puckStorageName()) + "\",";
-  j += "\"storage_mode\":\"" + String(puckStorageName()) + "\",";
-  j += "\"storage_used_kb\":" + String(g_puck.storageUsedKb) + ",";
-  j += "\"storage_total_kb\":" + String(g_puck.storageTotKb) + ",";
-  j += "\"ffat_used_kb\":" + String(g_puck.storageUsedKb) + ",";
-  j += "\"ffat_total_kb\":" + String(g_puck.storageTotKb) + ",";
-  j += "\"stream\":" + String((g_cam.streamEnabled && !g_cam.micOnlyMode) ? "true" : "false") + ",";
-  j += "\"mic_only\":" + String(g_cam.micOnlyMode ? "true" : "false") + ",";
-  j += "\"av_stream\":" + String(g_cam.avStream ? "true" : "false") + ",";
-  j += "\"mic_ready\":" + String(g_micReady ? "true" : "false") + ",";
-  j += "\"spk_ready\":" + String(g_spkReady ? "true" : "false") + ",";
-  j += "\"spk_rate\":" + String(SHUTTER_SR) + ",";
-  j += "\"spk_underruns\":" + String(g_spkUnderruns) + ",";
-  j += "\"volume\":" + String(g_puck.spkVolume) + ",";
-  j += "\"fps\":" + String(g_cam.measuredFps, 1) + ",";
-  j += "\"preview_res\":\"" + String(resName(g_cam.previewRes)) + "\",";
-  j += "\"hero_res\":\"" + String(resName(g_cam.heroRes)) + "\",";
-  j += "\"ir_pwm\":" + String(g_cam.irPwm) + ",";
-  j += "\"exp\":" + String(g_cam.exposure) + ",";
-  j += "\"contrast\":" + String(g_cam.contrast) + ",";
-  j += "\"sat\":" + String(g_cam.saturation) + ",";
-  j += "\"brightness\":" + String(g_cam.brightness) + ",";
-  j += "\"agc_gain\":" + String(agcGain) + ",";
-  j += "\"aec_val\":" + String(aecVal) + ",";
-  j += "\"aec_rows\":" + String(aecRows) + ",";
-  j += "\"vts_rows\":" + String(vtsRows) + ",";
-  j += "\"agc_raw\":" + String(agcRaw) + ",";
-  j += "\"manual_exp\":" + String(g_cam.manualExpOn ? (int)(g_cam.manualExpMs > 0 ? g_cam.manualExpMs : g_cam.manualAecRows) : 0) + ",";
-  j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
-  j += "\"psram_free_kb\":" + String(ESP.getFreePsram() / 1024) + ",";
-  j += "\"heap_free_kb\":" + String(ESP.getFreeHeap() / 1024) + ",";
-  j += "\"int_free_kb\":" + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024) + ",";
-  j += "\"chip_temp_c\":" + String(g_puck.chipTempC, 1) + ",";
-  j += "\"uptime_s\":" + String((unsigned long)(millis() / 1000UL)) + ",";
-  j += "\"wifi_on\":" + String(g_wifiEnabled ? "true" : "false") + ",";
-  j += "\"wifi_sta\":" + String(g_puck.wifiStaOk ? "true" : "false") + ",";
-  j += "\"wifi_ap\":" + String(g_puck.wifiApActive ? "true" : "false") + ",";
-  j += "\"ip\":\"" + g_puck.ipStr + "\",";
-  j += "\"wifi_ip\":\"" + (g_wifiEnabled ? g_puck.ipStr : String("off")) + "\",";
-  j += "\"rssi\":" + String(g_puck.rssiDbm) + ",";
-  j += "\"radio_playing\":" + String(g_puck.radioPlaying ? "true" : "false") + ",";
-  j += "\"radio_buffering\":" + String(g_puck.radioBuffering ? "true" : "false") + ",";
-  j += "\"radio_title\":\"" + jsonEscapeBle(g_puck.radioTitle) + "\",";
-  j += "\"radio_error\":\"" + jsonEscapeBle(g_puck.radioError) + "\",";
-  j += "\"sentry_armed\":" + String(g_puck.sentryArmed ? "true" : "false") + ",";
-  j += "\"sentry_disarmed_ble\":" + String(g_puck.sentryDisarmedBle ? "true" : "false") + ",";
-  j += "\"sentry_triggers\":" + String(g_puck.sentryTriggers) + ",";
-  j += "\"ble_mode\":" + String((int)g_puck.bleMode) + ",";
-  j += "\"ble_connected\":" + String(g_puck.bleConnected ? "true" : "false") + ",";
-  j += "\"ble_owner\":\"" + jsonEscapeBle(g_puck.bleOwnerMatch) + "\",";
-  j += "\"frames\":" + String(g_cam.frameCount) + ",";
-  j += "\"bars\":[";
-  for (int i = 0; i < 16; i++) {
-    if (i > 0) j += ",";
-    j += String(g_puck.liveBars[i]);
+  // FW4: Serialize via ArduinoJson into static char buffer (zero heap fragmentation!)
+  static char s_telBuf[2048];
+  JsonDocument doc;
+  doc["fw"] = "magpuck_v3.1";
+  doc["batt_pct"] = nullptr;
+  doc["batt_mv"] = nullptr;
+  doc["charging"] = false;
+  doc["cam_ready"] = g_cam.ready;
+  doc["cam_err"] = g_cam.camErr;
+  doc["sensor"] = g_cam.sensorName;
+  doc["storage"] = puckStorageName();
+  doc["storage_mode"] = puckStorageName();
+  doc["storage_used_kb"] = g_puck.storageUsedKb;
+  doc["storage_total_kb"] = g_puck.storageTotKb;
+  doc["ffat_used_kb"] = g_puck.storageUsedKb;
+  doc["ffat_total_kb"] = g_puck.storageTotKb;
+  doc["stream"] = (g_cam.streamEnabled && !g_cam.micOnlyMode);
+  doc["mic_only"] = g_cam.micOnlyMode;
+  doc["av_stream"] = g_cam.avStream;
+  doc["mic_ready"] = g_micReady;
+  doc["spk_ready"] = g_spkReady;
+  doc["spk_rate"] = SHUTTER_SR;
+  doc["spk_underruns"] = g_spkUnderruns;
+  doc["volume"] = g_puck.spkVolume;
+  doc["fps"] = roundf(g_cam.measuredFps * 10.0f) / 10.0f;
+  doc["fps_sensor"] = roundf(g_cam.measuredFps * 10.0f) / 10.0f;
+  doc["stream_viewers"] = g_streamViewerCount;
+  doc["preview_res"] = resName(g_cam.previewRes);
+  doc["hero_res"] = resName(g_cam.heroRes);
+  doc["ir_pwm"] = g_cam.irPwm;
+  doc["exp"] = g_cam.exposure;
+  doc["contrast"] = g_cam.contrast;
+  doc["sat"] = g_cam.saturation;
+  doc["brightness"] = g_cam.brightness;
+  doc["agc_gain"] = agcGain;
+  doc["aec_val"] = aecVal;
+  doc["aec_rows"] = aecRows;
+  doc["vts_rows"] = vtsRows;
+  doc["agc_raw"] = agcRaw;
+  doc["manual_exp"] = g_cam.manualExpOn ? (int)(g_cam.manualExpMs > 0 ? g_cam.manualExpMs : g_cam.manualAecRows) : 0;
+  doc["chime"] = g_cam.chimeEnabled;
+  doc["psram_free_kb"] = (uint32_t)(ESP.getFreePsram() / 1024);
+  doc["heap_free_kb"] = (uint32_t)(ESP.getFreeHeap() / 1024);
+  doc["int_free_kb"] = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  doc["int_min_free_kb"] = (uint32_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  doc["last_reset"] = resetReasonStr();
+  doc["last_capture_ms"] = g_lastCaptureMs;
+  doc["capture_failures"] = g_captureFailures;
+  doc["chip_temp_c"] = roundf(g_puck.chipTempC * 10.0f) / 10.0f;
+  doc["uptime_s"] = (unsigned long)(millis() / 1000UL);
+  doc["wifi_on"] = g_wifiEnabled;
+  doc["wifi_sta"] = g_puck.wifiStaOk;
+  doc["wifi_ap"] = g_puck.wifiApActive;
+  doc["ip"] = g_puck.ipStr;
+  doc["wifi_ip"] = g_wifiEnabled ? g_puck.ipStr : String("off");
+  doc["rssi"] = g_puck.rssiDbm;
+  doc["radio_playing"] = g_puck.radioPlaying;
+  doc["radio_buffering"] = g_puck.radioBuffering;
+  doc["radio_title"] = g_puck.radioTitle;
+  doc["radio_error"] = g_puck.radioError;
+  doc["sentry_armed"] = g_puck.sentryArmed;
+  doc["sentry_disarmed_ble"] = g_puck.sentryDisarmedBle;
+  doc["sentry_triggers"] = g_puck.sentryTriggers;
+  doc["ble_mode"] = (int)g_puck.bleMode;
+  doc["ble_connected"] = g_puck.bleConnected;
+  doc["ble_owner"] = g_puck.bleOwnerMatch;
+  doc["frames"] = g_cam.frameCount;
+  JsonArray barsArr = doc["bars"].to<JsonArray>();
+  for (int i = 0; i < 16; i++) barsArr.add(g_puck.liveBars[i]);
+
+  if (g_jsonMtx && xSemaphoreTake(g_jsonMtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+    size_t n = serializeJson(doc, s_telBuf, sizeof(s_telBuf));
+    String out(s_telBuf, n);
+    xSemaphoreGive(g_jsonMtx);
+    return out;
   }
-  j += "]}";
-  return j;
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+static String buildDiagJson() {
+  JsonDocument doc;
+  doc["fw"] = "magpuck_v3.1";
+  doc["uptime_s"] = (unsigned long)(millis() / 1000UL);
+  doc["last_reset"] = resetReasonStr();
+  doc["int_free_kb"] = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  doc["int_min_free_kb"] = (uint32_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  doc["psram_free_kb"] = (uint32_t)(ESP.getFreePsram() / 1024);
+  doc["chip_temp_c"] = roundf(g_puck.chipTempC * 10.0f) / 10.0f;
+  doc["rssi"] = g_puck.rssiDbm;
+  doc["fps_sensor"] = roundf(g_cam.measuredFps * 10.0f) / 10.0f;
+  doc["stream_viewers"] = g_streamViewerCount;
+  doc["last_capture_ms"] = g_lastCaptureMs;
+  doc["capture_failures"] = g_captureFailures;
+  doc["spk_underruns"] = g_spkUnderruns;
+  doc["cam_ready"] = g_cam.ready;
+  doc["cam_err"] = g_cam.camErr;
+  doc["storage_mode"] = puckStorageName();
+  doc["storage_used_kb"] = g_puck.storageUsedKb;
+  doc["storage_total_kb"] = g_puck.storageTotKb;
+  doc["cpu_mhz"] = (int)getCpuFrequencyMhz();
+  doc["cam_standby"] = g_camStandby;
+  doc["mqtt_connected"] = g_mqttConnected;
+  doc["batt_pct"] = nullptr;
+  doc["batt_mv"] = nullptr;
+  doc["charging"] = false;
+  String out;
+  serializeJson(doc, out);
+  return out;
 }
 
 static String buildFullStatusJson() {
@@ -472,99 +529,143 @@ static String buildFullStatusJson() {
   float totGb  = (float)g_puck.storageTotKb / (1024.0f * 1024.0f);
   float freeGb = (float)(g_puck.storageTotKb > g_puck.storageUsedKb ? (g_puck.storageTotKb - g_puck.storageUsedKb) : 0) / (1024.0f * 1024.0f);
 
-  String bars = "[";
-  for (int i = 0; i < 16; i++) {
-    if (i > 0) bars += ",";
-    bars += String(g_puck.liveBars[i]);
-  }
-  bars += "]";
+  static char s_statusBuf[4608];
+  JsonDocument doc;
+  doc["standalone"] = true;
+  doc["connected"] = true;
+  doc["port"] = "ESP32 Wi-Fi";
+  doc["paused"] = false;
+  doc["demo"] = false;
+  doc["status_msg"] = String("Standalone ESP32 (") + puckStorageName() + ")";
+  doc["fw"] = "magpuck_v3.1";
+  doc["ap_ssid"] = g_puck.apSsid;
+  doc["ap_channel"] = g_puck.apChannel;
+  doc["batt_pct"] = nullptr;
+  doc["batt_mv"] = nullptr;
+  doc["charging"] = false;
+  doc["cam_ready"] = g_cam.ready;
+  doc["sensor"] = g_cam.sensorName;
+  doc["fps"] = roundf(g_cam.measuredFps * 10.0f) / 10.0f;
+  doc["fps_sensor"] = roundf(g_cam.measuredFps * 10.0f) / 10.0f;
+  doc["stream_viewers"] = g_streamViewerCount;
+  doc["ir_pwm"] = g_cam.irPwm;
+  doc["exp"] = g_cam.exposure;
+  doc["chime"] = g_cam.chimeEnabled;
+  doc["psram_free_kb"] = (uint32_t)(ESP.getFreePsram() / 1024);
+  doc["int_free_kb"] = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  doc["int_min_free_kb"] = (uint32_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  doc["last_reset"] = resetReasonStr();
+  doc["uptime_s"] = (unsigned long)(millis() / 1000UL);
+  doc["last_capture_ms"] = g_lastCaptureMs;
+  doc["capture_failures"] = g_captureFailures;
+  doc["storage_mode"] = puckStorageName();
+  doc["storage_used_kb"] = g_puck.storageUsedKb;
+  doc["storage_total_kb"] = g_puck.storageTotKb;
+  doc["wifi_sta"] = g_puck.wifiStaOk;
+  doc["wifi_ap"] = g_puck.wifiApActive;
+  doc["ip"] = g_puck.ipStr;
+  doc["rssi"] = g_puck.rssiDbm;
+  doc["volume"] = g_puck.spkVolume;
+  doc["radio_playing"] = g_puck.radioPlaying;
+  doc["radio_buffering"] = g_puck.radioBuffering;
+  doc["radio_title"] = g_puck.radioTitle;
+  doc["radio_error"] = g_puck.radioError;
+  doc["sentry_armed"] = g_puck.sentryArmed;
+  doc["sentry_disarmed_ble"] = g_puck.sentryDisarmedBle;
+  doc["sentry_triggers"] = g_puck.sentryTriggers;
+  doc["ble_mode"] = (int)g_puck.bleMode;
+  doc["ble_connected"] = g_puck.bleConnected;
+  doc["ble_owner"] = g_puck.bleOwnerMatch;
+  JsonArray rootBars = doc["bars"].to<JsonArray>();
+  for (int i = 0; i < 16; i++) rootBars.add(g_puck.liveBars[i]);
+  doc["telemetry"] = serialized(tel);
 
-  String j;
-  j.reserve(tel.length() + 1400);
-  j += "{\"standalone\":true,\"connected\":true,\"port\":\"ESP32 Wi-Fi\",\"paused\":false,\"demo\":false,";
-  j += "\"status_msg\":\"Standalone ESP32 (" + String(puckStorageName()) + ")\",";
-  j += "\"fw\":\"magpuck_v2.9\",\"cam_ready\":" + String(g_cam.ready ? "true" : "false") + ",";
-  j += "\"sensor\":\"" + g_cam.sensorName + "\",\"fps\":" + String(g_cam.measuredFps, 1) + ",";
-  j += "\"ir_pwm\":" + String(g_cam.irPwm) + ",\"exp\":" + String(g_cam.exposure) + ",";
-  j += "\"chime\":" + String(g_cam.chimeEnabled ? "true" : "false") + ",";
-  j += "\"psram_free_kb\":" + String(ESP.getFreePsram() / 1024) + ",";
-  j += "\"storage_mode\":\"" + String(puckStorageName()) + "\",";
-  j += "\"storage_used_kb\":" + String(g_puck.storageUsedKb) + ",";
-  j += "\"storage_total_kb\":" + String(g_puck.storageTotKb) + ",";
-  j += "\"wifi_sta\":" + String(g_puck.wifiStaOk ? "true" : "false") + ",";
-  j += "\"wifi_ap\":" + String(g_puck.wifiApActive ? "true" : "false") + ",";
-  j += "\"ip\":\"" + g_puck.ipStr + "\",\"rssi\":" + String(g_puck.rssiDbm) + ",";
-  j += "\"volume\":" + String(g_puck.spkVolume) + ",";
-  j += "\"radio_playing\":" + String(g_puck.radioPlaying ? "true" : "false") + ",";
-  j += "\"radio_buffering\":" + String(g_puck.radioBuffering ? "true" : "false") + ",";
-  j += "\"radio_title\":\"" + jsonEscapeBle(g_puck.radioTitle) + "\",";
-  j += "\"radio_error\":\"" + jsonEscapeBle(g_puck.radioError) + "\",";
-  j += "\"sentry_armed\":" + String(g_puck.sentryArmed ? "true" : "false") + ",";
-  j += "\"sentry_disarmed_ble\":" + String(g_puck.sentryDisarmedBle ? "true" : "false") + ",";
-  j += "\"sentry_triggers\":" + String(g_puck.sentryTriggers) + ",";
-  j += "\"ble_mode\":" + String((int)g_puck.bleMode) + ",";
-  j += "\"ble_connected\":" + String(g_puck.bleConnected ? "true" : "false") + ",";
-  j += "\"ble_owner\":\"" + jsonEscapeBle(g_puck.bleOwnerMatch) + "\",";
-  j += "\"bars\":" + bars + ",";
-  j += "\"telemetry\":" + tel + ",";
-  j += "\"speaker\":{";
-  j += "\"playing\":" + String(g_puck.radioPlaying ? "true" : "false") + ",";
-  j += "\"paused\":false,";
-  j += "\"loaded\":" + String(g_puck.radioPlaying ? "true" : "false") + ",";
-  j += "\"is_radio\":" + String((g_puck.radioPlaying && !isSurah) ? "true" : "false") + ",";
-  j += "\"buffering\":" + String(g_puck.radioBuffering ? "true" : "false") + ",";
-  j += "\"track_id\":\"" + jsonEscapeBle(g_puck.radioTrackId) + "\",";
-  j += "\"title\":\"" + jsonEscapeBle(g_puck.radioTitle) + "\",";
-  j += "\"artist\":\"" + jsonEscapeBle(g_puck.radioArtist) + "\",";
-  j += "\"radio_station_name\":\"" + jsonEscapeBle(g_puck.radioTitle) + "\",";
-  j += "\"volume\":" + String(g_puck.spkVolume) + ",";
-  j += "\"elapsed_s\":" + String(elapsedS, 1) + ",";
-  j += "\"duration_s\":0,\"spk_rate\":" + String(SHUTTER_SR) + ",";
-  j += "\"underruns\":" + String(g_spkUnderruns) + ",";
-  j += "\"hifi_priority\":false,\"eq_mode\":\"warm\",\"bars\":" + bars + "},";
-  j += "\"storage\":{";
-  j += "\"captures_mb\":" + String(usedMb, 2) + ",\"lectures_mb\":0,\"music_mb\":0,";
-  j += "\"total_used_mb\":" + String(usedMb, 2) + ",";
-  j += "\"disk_free_gb\":" + String(freeGb, 4) + ",\"disk_total_gb\":" + String(totGb, 4) + "},";
-  j += "\"sentry\":{";
-  j += "\"enabled\":" + String(g_puck.sentryArmed ? "true" : "false") + ",";
-  j += "\"detections\":" + String(g_puck.sentryTriggers) + ",";
-  j += "\"cooldown_s\":" + String(g_puck.sentryCooldownS) + ",";
-  j += "\"sensitivity\":\"" + jsonEscapeBle(g_puck.sentrySensitivity) + "\",";
-  j += "\"zone\":\"" + jsonEscapeBle(g_puck.sentryZone) + "\",";
-  j += "\"capture_mode\":\"" + jsonEscapeBle(g_puck.sentryCapMode) + "\",";
-  j += "\"chime\":" + String(g_puck.sentryChime ? "true" : "false") + ",";
-  j += "\"show_boxes\":" + String(g_puck.sentryShowBoxes ? "true" : "false") + ",";
-  j += "\"faces\":0,\"motion_pct\":" + String(g_puck.sentryMotionPct) + ",";
+  JsonObject spk = doc["speaker"].to<JsonObject>();
+  spk["playing"] = g_puck.radioPlaying;
+  spk["paused"] = false;
+  spk["loaded"] = g_puck.radioPlaying;
+  spk["is_radio"] = (g_puck.radioPlaying && !isSurah);
+  spk["buffering"] = g_puck.radioBuffering;
+  spk["track_id"] = g_puck.radioTrackId;
+  spk["title"] = g_puck.radioTitle;
+  spk["artist"] = g_puck.radioArtist;
+  spk["radio_station_name"] = g_puck.radioTitle;
+  spk["volume"] = g_puck.spkVolume;
+  spk["elapsed_s"] = roundf(elapsedS * 10.0f) / 10.0f;
+  spk["duration_s"] = 0;
+  spk["spk_rate"] = SHUTTER_SR;
+  spk["underruns"] = g_spkUnderruns;
+  spk["hifi_priority"] = false;
+  spk["eq_mode"] = "warm";
+  JsonArray spkBars = spk["bars"].to<JsonArray>();
+  for (int i = 0; i < 16; i++) spkBars.add(g_puck.liveBars[i]);
+
+  JsonObject stor = doc["storage"].to<JsonObject>();
+  stor["captures_mb"] = roundf(usedMb * 100.0f) / 100.0f;
+  stor["lectures_mb"] = 0;
+  stor["music_mb"] = 0;
+  stor["total_used_mb"] = roundf(usedMb * 100.0f) / 100.0f;
+  stor["disk_free_gb"] = roundf(freeGb * 10000.0f) / 10000.0f;
+  stor["disk_total_gb"] = roundf(totGb * 10000.0f) / 10000.0f;
+
+  JsonObject sen = doc["sentry"].to<JsonObject>();
+  sen["enabled"] = g_puck.sentryArmed;
+  sen["passive"] = g_puck.sentryPassive;
+  sen["detections"] = g_puck.sentryTriggers;
+  sen["cooldown_s"] = g_puck.sentryCooldownS;
+  sen["sensitivity"] = g_puck.sentrySensitivity;
+  sen["zone"] = g_puck.sentryZone;
+  sen["capture_mode"] = g_puck.sentryCapMode;
+  sen["chime"] = g_puck.sentryChime;
+  sen["show_boxes"] = g_puck.sentryShowBoxes;
+  sen["faces"] = 0;
+  sen["motion_pct"] = g_puck.sentryMotionPct;
   String zRect = "[0,0,1,1]";
   if (g_puck.sentryZone == "left")        zRect = "[0,0,0.45,1]";
   else if (g_puck.sentryZone == "center") zRect = "[0.22,0.08,0.56,0.84]";
   else if (g_puck.sentryZone == "right")  zRect = "[0.55,0,0.45,1]";
-  j += "\"zone_rect\":" + zRect + ",";
-  bool showBox = g_puck.sentryArmed && g_sentryLastBoxMs > 0 && (millis() - g_sentryLastBoxMs < 2200UL);
-  j += "\"motion_boxes\":" + (showBox ? ("[" + zRect + "]") : String("[]")) + ",";
-  j += "\"face_boxes\":[],";
-  j += "\"last_trigger_ts\":" + String(g_puck.sentryEvCount > 0 ? g_puck.sentryEvTs[0] : 0) + ",";
-  j += "\"last_reason\":\"" + (g_puck.sentryEvCount > 0 ? jsonEscapeBle(g_puck.sentryEvReason[0]) : String("")) + "\",";
-  j += "\"last_photo_id\":" + (g_puck.sentryEvCount > 0 ? ("\"" + jsonEscapeBle(g_puck.sentryEvPhoto[0]) + "\"") : String("null")) + ",";
-  j += "\"events\":[";
-  for (uint8_t i = 0; i < g_puck.sentryEvCount; i++) {
-    if (i > 0) j += ",";
-    j += "{\"ts\":" + String(g_puck.sentryEvTs[i]) +
-         ",\"photo_id\":\"" + jsonEscapeBle(g_puck.sentryEvPhoto[i]) +
-         "\",\"reason\":\"" + jsonEscapeBle(g_puck.sentryEvReason[i]) +
-         "\",\"faces\":0,\"motion_pct\":" + String(g_puck.sentryEvMotion[i]) + "}";
+  sen["zone_rect"] = serialized(zRect);
+  bool showBox = g_puck.sentryArmed && g_sentryHasBox && g_sentryLastBoxMs > 0 && (millis() - g_sentryLastBoxMs < 2200UL);
+  if (showBox) {
+    char boxJson[64];
+    snprintf(boxJson, sizeof(boxJson), "[[%.3f,%.3f,%.3f,%.3f]]",
+             g_sentryBox[0], g_sentryBox[1], g_sentryBox[2], g_sentryBox[3]);
+    sen["motion_boxes"] = serialized(String(boxJson));
+  } else {
+    sen["motion_boxes"] = serialized("[]");
   }
-  j += "]},";
-  j += "\"hud\":{\"focus_peaking\":false,\"zebra\":false},";
-  j += "\"lecture\":" + buildLectureStatusJson() + ",";
-  j += "\"intercom\":" + buildIntercomStatusJson() + ",";
-  j += "\"timelapse\":{\"active\":false,\"compiling\":false,\"frames_captured\":0,\"max_frames\":600,\"elapsed_s\":0,\"interval_s\":2,\"out_fps\":12,\"last_photo_id\":null},";
-  j += "\"video\":{\"active\":false,\"compiling\":false,\"frames_captured\":0,\"fps\":0,\"elapsed_s\":0,\"bytes\":0,\"rms_pct\":0,\"peak_pct\":0,\"peak_db\":-60,\"target_fps\":15,\"last_photo_id\":null},";
-  j += "\"dark_cal\":{\"active\":false,\"width\":0,\"height\":0,\"frames\":0,\"hot_pixels\":0},";
-  j += "\"live_edit\":{\"preset\":\"pixel_hdr\",\"exposure\":0,\"contrast\":8,\"highlights\":-16,\"shadows\":16,\"warmth\":3,\"saturation\":8,\"vignette\":10,\"grain\":6,\"sharpness\":28,\"undistort\":45,\"ir_fix\":true,\"date_stamp\":false,\"frame_style\":\"none\"}";
-  j += "}";
-  return j;
+  sen["face_boxes"] = serialized("[]");
+  sen["last_trigger_ts"] = g_puck.sentryEvCount > 0 ? g_puck.sentryEvTs[0] : 0;
+  sen["last_reason"] = g_puck.sentryEvCount > 0 ? g_puck.sentryEvReason[0] : String("");
+  if (g_puck.sentryEvCount > 0) sen["last_photo_id"] = g_puck.sentryEvPhoto[0];
+  else sen["last_photo_id"] = nullptr;
+  JsonArray evArr = sen["events"].to<JsonArray>();
+  for (uint8_t i = 0; i < g_puck.sentryEvCount; i++) {
+    JsonObject e = evArr.add<JsonObject>();
+    e["ts"] = g_puck.sentryEvTs[i];
+    e["photo_id"] = g_puck.sentryEvPhoto[i];
+    e["reason"] = g_puck.sentryEvReason[i];
+    e["faces"] = 0;
+    e["motion_pct"] = g_puck.sentryEvMotion[i];
+  }
+
+  doc["hud"] = serialized("{\"focus_peaking\":false,\"zebra\":false}");
+  doc["lecture"] = serialized(buildLectureStatusJson());
+  doc["intercom"] = serialized(buildIntercomStatusJson());
+  doc["timelapse"] = serialized("{\"active\":false,\"compiling\":false,\"frames_captured\":0,\"max_frames\":600,\"elapsed_s\":0,\"interval_s\":2,\"out_fps\":12,\"last_photo_id\":null}");
+  doc["video"] = serialized("{\"active\":false,\"compiling\":false,\"frames_captured\":0,\"fps\":0,\"elapsed_s\":0,\"bytes\":0,\"rms_pct\":0,\"peak_pct\":0,\"peak_db\":-60,\"target_fps\":15,\"last_photo_id\":null}");
+  doc["dark_cal"] = serialized("{\"active\":false,\"width\":0,\"height\":0,\"frames\":0,\"hot_pixels\":0}");
+  doc["live_edit"] = serialized("{\"preset\":\"pixel_hdr\",\"exposure\":0,\"contrast\":8,\"highlights\":-16,\"shadows\":16,\"warmth\":3,\"saturation\":8,\"vignette\":10,\"grain\":6,\"sharpness\":28,\"undistort\":25,\"ir_fix\":true,\"date_stamp\":false,\"frame_style\":\"none\"}");
+
+  if (g_jsonMtx && xSemaphoreTake(g_jsonMtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+    size_t n = serializeJson(doc, s_statusBuf, sizeof(s_statusBuf));
+    String out(s_statusBuf, n);
+    xSemaphoreGive(g_jsonMtx);
+    return out;
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
 }
 
 static void sendStatusTelemetry() {
@@ -603,6 +704,7 @@ static void spkPlayerTask(void *) {
   static const int16_t zeros[128] = {0};
   int16_t lastSample = 0;
   bool wasPlaying = false;
+  int fadeInRemain = 0; // FW6: 20 ms (480 samples @ 24 kHz) click-free fade-in after priming
   int drySpins = 0;
   float curGain = 0.75f;
 
@@ -627,6 +729,9 @@ static void spkPlayerTask(void *) {
 
     bool canConsume = primed && (avail >= 512 || (wasPlaying && avail >= 64));
     if (canConsume) {
+      if (!wasPlaying) {
+        fadeInRemain = 480; // 20 ms ramp from 0 -> 1
+      }
       drySpins = 0;
       size_t take = min(avail & ~((size_t)1), sizeof(mono));
       uint8_t *dst = (uint8_t *)mono;
@@ -651,7 +756,12 @@ static void spkPlayerTask(void *) {
       float gStep = (nSamp > 0) ? ((targetGain - curGain) / (float)nSamp) : 0.0f;
       for (size_t i = 0; i < nSamp; i++) {
         curGain += gStep;
-        float scaled = (float)mono[i] * curGain;
+        float env = 1.0f;
+        if (fadeInRemain > 0) {
+          env = (float)(480 - fadeInRemain) / 480.0f;
+          fadeInRemain--;
+        }
+        float scaled = (float)mono[i] * curGain * env;
         // Soft-knee limiter above ±26500: ~25% fuller loudness on MAX98357A with ZERO harsh clipping!
         if (scaled > 26500.0f) scaled = 26500.0f + (scaled - 26500.0f) * 0.22f;
         else if (scaled < -26500.0f) scaled = -26500.0f + (scaled + 26500.0f) * 0.22f;
@@ -669,6 +779,8 @@ static void spkPlayerTask(void *) {
       int maxDry = g_puck.intercomActive ? 24 : 8;
       if (drySpins < maxDry) {
         drySpins++;
+        // FW6: Output pure silence on underrun — never repeat stale DMA samples!
+        i2sSpk.write((const uint8_t *)zeros, sizeof(zeros));
         vTaskDelay(pdMS_TO_TICKS(2));
         continue;
       }
@@ -1002,8 +1114,9 @@ static void applySensorSettings() {
   s->set_brightness(s, g_cam.brightness);
 }
 
-static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int flushCount = 2) {
+static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int flushCount = 2, uint32_t maxDurationMs = 3500UL) {
   if (!g_cam.ready) return nullptr;
+  uint32_t deadline = millis() + maxDurationMs;
   uint16_t wantW = expectedWidth(targetRes);
   sensor_t *s = esp_camera_sensor_get();
   if (s) {
@@ -1015,6 +1128,7 @@ static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int 
   int flushes = (targetRes == g_cam.previewRes) ? 1 : max(3, flushCount);
   uint16_t flushMs = (wantW >= 1600) ? 75 : 40;
   for (int i = 0; i < flushes; i++) {
+    if ((int32_t)(millis() - deadline) >= 0) return nullptr;
     camera_fb_t *stale = esp_camera_fb_get();
     if (stale) esp_camera_fb_return(stale);
     delay(flushMs);
@@ -1023,8 +1137,9 @@ static camera_fb_t *grabCleanFrame(framesize_t targetRes, uint8_t jpegQual, int 
   uint8_t safeQual = (wantW >= 2000) ? max((uint8_t)10, jpegQual) : (wantW >= 1600 ? max((uint8_t)8, jpegQual) : jpegQual);
   if (s) s->set_quality(s, safeQual);
 
-  // Progressive quality & resolution fallback so bright/high-detail scenes NEVER hang or corrupt capture
+  // Progressive quality & resolution fallback with strict deadline so capture NEVER hangs
   for (int attempt = 0; attempt < 6; attempt++) {
+    if ((int32_t)(millis() - deadline) >= 0) return nullptr;
     if (attempt == 1 && s) {
       s->set_quality(s, min((int)safeQual + 3, 15));
     } else if (attempt == 2 && s) {
@@ -1167,26 +1282,33 @@ static esp_err_t sendCorsJson(httpd_req_t *req, const String &json, int status =
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   if (status == 400) httpd_resp_set_status(req, "400 Bad Request");
+  else if (status == 401) httpd_resp_set_status(req, "401 Unauthorized");
+  else if (status == 403) httpd_resp_set_status(req, "403 Forbidden");
   else if (status == 404) httpd_resp_set_status(req, "404 Not Found");
+  else if (status == 413) httpd_resp_set_status(req, "413 Payload Too Large");
   else if (status == 503) httpd_resp_set_status(req, "503 Service Unavailable");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, json.c_str(), json.length());
 }
 
-static String readReqBody(httpd_req_t *req, size_t maxLen = 2048) {
-  size_t len = min((size_t)req->content_len, maxLen);
-  if (len == 0) return "";
-  String out;
-  out.reserve(len + 1);
-  char buf[256];
-  size_t rem = len;
-  while (rem > 0) {
-    int got = httpd_req_recv(req, buf, min(rem, sizeof(buf)));
-    if (got <= 0) break;
-    out.concat(buf, got);
-    rem -= (size_t)got;
+static String readReqBody(httpd_req_t *req, size_t maxLen = 2048, bool *tooLarge = nullptr) {
+  if (tooLarge) *tooLarge = false;
+  if ((size_t)req->content_len > maxLen) {
+    if (tooLarge) *tooLarge = true;
+    return "";
   }
-  return out;
+  size_t len = (size_t)req->content_len;
+  if (len == 0) return "";
+  char fixedBuf[2049];
+  size_t cap = min(len, sizeof(fixedBuf) - 1);
+  size_t gotTotal = 0;
+  while (gotTotal < cap) {
+    int got = httpd_req_recv(req, fixedBuf + gotTotal, cap - gotTotal);
+    if (got <= 0) break;
+    gotTotal += (size_t)got;
+  }
+  fixedBuf[gotTotal] = '\0';
+  return String(fixedBuf, gotTotal);
 }
 
 static esp_err_t hIndex(httpd_req_t *req) {
@@ -1202,18 +1324,20 @@ static esp_err_t hLite(httpd_req_t *req) {
   return httpd_resp_send(req, PUCK_INDEX_HTML, strlen_P(PUCK_INDEX_HTML));
 }
 
-static esp_err_t hSpaJs(httpd_req_t *req) {
-  httpd_resp_set_type(req, "application/javascript; charset=utf-8");
-  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-  httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000, immutable");
-  return httpd_resp_send(req, (const char *)SPA_JS_GZ, SPA_JS_GZ_LEN);
-}
-
-static esp_err_t hSpaCss(httpd_req_t *req) {
-  httpd_resp_set_type(req, "text/css; charset=utf-8");
-  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-  httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000, immutable");
-  return httpd_resp_send(req, (const char *)SPA_CSS_GZ, SPA_CSS_GZ_LEN);
+static esp_err_t hSpaAsset(httpd_req_t *req) {
+  char uriBuf[128] = {0};
+  strncpy(uriBuf, req->uri, sizeof(uriBuf) - 1);
+  char *q = strchr(uriBuf, '?');
+  if (q) *q = '\0';
+  for (size_t i = 0; i < SPA_ASSET_COUNT; i++) {
+    if (strcmp(uriBuf, SPA_ASSET_TABLE[i].path) == 0) {
+      httpd_resp_set_type(req, SPA_ASSET_TABLE[i].mime);
+      httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+      httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000, immutable");
+      return httpd_resp_send(req, (const char *)SPA_ASSET_TABLE[i].data, SPA_ASSET_TABLE[i].len);
+    }
+  }
+  return httpd_resp_send_404(req);
 }
 
 static esp_err_t hManifest(httpd_req_t *req) {
@@ -1234,59 +1358,102 @@ static esp_err_t hStatus(httpd_req_t *req) {
   return sendCorsJson(req, buildFullStatusJson());
 }
 
+static esp_err_t hDiag(httpd_req_t *req) {
+  return sendCorsJson(req, buildDiagJson());
+}
+
 static esp_err_t hCapture(httpd_req_t *req) {
-  if (!g_cam.ready) return sendCorsJson(req, "{\"err\":\"camera_offline\"}", 503);
-  char qBuf[64] = {0};
+  if (!g_cam.ready) return sendCorsJson(req, "{\"ok\":false,\"reason\":\"camera_offline\"}", 503);
+  wakeCameraFromStandby(g_cam.sensorName, g_cam.ready);
+  char qBuf[96] = {0};
   bool saveVault = false;
+  bool quickMode = false;
   if (httpd_req_get_url_query_str(req, qBuf, sizeof(qBuf)) == ESP_OK) {
-    char val[8] = {0};
+    char val[16] = {0};
     if (httpd_query_key_value(qBuf, "save", val, sizeof(val)) == ESP_OK) {
       saveVault = (atoi(val) != 0);
     }
-  }
-  acquireCameraExclusive();
-  digitalWrite(STATUS_LED_PIN, HIGH);
-  camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 3);
-  if (!fb) {
-    restorePreviewSettings();
-    digitalWrite(STATUS_LED_PIN, LOW);
-    releaseCameraExclusive();
-    return sendCorsJson(req, "{\"err\":\"capture_failed\"}", 503);
-  }
-  // Copy 3MP JPEG into temporary PSRAM & release camera IMMEDIATELY so live viewfinder NEVER freezes during Wi-Fi transfer!
-  size_t jpgLen = fb->len;
-  uint8_t *jpgCopy = (uint8_t *)ps_malloc(jpgLen);
-  if (jpgCopy) {
-    memcpy(jpgCopy, fb->buf, jpgLen);
-    esp_camera_fb_return(fb);
-    restorePreviewSettings();
-    digitalWrite(STATUS_LED_PIN, LOW);
-    releaseCameraExclusive();
-    playShutterClick(false);
-
-    String savedName = saveVault ? savePhotoToVault(jpgCopy, jpgLen, "IMG") : String("");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Saved-File");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    if (savedName.length() > 0) httpd_resp_set_hdr(req, "X-Saved-File", savedName.c_str());
-    httpd_resp_set_type(req, "image/jpeg");
-    esp_err_t res = httpd_resp_send(req, (const char *)jpgCopy, jpgLen);
-    free(jpgCopy);
-    return res;
+    char mVal[16] = {0};
+    if (httpd_query_key_value(qBuf, "mode", mVal, sizeof(mVal)) == ESP_OK) {
+      quickMode = (strcmp(mVal, "quick") == 0);
+    }
   }
 
-  // Fallback if PSRAM copy failed
-  String savedName = saveVault ? savePhotoToVault(fb->buf, fb->len, "IMG") : String("");
+  uint32_t tStart = millis();
+
+  // FW2: Quick Shot returns the latest PSRAM producer frame immediately with ZERO resolution switch!
+  if (quickMode) {
+    uint8_t *quickBuf = (uint8_t *)ps_malloc(PROD_SLOT_CAP);
+    if (quickBuf) {
+      size_t qLen = 0;
+      bool got = copyLatestProducerFrame(quickBuf, PROD_SLOT_CAP, &qLen, nullptr, nullptr, nullptr, 0);
+      if (!got && g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(350)) == pdTRUE) {
+        camera_fb_t *fb = esp_camera_fb_get();
+        xSemaphoreGive(g_camMtx);
+        if (fb && isValidJpeg(fb) && fb->len <= PROD_SLOT_CAP) {
+          memcpy(quickBuf, fb->buf, fb->len);
+          qLen = fb->len;
+          got = true;
+        }
+        if (fb) esp_camera_fb_return(fb);
+      }
+      if (got && qLen > 1024) {
+        g_lastCaptureMs = millis() - tStart;
+        playShutterClick(false);
+        flashStatusLedNonBlocking(70);
+        String savedName = saveVault ? savePhotoToVault(quickBuf, qLen, "IMG") : String("");
+        pushSseEvent("capture", "{\"mode\":\"quick\",\"ok\":true}");
+        httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+        httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Saved-File");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        if (savedName.length() > 0) httpd_resp_set_hdr(req, "X-Saved-File", savedName.c_str());
+        httpd_resp_set_type(req, "image/jpeg");
+        esp_err_t res = httpd_resp_send(req, (const char *)quickBuf, qLen);
+        free(quickBuf);
+        return res;
+      }
+      free(quickBuf);
+    }
+  }
+
+  // Depth-1 capture gate (waits up to 2.0s for a prior capture, then returns 503 busy cleanly)
+  if (g_captureGate && xSemaphoreTake(g_captureGate, pdMS_TO_TICKS(2000)) != pdTRUE) {
+    g_captureFailures++;
+    return sendCorsJson(req, "{\"ok\":false,\"reason\":\"busy\"}", 503);
+  }
+
+  uint8_t *jpgCopy = nullptr;
+  size_t jpgLen = 0;
+  {
+    CamExclusiveGuard guard(true, true);
+    camera_fb_t *fb = grabCleanFrame(g_cam.heroRes, g_cam.heroQuality, 3, 3500UL);
+    if (fb) {
+      jpgLen = fb->len;
+      jpgCopy = (uint8_t *)ps_malloc(jpgLen);
+      if (jpgCopy) memcpy(jpgCopy, fb->buf, jpgLen);
+      esp_camera_fb_return(fb);
+    }
+    // Scope guard destructor immediately restores preview settings, clears LED, and releases camera!
+  }
+  if (g_captureGate) xSemaphoreGive(g_captureGate);
+
+  if (!jpgCopy || jpgLen == 0) {
+    if (jpgCopy) free(jpgCopy);
+    g_captureFailures++;
+    return sendCorsJson(req, "{\"ok\":false,\"reason\":\"busy\"}", 503);
+  }
+
+  g_lastCaptureMs = millis() - tStart;
+  playShutterClick(false);
+  String savedName = saveVault ? savePhotoToVault(jpgCopy, jpgLen, "IMG") : String("");
+  pushSseEvent("capture", "{\"mode\":\"hero\",\"ok\":true}");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Saved-File");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   if (savedName.length() > 0) httpd_resp_set_hdr(req, "X-Saved-File", savedName.c_str());
   httpd_resp_set_type(req, "image/jpeg");
-  esp_err_t res = httpd_resp_send(req, (const char *)fb->buf, fb->len);
-  esp_camera_fb_return(fb);
-  restorePreviewSettings();
-  digitalWrite(STATUS_LED_PIN, LOW);
-  releaseCameraExclusive();
+  esp_err_t res = httpd_resp_send(req, (const char *)jpgCopy, jpgLen);
+  free(jpgCopy);
   return res;
 }
 
@@ -1418,7 +1585,63 @@ static esp_err_t hWifiScan(httpd_req_t *req) {
   return sendCorsJson(req, out);
 }
 
+// FW9: Optional X-Charm-Token enforcement on mutating endpoints
+static bool checkMutatingAuth(httpd_req_t *req) {
+  if (!g_puck.apiTokenEnforced || g_puck.apiToken.length() == 0) return true;
+  char tokBuf[48] = {0};
+  if (httpd_req_get_hdr_value_str(req, "X-Charm-Token", tokBuf, sizeof(tokBuf)) == ESP_OK) {
+    if (g_puck.apiToken.equals(tokBuf)) return true;
+  }
+  return false;
+}
+
+static esp_err_t hMqttConfig(httpd_req_t *req) {
+  if (req->method == HTTP_GET) {
+    JsonDocument doc;
+    doc["enabled"] = g_puck.mqttEnabled;
+    doc["host"] = g_puck.mqttHost;
+    doc["port"] = g_puck.mqttPort;
+    doc["user"] = g_puck.mqttUser;
+    doc["connected"] = g_mqttConnected;
+    String out;
+    serializeJson(doc, out);
+    return sendCorsJson(req, out);
+  }
+  if (!checkMutatingAuth(req)) return sendCorsJson(req, "{\"ok\":false,\"err\":\"unauthorized\"}", 401);
+  String body = readReqBody(req);
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok) return sendCorsJson(req, "{\"ok\":false,\"err\":\"bad_json\"}", 400);
+  bool en = doc["enabled"].is<bool>() ? doc["enabled"].as<bool>() : g_puck.mqttEnabled;
+  String host = doc["host"].is<const char *>() ? String(doc["host"].as<const char *>()) : g_puck.mqttHost;
+  uint16_t port = doc["port"].is<int>() ? (uint16_t)constrain(doc["port"].as<int>(), 1, 65535) : g_puck.mqttPort;
+  String user = doc["user"].is<const char *>() ? String(doc["user"].as<const char *>()) : g_puck.mqttUser;
+  String pass = doc["pass"].is<const char *>() ? String(doc["pass"].as<const char *>()) : g_puck.mqttPass;
+  host.trim();
+  savePuckMqttPrefs(en, host, port, user, pass);
+  mqttDisconnectClean();
+  g_mqttLastConnTryMs = 0;
+  return sendCorsJson(req, "{\"ok\":true,\"enabled\":" + String(en ? "true" : "false") + "}");
+}
+
+static esp_err_t hWifiApConfig(httpd_req_t *req) {
+  if (!checkMutatingAuth(req)) return sendCorsJson(req, "{\"ok\":false,\"err\":\"unauthorized\"}", 401);
+  String body = readReqBody(req);
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok) return sendCorsJson(req, "{\"ok\":false,\"err\":\"bad_json\"}", 400);
+  String nextSsid = doc["ap_ssid"] | "";
+  String nextPass = doc["ap_pass"] | "";
+  nextSsid.trim();
+  if (nextPass.length() > 0 && nextPass.length() < 8) {
+    return sendCorsJson(req, "{\"ok\":false,\"err\":\"password_min_8\"}", 400);
+  }
+  bool updEnf = doc["token_enforced"].is<bool>();
+  bool enfVal = updEnf ? doc["token_enforced"].as<bool>() : g_puck.apiTokenEnforced;
+  savePuckApPrefs(nextSsid, nextPass, updEnf, enfVal);
+  return sendCorsJson(req, "{\"ok\":true,\"ap_ssid\":\"" + jsonEscapeBle(g_puck.apSsid) + "\"}");
+}
+
 static esp_err_t hWifiConfig(httpd_req_t *req) {
+  if (!checkMutatingAuth(req)) return sendCorsJson(req, "{\"ok\":false,\"err\":\"unauthorized\"}", 401);
   String body = readReqBody(req);
   JsonDocument doc;
   if (deserializeJson(doc, body) != DeserializationError::Ok) return sendCorsJson(req, "{\"err\":\"bad_json\"}", 400);
@@ -1457,7 +1680,7 @@ static esp_err_t hBlePost(httpd_req_t *req) {
 }
 
 static esp_err_t hBleScan(httpd_req_t *req) {
-  return sendCorsJson(req, runPassiveBleRadarJson(2));
+  return sendCorsJson(req, getCachedBleRadarJsonAndRefresh());
 }
 
 static esp_err_t hSentryPost(httpd_req_t *req) {
@@ -1481,6 +1704,13 @@ static esp_err_t hSentryPost(httpd_req_t *req) {
   }
   if (doc["chime"].is<bool>()) g_puck.sentryChime = doc["chime"].as<bool>();
   if (doc["show_boxes"].is<bool>()) g_puck.sentryShowBoxes = doc["show_boxes"].as<bool>();
+  if (doc["mode"].is<const char *>()) {
+    String md = String(doc["mode"].as<const char *>());
+    g_puck.sentryPassive = (md == "passive");
+    if (g_puck.sentryPassive) g_sentryPendingSnap = false;
+  } else if (doc["armed"].is<bool>() || doc["enabled"].is<bool>()) {
+    g_puck.sentryPassive = false;
+  }
 
   bool nextArmed = g_puck.sentryArmed;
   if (doc["armed"].is<bool>()) nextArmed = doc["armed"].as<bool>();
@@ -1580,7 +1810,10 @@ static esp_err_t hHardwareCommand(httpd_req_t *req) {
 }
 
 static esp_err_t hAuthSession(httpd_req_t *req) {
-  return sendCorsJson(req, "{\"required\":false,\"authenticated\":true,\"token\":\"\"}");
+  String out = "{\"required\":";
+  out += g_puck.apiTokenEnforced ? "true" : "false";
+  out += ",\"authenticated\":true,\"token\":\"" + g_puck.apiToken + "\"}";
+  return sendCorsJson(req, out);
 }
 
 static String buildMusicLibraryJson() {
@@ -1763,6 +1996,7 @@ static esp_err_t hIntercomStop(httpd_req_t *req) {
 static esp_err_t hIntercomRing(httpd_req_t *req) {
   (void)readReqBody(req);
   triggerIntercomRing();
+  mqttNotifyEvent("doorbell", "ON");
   return sendCorsJson(req, "{\"intercom\":" + buildIntercomStatusJson() + "}");
 }
 
@@ -1801,12 +2035,17 @@ static esp_err_t hIntercomTx(httpd_req_t *req) {
   return sendCorsJson(req, "{\"ok\":true}");
 }
 
-// Port 81 Dedicated Non-Blocking Low-Latency MJPEG Stream Handler
-static esp_err_t hMjpegStream(httpd_req_t *req) {
-  if (!g_cam.ready) {
+// FW1: Multi-client Non-Blocking Port 81 MJPEG Streamer (up to 3 simultaneous phones/browsers!)
+static void mjpegClientTask(void *arg) {
+  httpd_req_t *req = (httpd_req_t *)arg;
+  uint8_t *scratch = (uint8_t *)ps_malloc(PROD_SLOT_CAP);
+  if (!scratch) {
     httpd_resp_send_500(req);
-    return ESP_FAIL;
+    httpd_req_async_handler_complete(req);
+    vTaskDelete(nullptr);
+    return;
   }
+
   int sockfd = httpd_req_to_sockfd(req);
   if (sockfd >= 0) {
     int one = 1;
@@ -1815,8 +2054,12 @@ static esp_err_t hMjpegStream(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
 
-  g_httpStreamActive = true;
+  g_streamViewerCount++;
+  g_httpStreamActive = (g_streamViewerCount > 0);
+  g_lastStreamClientMs = millis();
+
   char partHdr[96];
+  uint32_t lastSentSeq = 0;
   esp_err_t res = ESP_OK;
 
   while (res == ESP_OK) {
@@ -1824,38 +2067,51 @@ static esp_err_t hMjpegStream(httpd_req_t *req) {
       vTaskDelay(pdMS_TO_TICKS(25));
       continue;
     }
-    camera_fb_t *fb = nullptr;
-    if (g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(150)) == pdTRUE) {
-      if (!g_camHoldForCmd && g_cam.ready) fb = esp_camera_fb_get();
-      xSemaphoreGive(g_camMtx);
+    if (g_prodLatestSeq == lastSentSeq && g_prodEvGrp) {
+      xEventGroupWaitBits(g_prodEvGrp, PROD_FRAME_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(150));
     }
-    if (!fb) {
-      vTaskDelay(pdMS_TO_TICKS(20));
-      continue;
-    }
-    if (isValidJpeg(fb)) {
-      uint32_t now = millis();
-      uint32_t dt = now - g_lastFrameMs;
-      g_lastFrameMs = now;
-      if (dt > 0 && dt < 2000) {
-        float inst = 1000.0f / (float)dt;
-        g_cam.measuredFps = (g_cam.measuredFps <= 0.1f) ? inst : (0.85f * g_cam.measuredFps + 0.15f * inst);
-      }
-      g_cam.frameCount++;
-      if (g_puck.sentryArmed) evaluateSentryMotion(fb->len);
+    size_t frameLen = 0;
+    uint32_t seq = 0;
+    if (copyLatestProducerFrame(scratch, PROD_SLOT_CAP, &frameLen, nullptr, nullptr, &seq, lastSentSeq)) {
+      lastSentSeq = seq;
+      g_lastStreamClientMs = millis();
       int hlen = snprintf(partHdr, sizeof(partHdr),
                           "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-                          (unsigned)fb->len);
+                          (unsigned)frameLen);
       res = httpd_resp_send_chunk(req, partHdr, hlen);
-      if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+      if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char *)scratch, frameLen);
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(12));
     }
-    esp_camera_fb_return(fb);
-    uint32_t paceMs = g_puck.intercomActive ? 110 : (g_puck.radioPlaying ? 75 : 8);
-    vTaskDelay(pdMS_TO_TICKS(paceMs));
   }
 
-  g_httpStreamActive = false;
-  return res;
+  free(scratch);
+  if (g_streamViewerCount > 0) g_streamViewerCount--;
+  g_httpStreamActive = (g_streamViewerCount > 0);
+  httpd_req_async_handler_complete(req);
+  vTaskDelete(nullptr);
+}
+
+static esp_err_t hMjpegStream(httpd_req_t *req) {
+  if (!g_cam.ready) {
+    httpd_resp_send_500(req);
+    return ESP_FAIL;
+  }
+  wakeCameraFromStandby(g_cam.sensorName, g_cam.ready);
+  if (g_streamViewerCount >= MAX_MJPEG_VIEWERS) {
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return httpd_resp_send(req, "stream_full", 11);
+  }
+  httpd_req_t *asyncReq = nullptr;
+  if (httpd_req_async_handler_begin(req, &asyncReq) != ESP_OK || !asyncReq) {
+    return ESP_FAIL;
+  }
+  if (xTaskCreatePinnedToCore(mjpegClientTask, "mjpegCli", 4096, asyncReq, 3, nullptr, 0) != pdPASS) {
+    httpd_req_async_handler_complete(asyncReq);
+    return ESP_FAIL;
+  }
+  return ESP_OK;
 }
 
 static void startDualHttpServers() {
@@ -1863,22 +2119,25 @@ static void startDualHttpServers() {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.ctrl_port = 32768;
-    cfg.max_uri_handlers = 62;
+    cfg.max_open_sockets = 8;
+    cfg.max_uri_handlers = 76;
     cfg.stack_size = 10240;
     cfg.core_id = 1;
     cfg.lru_purge_enable = true;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
     if (httpd_start(&g_ctrlHttpd, &cfg) == ESP_OK) {
       const httpd_uri_t uris[] = {
         {"/",                     HTTP_GET,    hIndex,             nullptr},
         {"/lite",                 HTTP_GET,    hLite,              nullptr},
-        {SPA_JS_PATH,             HTTP_GET,    hSpaJs,             nullptr},
-        {SPA_CSS_PATH,            HTTP_GET,    hSpaCss,            nullptr},
+        {"/assets/*",             HTTP_GET,    hSpaAsset,          nullptr},
         {"/manifest.webmanifest", HTTP_GET,    hManifest,          nullptr},
         {"/manifest.json",        HTTP_GET,    hManifest,          nullptr},
         {"/icon.svg",             HTTP_GET,    hIcon,              nullptr},
         {"/api/auth/session",     HTTP_GET,    hAuthSession,       nullptr},
         {"/api/status",           HTTP_GET,    hStatus,            nullptr},
         {"/status",               HTTP_GET,    hStatus,            nullptr},
+        {"/api/diag",             HTTP_GET,    hDiag,              nullptr},
+        {"/api/events",           HTTP_GET,    hSseEvents,         nullptr},
         {"/api/capture",          HTTP_GET,    hCapture,           nullptr},
         {"/capture",              HTTP_GET,    hCapture,           nullptr},
         {"/api/camera",           HTTP_POST,   hCameraPost,        nullptr},
@@ -1918,6 +2177,10 @@ static void startDualHttpServers() {
         {"/api/speaker/seek",     HTTP_POST,   hSpeakerStatusEcho, nullptr},
         {"/api/wifi/scan",        HTTP_GET,    hWifiScan,          nullptr},
         {"/api/wifi/config",      HTTP_POST,   hWifiConfig,        nullptr},
+        {"/api/wifi/ap-config",   HTTP_POST,   hWifiApConfig,      nullptr},
+        {"/api/mqtt/config",      HTTP_GET,    hMqttConfig,        nullptr},
+        {"/api/mqtt/config",      HTTP_POST,   hMqttConfig,        nullptr},
+        {"/api/ota",              HTTP_POST,   hOtaUpload,         nullptr},
         {"/api/ble",              HTTP_POST,   hBlePost,           nullptr},
         {"/api/ble/scan",         HTTP_GET,    hBleScan,           nullptr},
         {"/api/sentry",           HTTP_POST,   hSentryPost,        nullptr},
@@ -1936,8 +2199,9 @@ static void startDualHttpServers() {
     httpd_config_t scfg = HTTPD_DEFAULT_CONFIG();
     scfg.server_port = 81;
     scfg.ctrl_port = 32769;
+    scfg.max_open_sockets = 6;
     scfg.max_uri_handlers = 4;
-    scfg.stack_size = 8192;
+    scfg.stack_size = 6144;
     scfg.core_id = 1;
     scfg.lru_purge_enable = true;
     if (httpd_start(&g_streamHttpd, &scfg) == ESP_OK) {
@@ -1954,6 +2218,27 @@ static void stopDualHttpServers() {
   if (g_ctrlHttpd)   { httpd_stop(g_ctrlHttpd);   g_ctrlHttpd = nullptr; }
 }
 
+// FW9: Choose the least-congested non-overlapping 2.4 GHz channel (1, 6, or 11)
+static uint8_t pickBestApChannel() {
+  int n = WiFi.scanNetworks(false, true, false, 120);
+  if (n <= 0) {
+    WiFi.scanDelete();
+    return 6;
+  }
+  int score[3] = {0, 0, 0}; // ch 1, 6, 11
+  for (int i = 0; i < n; i++) {
+    int ch = WiFi.channel(i);
+    int w = max(1, (int)(WiFi.RSSI(i) + 100) / 10);
+    if (ch <= 3) score[0] += w;
+    else if (ch >= 4 && ch <= 8) score[1] += w;
+    else score[2] += w;
+  }
+  WiFi.scanDelete();
+  if (score[0] <= score[1] && score[0] <= score[2]) return 1;
+  if (score[2] < score[1]) return 11;
+  return 6;
+}
+
 static void setupWifiAndServers(bool forceApOnly) {
   g_wifiEnabled = true;
   g_puck.wifiStaOk = false;
@@ -1961,14 +2246,13 @@ static void setupWifiAndServers(bool forceApOnly) {
   WiFi.persistent(false);
   WiFi.setHostname("charm");
 
-  // Always bring up rock-solid SoftAP (192.168.4.1, Ch 6) — even in STA mode via WIFI_AP_STA
-  // so "CHARM-MAGPUCK" NEVER disappears if home Wi-Fi drops or changes!
   const bool trySta = (!forceApOnly && g_puck.staSsid.length() > 0);
   WiFi.mode(trySta ? WIFI_AP_STA : WIFI_AP);
+  g_puck.apChannel = pickBestApChannel();
   IPAddress apIp(192, 168, 4, 1);
   IPAddress apMask(255, 255, 255, 0);
   WiFi.softAPConfig(apIp, apIp, apMask);
-  if (WiFi.softAP(AP_SSID, AP_PASS, 6, 0, 4)) {
+  if (WiFi.softAP(g_puck.apSsid.c_str(), g_puck.apPass.c_str(), g_puck.apChannel, 0, 4)) {
     g_puck.wifiApActive = true;
     g_puck.ipStr = WiFi.softAPIP().toString();
   }
@@ -1976,19 +2260,20 @@ static void setupWifiAndServers(bool forceApOnly) {
   if (trySta) {
     WiFi.begin(g_puck.staSsid.c_str(), g_puck.staPass.c_str());
     uint32_t t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 6000) {
+    // FW9: Wait up to 20s for home Wi-Fi STA before cleanly falling back to AP-only
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000UL) {
+      (void)esp_task_wdt_reset();
       pollSerialCommands();
-      delay(120);
+      delay(150);
     }
     if (WiFi.status() == WL_CONNECTED) {
       g_puck.wifiStaOk = true;
       g_puck.ipStr = WiFi.localIP().toString();
     } else {
-      // Drop idle STA scan cleanly so AP stays fast & rock-solid
       WiFi.disconnect(false);
       WiFi.mode(WIFI_AP);
       WiFi.softAPConfig(apIp, apIp, apMask);
-      WiFi.softAP(AP_SSID, AP_PASS, 6, 0, 4);
+      WiFi.softAP(g_puck.apSsid.c_str(), g_puck.apPass.c_str(), g_puck.apChannel, 0, 4);
       g_puck.wifiApActive = true;
       g_puck.ipStr = WiFi.softAPIP().toString();
     }
@@ -2304,74 +2589,134 @@ static void pollSerialCommands(bool deferNonAudio) {
 }
 
 // -----------------------------------------------------------------------------
-// Background USB Camera Task & Standalone On-Device Motion Sentry
+// FW1: Single Authoritative Camera Producer Task (Core 1, prio 5)
+// Feeds multi-client Port 81 PSRAM double buffer, USB Laptop queue, & Sentry!
 // -----------------------------------------------------------------------------
-static void camLiveTask(void *) {
+static void camProducerTask(void *) {
+  (void)esp_task_wdt_add(nullptr);
+  uint32_t lastGrabMs = 0;
+
   for (;;) {
-    if (!g_usbHostActive || !g_cam.ready || !g_cam.streamEnabled || g_cam.micOnlyMode || g_camHoldForCmd || !g_liveFbQueue) {
+    (void)esp_task_wdt_reset();
+
+    bool needViewers = (g_streamViewerCount > 0);
+    bool needUsb = (g_usbHostActive && g_cam.streamEnabled);
+    bool needSentry = (g_puck.sentryArmed && !g_puck.sentryDisarmedBle);
+    bool camPaused = (!g_cam.ready || g_cam.micOnlyMode || g_puck.lecRecording || g_camHoldForCmd);
+
+    if (camPaused || (!needViewers && !needUsb && !needSentry)) {
+      g_camLiveIdle = true;
+      vTaskDelay(pdMS_TO_TICKS(30));
+      continue;
+    }
+    if (g_camStandby) {
+      wakeCameraFromStandby(g_cam.sensorName, g_cam.ready);
+    }
+
+    uint32_t paceMs = 40; // 25 FPS standard live preview
+    if (g_puck.intercomActive || g_puck.radioPlaying) {
+      paceMs = 83;        // 12 FPS while audio is active (preserves Wi-Fi airtime!)
+    } else if (!needViewers && !needUsb && needSentry) {
+      paceMs = 250;       // 4 FPS duty cycle when standalone sentry-only
+    } else if (needUsb && g_cam.avStream && !needViewers) {
+      paceMs = g_spkActive ? 45 : 10;
+    }
+
+    uint32_t now = millis();
+    if (lastGrabMs > 0 && (now - lastGrabMs) < paceMs) {
+      g_camLiveIdle = true;
+      vTaskDelay(pdMS_TO_TICKS(min((uint32_t)20, paceMs - (now - lastGrabMs))));
+      continue;
+    }
+
+    g_camLiveIdle = false;
+    camera_fb_t *fb = nullptr;
+    if (g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(120)) == pdTRUE) {
+      if (!g_camHoldForCmd && g_cam.ready) fb = esp_camera_fb_get();
+      xSemaphoreGive(g_camMtx);
+    }
+    if (!fb) {
       g_camLiveIdle = true;
       vTaskDelay(pdMS_TO_TICKS(15));
       continue;
     }
-    if (uxQueueMessagesWaiting(g_liveFbQueue) > 0) {
-      g_camLiveIdle = true;
-      vTaskDelay(pdMS_TO_TICKS(4));
-      continue;
+
+    lastGrabMs = millis();
+    bool valid = isValidJpeg(fb);
+    if (valid) {
+      g_cam.badFrameStreak = 0;
+      uint32_t dt = lastGrabMs - g_lastFrameMs;
+      g_lastFrameMs = lastGrabMs;
+      if (dt > 0 && dt < 2000) {
+        float inst = 1000.0f / (float)dt;
+        g_cam.measuredFps = (g_cam.measuredFps <= 0.1f) ? inst : (0.85f * g_cam.measuredFps + 0.15f * inst);
+      }
+      g_cam.frameCount++;
+
+      // Copy into inactive PSRAM producer slot for multi-client MJPEG + Quick Shot
+      if (fb->len <= PROD_SLOT_CAP && g_prodSlotMtx &&
+          xSemaphoreTake(g_prodSlotMtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        int nextSlot = (g_prodLatestSlot == 0) ? 1 : 0;
+        if (g_prodSlots[nextSlot].buf) {
+          memcpy(g_prodSlots[nextSlot].buf, fb->buf, fb->len);
+          g_prodSlots[nextSlot].len = fb->len;
+          g_prodSlots[nextSlot].width = fb->width;
+          g_prodSlots[nextSlot].height = fb->height;
+          uint32_t nextSeq = g_prodLatestSeq + 1;
+          g_prodSlots[nextSlot].seq = nextSeq;
+          g_prodSlots[nextSlot].tsMs = lastGrabMs;
+          g_prodLatestSlot = nextSlot;
+          g_prodLatestSeq = nextSeq;
+        }
+        xSemaphoreGive(g_prodSlotMtx);
+        if (g_prodEvGrp) {
+          xEventGroupSetBits(g_prodEvGrp, PROD_FRAME_BIT);
+          xEventGroupClearBits(g_prodEvGrp, PROD_FRAME_BIT);
+        }
+      }
+
+      if (needSentry) {
+        evaluateSentryMotionGrid(fb->buf, fb->len, fb->width, fb->height, g_httpStreamActive, g_lastStreamClientMs);
+      }
+    } else {
+      g_cam.badFrameStreak++;
     }
-    g_camLiveIdle = false;
-    camera_fb_t *fb = nullptr;
-    if (g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-      if (!g_camHoldForCmd && g_cam.ready) fb = esp_camera_fb_get();
-      xSemaphoreGive(g_camMtx);
-    }
-    if (g_camHoldForCmd || !g_cam.streamEnabled || g_cam.micOnlyMode || !g_usbHostActive) {
-      if (fb) esp_camera_fb_return(fb);
-      g_camLiveIdle = true;
-      vTaskDelay(pdMS_TO_TICKS(8));
-      continue;
-    }
-    if (fb) {
+
+    // Feed Laptop USB-CDC queue if active and waiting; otherwise return fb immediately!
+    if (needUsb && valid && g_liveFbQueue && !g_camHoldForCmd && uxQueueMessagesWaiting(g_liveFbQueue) == 0) {
       if (xQueueSend(g_liveFbQueue, &fb, 0) != pdTRUE) esp_camera_fb_return(fb);
     } else {
-      vTaskDelay(pdMS_TO_TICKS(6));
+      esp_camera_fb_return(fb);
     }
     g_camLiveIdle = true;
-    vTaskDelay(pdMS_TO_TICKS(g_spkActive ? 42 : (g_cam.avStream ? 2 : 12)));
   }
 }
 
 static void pollStandaloneMotionSentry() {
-  // Handle deferred Sentry snap requested cleanly from live MJPEG stream or idle poll
+  uint32_t nowMs = millis();
+  if (g_puck.sentryPassive &&
+      (g_httpStreamActive || (g_lastStreamClientMs > 0 && (nowMs - g_lastStreamClientMs) < 10000UL))) {
+    g_sentryPendingSnap = false;
+    return;
+  }
+  // Handle deferred Sentry snap requested cleanly by camProducerTask
   if (g_sentryPendingSnap && g_cam.ready && !g_puck.lecRecording) {
     g_sentryPendingSnap = false;
     g_puck.sentryTriggers++;
     bool prevChime = g_cam.chimeEnabled;
     g_cam.chimeEnabled = g_puck.sentryChime;
-    acquireCameraExclusive();
-    performHeroCapture(0x00, true, "SENTRY");
-    releaseCameraExclusive();
+    {
+      CamExclusiveGuard guard(true, true);
+      performHeroCapture(0x00, true, "SENTRY");
+    }
     g_cam.chimeEnabled = prevChime;
     recordSentryEvent(g_puck.lastSavedPhoto, "Motion " + String(g_puck.sentryMotionPct) + "%", g_puck.sentryMotionPct);
-    return;
+    char ev[160];
+    snprintf(ev, sizeof(ev), "{\"photo_id\":\"%s\",\"motion_pct\":%u,\"triggers\":%lu}",
+             g_puck.lastSavedPhoto.c_str(), (unsigned)g_puck.sentryMotionPct, (unsigned long)g_puck.sentryTriggers);
+    pushSseEvent("sentry", ev);
+    mqttNotifyEvent("motion", "ON");
   }
-
-  if (!g_puck.sentryArmed || g_puck.sentryDisarmedBle || !g_cam.ready || g_usbHostActive || g_httpStreamActive || g_puck.lecRecording) {
-    return;
-  }
-  static uint32_t lastCheckMs = 0;
-  uint32_t now = millis();
-  if (now - lastCheckMs < 350UL) return;
-  lastCheckMs = now;
-
-  camera_fb_t *fb = nullptr;
-  if (g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
-    if (!g_camHoldForCmd) fb = esp_camera_fb_get();
-    xSemaphoreGive(g_camMtx);
-  }
-  if (!fb) return;
-  size_t len = fb->len;
-  esp_camera_fb_return(fb);
-  evaluateSentryMotion(len);
 }
 
 // -----------------------------------------------------------------------------
@@ -2388,10 +2733,9 @@ static void executeSingleTapAction() {
   }
   if (g_puck.intercomButtonMode) {
     // One-Press Telecom/Doorbell Mode: single press rings iPhone & opens live 2-way voice!
-    digitalWrite(STATUS_LED_PIN, HIGH);
+    flashStatusLedNonBlocking(80);
     triggerIntercomRing();
-    delay(80);
-    digitalWrite(STATUS_LED_PIN, LOW);
+    mqttNotifyEvent("doorbell", "ON");
     return;
   }
   if (g_puck.bleMode == BLE_MODE_HID && g_puck.bleConnected) {
@@ -2399,13 +2743,12 @@ static void executeSingleTapAction() {
     bleSendShutterClick();
   } else if (g_usbHostActive) {
     sendJsonPacket(PKT_EVENT_JSON, "{\"event\":\"btn_snap\"}");
-    acquireCameraExclusive();
+    CamExclusiveGuard guard(true, true);
     performHeroCapture(0x80, false);
-    releaseCameraExclusive();
   } else {
-    acquireCameraExclusive();
+    pushSseEvent("button", "{\"action\":\"snap\"}");
+    CamExclusiveGuard guard(true, true);
     performHeroCapture(0x00, true, "IMG");
-    releaseCameraExclusive();
   }
 }
 
@@ -2469,10 +2812,9 @@ static void pollHardwareShutterButton() {
       } else if (g_btnPendingTapMs > 0 && (now - g_btnPendingTapMs < 360UL)) {
         // Double-Tap in Camera Mode -> Ring Intercom Call immediately!
         g_btnPendingTapMs = 0;
-        digitalWrite(STATUS_LED_PIN, HIGH);
+        flashStatusLedNonBlocking(80);
         triggerIntercomRing();
-        delay(80);
-        digitalWrite(STATUS_LED_PIN, LOW);
+        mqttNotifyEvent("doorbell", "ON");
       } else {
         g_btnPendingTapMs = now;
       }
@@ -2501,6 +2843,26 @@ void setup() {
 
   loadPuckPrefs();
 
+  // FW9: Holding BOOT (GPIO 0) for 10s at power-up factory-resets Wi-Fi & auth token!
+  if (digitalRead(SHUTTER_BTN_PIN) == LOW) {
+    uint32_t holdStart = millis();
+    bool resetDone = false;
+    while (digitalRead(SHUTTER_BTN_PIN) == LOW) {
+      digitalWrite(STATUS_LED_PIN, ((millis() / 120) & 1) ? HIGH : LOW);
+      if (!resetDone && (millis() - holdStart >= 10000UL)) {
+        factoryResetPuckWifiAndAuth();
+        resetDone = true;
+        for (int b = 0; b < 4; b++) {
+          digitalWrite(STATUS_LED_PIN, HIGH); delay(90);
+          digitalWrite(STATUS_LED_PIN, LOW);  delay(90);
+        }
+        break;
+      }
+      delay(40);
+    }
+    digitalWrite(STATUS_LED_PIN, LOW);
+  }
+
   // Panic boot-loop fuse: if previous boot panicked (e.g. BLE+WiFi DRAM exhaustion),
   // auto-clear BLE mode in NVS so Wi-Fi AP & camera ALWAYS boot cleanly!
   esp_reset_reason_t rr = esp_reset_reason();
@@ -2511,14 +2873,22 @@ void setup() {
   }
 
   initPuckStorage();
+  initSseHub();
   initAudioSubsystems();
+
+  // FW5: Configure 8-second Task Watchdog (TWDT) for loop() and camProducerTask
+  esp_task_wdt_config_t twdtCfg = {};
+  twdtCfg.timeout_ms = 8000;
+  twdtCfg.idle_core_mask = 0;
+  twdtCfg.trigger_panic = true;
+  (void)esp_task_wdt_reconfigure(&twdtCfg);
+  (void)esp_task_wdt_add(nullptr);
 
   g_camMtx = xSemaphoreCreateMutex();
   g_liveFbQueue = xQueueCreate(1, sizeof(camera_fb_t *));
+  (void)initProducerBuffers();
   g_cam.ready = initCamera();
-  if (g_liveFbQueue) {
-    xTaskCreatePinnedToCore(camLiveTask, "camLive", 4096, nullptr, 1, nullptr, 0);
-  }
+  xTaskCreatePinnedToCore(camProducerTask, "camProd", 4096, nullptr, 5, nullptr, 1);
 
   // Boot directly into Standalone Phone Mode (Always-On Dual AP+STA + 17dBm + Dual-Port HTTP)
   if (g_puck.wifiBootOn) {
@@ -2538,16 +2908,35 @@ void setup() {
   }
 }
 
-// Smart Hardware Battery Manager (cuts idle Wi-Fi radio draw ~50% + auto-shuts forgotten IR LED)
-static bool g_ecoWifiSleep = false;
-static uint32_t g_lastActiveMediaMs = 0;
+// Smart Hardware Battery & Power Manager (FW10: CPU scaling 240/160 MHz + 60s Camera Standby + Wi-Fi Sleep + IR Auto-Off)
+static void handleMqttCommand(const String &leaf, const String &val) {
+  if (leaf == "sentry") {
+    bool on = (val == "ON" || val == "1" || val == "true");
+    savePuckSentryPref(on);
+    mqttPublishStateSnapshot(g_cam.irPwm);
+  } else if (leaf == "ir") {
+    bool on = (val == "ON" || val == "1" || val == "true");
+    g_cam.irPwm = on ? 255 : 0;
+    ledcWrite(IR_LED_PIN, g_cam.irPwm);
+    mqttPublishStateSnapshot(g_cam.irPwm);
+  } else if (leaf == "ir_brightness") {
+    g_cam.irPwm = (uint8_t)constrain(val.toInt(), 0, 255);
+    ledcWrite(IR_LED_PIN, g_cam.irPwm);
+    mqttPublishStateSnapshot(g_cam.irPwm);
+  } else if (leaf == "volume") {
+    savePuckVolumePref((uint8_t)constrain(val.toInt(), 0, 100));
+    g_spkApplyHwVol = true;
+    mqttPublishStateSnapshot(g_cam.irPwm);
+  }
+}
 
 static void pollHardwareBatteryManager() {
   uint32_t now = millis();
   bool busyNow = g_httpStreamActive || g_puck.radioPlaying || g_puck.intercomActive ||
-                 g_puck.lecRecording || g_usbHostActive || g_puck.sentryArmed;
+                 g_puck.lecRecording || g_usbHostActive || g_puck.sentryArmed || g_camHoldForCmd;
   if (busyNow) {
     g_lastActiveMediaMs = now;
+    ensureFullCpuClock();
     if (g_ecoWifiSleep && g_wifiEnabled) {
       WiFi.setSleep(WIFI_PS_NONE);
       g_ecoWifiSleep = false;
@@ -2556,9 +2945,20 @@ static void pollHardwareBatteryManager() {
   }
   uint32_t idleMs = now - g_lastActiveMediaMs;
   if (!g_ecoWifiSleep && g_wifiEnabled && idleMs > 12000UL) {
-    // Drop Wi-Fi radio into low-power modem sleep during idle (wakes in <100ms on any phone request)
     WiFi.setSleep(WIFI_PS_MIN_MODEM);
     g_ecoWifiSleep = true;
+  }
+  // FW10: Step CPU down to 160 MHz after 15s idle (keeps SoftAP rock-solid while reducing draw & heat)
+  if (!g_cpuScaledDown && idleMs > 15000UL) {
+    setCpuFrequencyMhz(160);
+    g_cpuScaledDown = true;
+  }
+  // FW10: Put OV3660 into hardware standby after 60s with zero viewers, no USB, and Sentry off
+  if (!g_camStandby && g_cam.ready && g_camLiveIdle && idleMs > 60000UL) {
+    if (g_camMtx && xSemaphoreTake(g_camMtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+      enterCameraStandby(g_cam.sensorName, g_cam.ready);
+      xSemaphoreGive(g_camMtx);
+    }
   }
   // Auto-shut off invisible 940 nm IR LED (~120 mA) if left on while camera is idle for >3 min
   if (g_cam.irPwm > 0 && idleMs > 180000UL) {
@@ -2568,6 +2968,10 @@ static void pollHardwareBatteryManager() {
 }
 
 void loop() {
+  (void)esp_task_wdt_reset();
+  pollStatusLedNonBlocking();
+  pollOtaHealthConfirm(g_cam.ready, g_puck.wifiApActive || g_puck.wifiStaOk);
+  pollOtaPendingReboot();
   if (g_deferredCmd.length() > 0) {
     String dc = g_deferredCmd;
     g_deferredCmd = "";
@@ -2580,6 +2984,30 @@ void loop() {
   pollStandaloneMotionSentry();
   pollWifiHealthWatchdog();
   pollHardwareBatteryManager();
+  pollPuckMqtt(g_cam.irPwm, handleMqttCommand);
+
+  // FW3: Periodic SSE speaker (1s while playing) & telemetry (30s) pushes
+  {
+    uint32_t nowSse = millis();
+    static uint32_t s_lastSpkSseMs = 0;
+    static uint32_t s_lastTelSseMs = 0;
+    if (g_puck.radioPlaying && (nowSse - s_lastSpkSseMs >= 1000UL)) {
+      s_lastSpkSseMs = nowSse;
+      float el = g_puck.radioStartMs > 0 ? ((float)(nowSse - g_puck.radioStartMs) / 1000.0f) : 0.0f;
+      char spkEv[128];
+      snprintf(spkEv, sizeof(spkEv), "{\"playing\":true,\"elapsed_s\":%.1f,\"volume\":%d}", el, (int)g_puck.spkVolume);
+      pushSseEvent("speaker", spkEv);
+    }
+    if (nowSse - s_lastTelSseMs >= 30000UL) {
+      s_lastTelSseMs = nowSse;
+      char telEv[160];
+      snprintf(telEv, sizeof(telEv), "{\"chip_temp_c\":%.1f,\"rssi\":%d,\"fps_sensor\":%.1f,\"int_free_kb\":%lu,\"uptime_s\":%lu}",
+               g_puck.chipTempC, (int)g_puck.rssiDbm, g_cam.measuredFps,
+               (unsigned long)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+               (unsigned long)(nowSse / 1000UL));
+      pushSseEvent("telemetry", telEv);
+    }
+  }
 
   uint32_t now = millis();
   if (g_usbHostActive && (now - g_lastUsbCmdMs > 30000UL) && !g_spkActive && !g_cam.micOnlyMode) {

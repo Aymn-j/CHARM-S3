@@ -6,7 +6,47 @@ on:
   workflow_dispatch:
 
 jobs:
+  build-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install arduino-cli & ESP32-S3 core
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          sudo mv bin/arduino-cli /usr/local/bin/
+          arduino-cli config init
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12 || arduino-cli core install esp32:esp32
+          arduino-cli lib install "ArduinoJson"
+
+      - name: Compile CHARM-S3 Puck Firmware (.bin for Wireless OTA)
+        id: fw
+        run: |
+          SKETCH=$(find . -maxdepth 5 -name "charm_magpuck_v2.ino" | head -n 1)
+          if [ -z "$SKETCH" ]; then
+            echo "ERROR: charm_magpuck_v2.ino not found!"
+            exit 1
+          fi
+          SKETCH_DIR=$(dirname "$SKETCH")
+          mkdir -p fw_out
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,USBMode=hwcdc,CDCOnBoot=cdc" \
+            --output-dir fw_out \
+            "$SKETCH_DIR"
+          ls -lh fw_out/charm_magpuck_v2.ino.bin
+
+      - name: Upload Puck Firmware Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CHARM-S3-Puck-Firmware-${{ github.run_number }}
+          path: fw_out/charm_magpuck_v2.ino.bin
+          retention-days: 30
+
   build-ipa:
+    needs: [ build-firmware ]
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -20,7 +60,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Locate iOS project & generate CHARM-S3.xcodeproj
+      - name: Download compiled Puck Firmware for in-app Wireless OTA
+        uses: actions/download-artifact@v4
+        with:
+          name: CHARM-S3-Puck-Firmware-${{ github.run_number }}
+          path: downloaded_fw
+
+      - name: Locate iOS project, bundle Puck Firmware & generate CHARM-S3.xcodeproj
         id: locate
         run: |
           if [ -f "project.yml" ]; then
@@ -37,6 +83,10 @@ jobs:
           fi
           echo "ios_dir=$IOS_DIR" >> "$GITHUB_OUTPUT"
           echo "Using iOS project dir: $IOS_DIR"
+          if [ -f "downloaded_fw/charm_magpuck_v2.ino.bin" ]; then
+            cp "downloaded_fw/charm_magpuck_v2.ino.bin" "$IOS_DIR/CHARMS3/Resources/charm_magpuck_v2.bin"
+            ls -lh "$IOS_DIR/CHARMS3/Resources/charm_magpuck_v2.bin"
+          fi
           cd "$IOS_DIR"
           xcodegen generate
 
@@ -71,11 +121,15 @@ jobs:
           test -d "$APP_PATH"
           test -f "$APP_PATH/WebApp/index.html"
           ls -lh "$APP_PATH/WebApp" "$APP_PATH/WebApp/assets"
-          if [ -d "$APP_PATH/Watch" ]; then
-            echo "Embedded Apple Watch app found:"
-            ls -lh "$APP_PATH/Watch"
-          else
-            echo "::warning::Embedded Watch directory not found inside CHARM-S3.app!"
+          if ! ls -d "$APP_PATH/Watch/"*.app >/dev/null 2>&1; then
+            echo "::error::Embedded Apple Watch .app bundle missing inside CHARM-S3.app/Watch!"
+            exit 1
+          fi
+          echo "Embedded Apple Watch app verified:"
+          ls -lh "$APP_PATH/Watch"
+          if [ -f "$APP_PATH/charm_magpuck_v2.bin" ]; then
+            echo "Bundled wireless OTA firmware verified:"
+            ls -lh "$APP_PATH/charm_magpuck_v2.bin"
           fi
           IPA_NAME="CHARM-S3_Attempt_${{ github.run_number }}.ipa"
           rm -rf Payload *.ipa

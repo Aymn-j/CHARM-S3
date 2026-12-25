@@ -1,33 +1,24 @@
-# CHARM-S3 Native iOS App — Build `.ipa` on GitHub & Install with Sideloadly
+# CHARM-S3 Native iOS & Apple Watch App — Build `.ipa` on GitHub & Install with Sideloadly
 
-Because Windows cannot run Xcode, this project includes a ready-made **GitHub Actions Apple Silicon (`macos-15`) workflow** that compiles an unsigned **`CHARM-S3.ipa`** for free whenever you push to GitHub.
+Because Windows cannot run Xcode, this repository includes an automated **GitHub Actions workflow** that:
+1. Compiles the latest **ESP32-S3 Puck firmware** and bundles it directly inside the iOS app for **one-tap wireless updates** (`Settings → Update Puck Wirelessly`).
+2. Compiles the unsigned **iPhone + Apple Watch `.ipa`** on Apple Silicon (`macos-26` / Xcode 26).
 
-## 5-Minute Setup (Push → Download `.ipa` → Sideloadly)
+## Quick Setup (Push → Download `.ipa` → Sideloadly)
 
-1. **Create a new GitHub repo** (e.g. `charm-s3-ios`, public or private — free GitHub accounts include macOS Actions minutes!).
-2. **Push the `ios_app` folder** (from PowerShell 5.1 on Windows):
-   ```powershell
-   Set-Location "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\ios_app"
-   git init
-   git add .
-   git commit -m "CHARM-S3 native SwiftUI iOS app v2.0"
-   git branch -M main
-   git remote add origin https://github.com/<YOUR_USERNAME>/charm-s3-ios.git
-   git push -u origin main
-   ```
-3. **Wait ~2–3 minutes** on GitHub → click the **Actions** tab → open **Build CHARM-S3 iOS IPA (Sideloadly)** → scroll to **Artifacts** → click **`CHARM-S3-iOS-IPA`** to download the zip and extract **`CHARM-S3.ipa`**.
-4. **Install on your iPhone using Sideloadly:**
-   - Plug your iPhone into Windows via USB.
-   - Open **Sideloadly**, drag **`CHARM-S3.ipa`** into the IPA box, enter your Apple ID, and click **Start**.
+1. Push changes to GitHub (`main` branch).
+2. Open the **Actions** tab → open the latest **Build CHARM-S3 iOS IPA (Sideloadly)** run → scroll to **Artifacts** → download **`CHARM-S3-Attempt-<number>`** and extract the `.ipa`.
+3. **Install on iPhone using Sideloadly:**
+   - Connect your iPhone via USB.
+   - Drag the `.ipa` into **Sideloadly**, enter your Apple ID, and click **Start**.
    - On iPhone: **Settings → General → VPN & Device Management → Trust** your Apple ID (and enable **Developer Mode** under **Privacy & Security** if prompted).
-5. **Connect to CHARM-S3:**
-   - Connect iPhone Wi-Fi to **`CHARM-MAGPUCK`** (`charm1234`) and open the **CHARM-S3** app!
-   - Tap the top-right **Control Center** icon to switch between `http://192.168.4.1`, Bonjour `http://charm.local`, or join your phone hotspot / home Wi-Fi for 24/7 Live Radio & Quran Recitations!
+4. **Connect to CHARM-S3:**
+   - Join the **`CHARM-MAGPUCK`** Wi-Fi network (default password `charm1234`) and open **CHARM-S3**.
+   - In **Settings → Home Wi-Fi & Hotspot**, you can customize the hotspot name/password or join your home Wi-Fi so the puck is reachable at `http://charm.local`.
 
-## What the Native App Gives You Over Safari
-- **Direct Save to iPhone Photos (`PHPhotoLibrary`)** for 3.15 MP snaps & edited Darkroom photos
-- **Native Hardware H.264 `.mp4` Video Recording (`AVAssetWriter`)** straight from Port 81 MJPEG into iPhone Camera Roll (0 bytes ESP32 Flash used!)
-- **Instant Metal GPU CoreImage Darkroom** (8 film looks + sliders at 60 FPS)
-- **Native ESP32 PDM Mic-Only Lecture WAV Recorder** + iPhone & ESP32 speaker playback
-- **Bonjour Auto-Discovery** for `charm.local` + Wi-Fi 2.4 GHz Survey + BLE 5.0 Shutter/Radar
-- **Quranly Companion + Calm Mushaf + 24/7 Live Radio** with background audio mode
+## Important Note About Apple Watch & Free Apple IDs (Sideloadly)
+
+- The `.ipa` built by GitHub Actions includes the full embedded **Apple Watch companion app** (`CHARMS3Watch.app`).
+- **Free Apple ID limitation:** Apple restricts **free** personal signing certificates (used by Sideloadly on Windows) from provisioning embedded **watchOS companion apps** and **VoIP/PushKit entitlements**. Because of this, Sideloadly strips or skips the Watch companion when signing with a free Apple ID, and the app won't appear in the iPhone Watch app under a free account.
+- **How to install on Apple Watch:** Sign and install with a **paid Apple Developer account** ($99/yr) via Sideloadly or Xcode on a Mac.
+- **Lock Screen Doorbell Alerts under a Free Apple ID:** Incoming CallKit doorbell ringing works while the app is active or polling in the foreground/background; remote push wake-ups while the app is fully closed require APNs/PushKit with a paid Developer account.

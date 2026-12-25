@@ -80,7 +80,8 @@ function RadioSpectrumCanvas({
       const isBuf = bufRef.current;
       if (isLive || isBuf) {
         raf = requestAnimationFrame(draw);
-        if (document.hidden || ts - lastDraw < 32) return;
+        const modalOpen = Boolean((window as unknown as { __charmNativeModalOpen?: boolean }).__charmNativeModalOpen);
+        if (document.hidden || modalOpen || ts - lastDraw < 33) return;
         lastDraw = ts;
         ph += 0.14;
       }
@@ -174,7 +175,7 @@ function RadioSpectrumCanvas({
       ctx.strokeStyle = lineG;
       ctx.lineWidth = isLive ? 1.75 : 1.0;
       ctx.shadowColor = "rgba(56, 189, 248, 0.75)";
-      ctx.shadowBlur = isLive ? 8 : 0;
+      ctx.shadowBlur = 0;
       ctx.stroke();
       ctx.restore();
 

@@ -88,10 +88,11 @@ export async function processRawFileOnDevice(
   const offG = Math.min(0.18, Math.max(0, p2g - pMin)) * 0.9;
   const offB = Math.min(0.18, Math.max(0, p2b - pMin)) * 0.9;
 
-  // 2. Output dimensions after rotate + aspect crop
+  // 2. Output dimensions after rotate + aspect crop (R14: swap aspect on 90/270 rotation)
   const rw = swap ? sh : sw;
   const rh = swap ? sw : sh;
-  const targetAr = aspectTarget(edit.aspect);
+  const baseAr = aspectTarget(edit.aspect);
+  const targetAr = swap ? 1 / baseAr : baseAr;
   let cw = rw, ch = rh, cx0 = 0, cy0 = 0;
   if (Math.abs(rw / rh - targetAr) > 0.02) {
     if (rw / rh > targetAr) {
@@ -112,7 +113,7 @@ export async function processRawFileOnDevice(
   const d = outImg.data;
 
   // Fisheye undistort coefficients matching camera_isp.py
-  const undS = Math.max(0, Math.min(1, (edit.undistort ?? 45) / 100));
+  const undS = Math.max(0, Math.min(1, (edit.undistort ?? 25) / 100));
   const thetaEdge = 0.05 + 0.95 * undS;
   const tanEdge = Math.tan(thetaEdge);
   const zoom = 1 / (1 + 0.14 * undS);
@@ -205,39 +206,69 @@ export async function processRawFileOnDevice(
       g = clamp01((g - 0.5) * conMult + 0.5);
       b = clamp01((b - 0.5) * conMult + 0.5);
 
-      if (preset !== "ir_noir" && preset !== "trix_400") {
+      if (
+        preset !== "ir_noir" &&
+        preset !== "trix_400" &&
+        preset !== "leica_mono" &&
+        preset !== "nvg_p43" &&
+        preset !== "wildlife_ir" &&
+        preset !== "flir_thermal"
+      ) {
         lum = 0.299 * r + 0.587 * g + 0.114 * b;
         r = clamp01(lum + (r - lum) * satMult + warmShift);
         g = clamp01(lum + (g - lum) * satMult);
         b = clamp01(lum + (b - lum) * satMult - warmShift);
       }
 
-      // Film presets parity
+      // Film presets parity (canonical v2 IDs + legacy aliases)
       lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (preset === "kodak_94") {
+      if (preset === "gold94" || preset === "kodak_94") {
         const shad = clamp01(1 - lum * 2.2);
         const high = clamp01((lum - 0.52) / 0.48);
         r = clamp01(r * 0.96 + 0.018 + 0.036 * high - 0.008 * shad);
         g = clamp01(g * 0.96 + 0.018 + 0.014 * high + 0.004 * shad);
         b = clamp01(b * 0.96 + 0.018 + 0.018 * shad - 0.042 * high);
-      } else if (preset === "ccd_2002") {
+      } else if (preset === "ccd2002" || preset === "ccd_2002") {
         const high = clamp01((lum - 0.54) / 0.46);
         r = clamp01(r * 0.965);
         g = clamp01(g * 1.01 + 0.01 * high);
         b = clamp01(b * 1.045 + 0.022 * high);
-      } else if (preset === "ir_noir") {
+      } else if (preset === "wildlife_ir" || preset === "ir_noir") {
         const ir = clamp01(0.66 * r + 0.25 * g + 0.09 * b);
         const irS = ir * ir * (3 - 2 * ir);
         const m = 0.58 * ir + 0.42 * irS;
         r = clamp01(m * 1.015);
         g = m;
         b = clamp01(m * 0.962);
-      } else if (preset === "polaroid_fade") {
+      } else if (preset === "nvg_p43") {
+        const m = clamp01(Math.pow(0.28 * r + 0.62 * g + 0.10 * b, 0.88));
+        r = clamp01(m * 0.14);
+        g = clamp01(m * 1.08);
+        b = clamp01(m * 0.28);
+      } else if (preset === "flir_thermal") {
+        const t = clamp01(lum);
+        if (t < 0.33) {
+          const u = t / 0.33;
+          r = clamp01(0.08 + 0.42 * u);
+          g = clamp01(0.02 + 0.06 * u);
+          b = clamp01(0.25 + 0.45 * u);
+        } else if (t < 0.66) {
+          const u = (t - 0.33) / 0.33;
+          r = clamp01(0.50 + 0.48 * u);
+          g = clamp01(0.08 + 0.42 * u);
+          b = clamp01(0.70 - 0.60 * u);
+        } else {
+          const u = (t - 0.66) / 0.34;
+          r = 1.0;
+          g = clamp01(0.50 + 0.50 * u);
+          b = clamp01(0.10 + 0.86 * u);
+        }
+      } else if (preset === "polaroid" || preset === "polaroid_fade") {
         const shad = clamp01(1 - lum * 2.0);
         r = clamp01(r * 0.94 + 0.02 + 0.022 * (1 - shad) - 0.01 * shad);
         g = clamp01(g * 0.94 + 0.02 + 0.012 * shad + 0.008 * (1 - shad));
         b = clamp01(b * 0.94 + 0.02 + 0.018 * shad - 0.026 * (1 - shad));
-      } else if (preset === "cyber_teal") {
+      } else if (preset === "cyber_neon" || preset === "cyber_teal") {
         const shad = clamp01(1 - lum * 1.9);
         const high = clamp01((lum - 0.6) / 0.4);
         r = clamp01(r + 0.045 * high - 0.052 * shad);
@@ -247,7 +278,7 @@ export async function processRawFileOnDevice(
         r = clamp01(r * 1.03 - 0.01 * (1 - lum));
         g = clamp01(g * 1.04);
         b = clamp01(b * 1.02 + 0.01 * clamp01(lum - 0.4));
-      } else if (preset === "trix_400") {
+      } else if (preset === "leica_mono" || preset === "trix_400") {
         const bw = clamp01(0.42 * r + 0.46 * g + 0.12 * b);
         const bws = bw * bw * (3 - 2 * bw);
         const m = 0.45 * bw + 0.55 * bws;

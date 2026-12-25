@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BarChart2, Columns, Download, Focus, Grid, Image as ImageIcon, Mic, Play, RotateCw, Smartphone, Trash2 } from "lucide-react";
+import { DEFAULT_EDIT } from "../App";
 import { api } from "../lib/api";
 import { isNativeIosWebView, openNativeModal, triggerHaptic } from "../lib/haptics";
 import { processRawFileOnDevice } from "../lib/phoneIsp";
@@ -95,12 +96,29 @@ export function DarkroomTab({
   }, [selectedPhoto?.id, imgVer]);
 
   // Trigger <30ms Stage B preview whenever sliders/preset/geometry deviate from saved photo edit
-  const savedEditJson = selectedPhoto ? JSON.stringify(selectedPhoto.edit) : "";
-  const curEditJson = JSON.stringify(darkEdit);
+  const canonicalEditJson = (edit?: Partial<EditParams> | null): string => {
+    const merged: Record<string, unknown> = { ...DEFAULT_EDIT, ...(edit ?? {}) };
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(merged).sort()) {
+      if (merged[k] !== undefined) sorted[k] = merged[k];
+    }
+    return JSON.stringify(sorted);
+  };
+  const savedEditJson = selectedPhoto ? canonicalEditJson(selectedPhoto.edit) : "";
+  const curEditJson = canonicalEditJson(darkEdit);
   const hasUnsavedChanges = Boolean(selectedPhoto && savedEditJson !== curEditJson);
 
   useEffect(() => {
-    if (!selectedPhoto || !hasUnsavedChanges) return;
+    if (!hasUnsavedChanges) {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+      setPreviewBlobUrl(null);
+      setPreviewLatencyMs(null);
+      return;
+    }
+    if (!selectedPhoto) return;
     const rev = ++revRef.current;
     const ctrl = new AbortController();
     const timer = window.setTimeout(async () => {
@@ -220,7 +238,7 @@ export function DarkroomTab({
             >
               <Smartphone size={13} /> {offlineBusy ? "Importing..." : "Import"}
             </button>
-            {photos.length > 0 && (
+            {photos.length > 0 && !isNativeIosWebView() && (
               <a
                 href={api.exportZipUrl()}
                 download="CHARM-S3_Gallery_Export.zip"
@@ -570,13 +588,15 @@ export function DarkroomTab({
                       >
                         <Download size={12} /> Save MP4
                       </a>
-                      <a
-                        href={api.fileUrl(selectedPhoto.id, "live_gif")}
-                        download={`${selectedPhoto.id}_loop.gif`}
-                        className="hidden md:inline-flex nova-btn nova-btn-amber h-7 px-2.5 text-[11px] rounded-full"
-                      >
-                        <Download size={12} /> GIF
-                      </a>
+                      {!isNativeIosWebView() && (
+                        <a
+                          href={api.fileUrl(selectedPhoto.id, "live_gif")}
+                          download={`${selectedPhoto.id}_loop.gif`}
+                          className="hidden md:inline-flex nova-btn nova-btn-amber h-7 px-2.5 text-[11px] rounded-full"
+                        >
+                          <Download size={12} /> GIF
+                        </a>
+                      )}
                     </>
                   )}
                 </div>

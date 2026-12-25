@@ -12,7 +12,6 @@ struct WatchToolsView: View {
     var body: some View {
         let fg: Color = client.nightVisionRed ? Color(red: 1.0, green: 0.34, blue: 0.30) : .white
 
-        ZStack {
         ScrollView {
             VStack(spacing: 8) {
                 // Big Tactile Voice Note Recorder (Supports Hands-Free Double-Tap!)
@@ -116,10 +115,14 @@ struct WatchToolsView: View {
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
+            .padding(.top, 26)
+            .padding(.bottom, 18)
             .padding(.horizontal, 6)
         }
-
-        if fillLightMode > 0 {
+        .fullScreenCover(isPresented: Binding(
+            get: { fillLightMode > 0 },
+            set: { if !$0 { fillLightMode = 0 } }
+        )) {
             ZStack {
                 (fillLightMode == 1 ? Color.white : Color(red: 1.0, green: 0.78, blue: 0.45))
                     .ignoresSafeArea()
@@ -131,7 +134,7 @@ struct WatchToolsView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.black.opacity(0.10), in: Capsule())
-                        .padding(.bottom, 8)
+                        .padding(.bottom, 16)
                 }
             }
             .onTapGesture {
@@ -139,7 +142,6 @@ struct WatchToolsView: View {
                 if fillLightMode == 1 { fillLightMode = 2 }
                 else { fillLightMode = 0 }
             }
-        }
         }
     }
 
