@@ -149,14 +149,11 @@ struct NativeQuranView: View {
         }
         .animation(.spring(duration: 0.28, bounce: 0.2), value: pane)
         .onAppear {
-            loadOfflineCatalogImmediately()
-            refreshOfflineBadges()
             loadHabits()
             reloadStations()
-            if verses.isEmpty {
-                loadSurahOffline(selectedSurah)
-            }
+            loadOfflineCatalogAsync()
         }
+        .charmToastOverlay(store.toastMessage)
         .onChange(of: selectedReciter) { _, nextRec in
             QuranOfflineVault.shared.saveLastRead(surah: selectedSurah, reciter: nextRec)
             refreshOfflineBadges()
@@ -194,8 +191,10 @@ struct NativeQuranView: View {
                         } label: {
                             Text(p.rawValue)
                                 .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .foregroundStyle(sel ? .white : .white.opacity(0.66))
-                                .padding(.horizontal, 12)
+                                .padding(.horizontal, 11)
                                 .frame(height: 36)
                                 .charmCapsuleGlass(
                                     tint: sel ? Color(red: 0.18, green: 0.72, blue: 0.58).opacity(0.36) : nil,
@@ -286,9 +285,11 @@ struct NativeQuranView: View {
                         HStack(spacing: 5) {
                             Text("Continue")
                                 .font(.caption.weight(.bold))
+                                .lineLimit(1)
                             Image(systemName: "book.fill")
                                 .font(.caption2)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .frame(height: 34)
@@ -650,7 +651,7 @@ struct NativeQuranView: View {
 
     // MARK: - Mushaf Reader (100% Offline Uthmani Script + Synced Recitation)
     private var mushafBody: some View {
-        TimelineView(.periodic(from: .now, by: 0.35)) { _ in
+        TimelineView(.animation(minimumInterval: 0.35, paused: !(store.spkPlaying && !store.spkPaused))) { _ in
             let activeKey = computeActiveVerseKey()
             let curHasAudio = offlineSurahs.contains(selectedSurah)
             let isDlCur = downloadingSurahs.contains(selectedSurah)
@@ -757,7 +758,9 @@ struct NativeQuranView: View {
                             }
                             Text(isPlayingCurrentSurah ? "Pause" : "Recite")
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .frame(height: 36)
@@ -894,22 +897,21 @@ struct NativeQuranView: View {
                             .padding(.top, 8)
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, isQuranLoadedInPlayer ? 196 : 124)
+                        .padding(.bottom, isQuranLoadedInPlayer ? 24 : 36)
+                    }
+                    .task(id: "\(selectedSurah)_\(pendingScrollVerseKey ?? "")") {
+                        if let jump = pendingScrollVerseKey, verses.contains(where: { $0.id == jump }) {
+                            pendingScrollVerseKey = nil
+                            try? await Task.sleep(nanoseconds: 60_000_000)
+                            withAnimation(.easeInOut(duration: 0.3)) {
+                                proxy.scrollTo(jump, anchor: .center)
+                            }
+                        }
                     }
                     .onChange(of: activeKey) { _, nextKey in
                         if autoFollow, let k = nextKey {
                             withAnimation(.easeInOut(duration: 0.35)) {
                                 proxy.scrollTo(k, anchor: .center)
-                            }
-                        }
-                    }
-                    .onChange(of: verses) { _, _ in
-                        if let jump = pendingScrollVerseKey {
-                            pendingScrollVerseKey = nil
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                                withAnimation(.easeInOut(duration: 0.3)) {
-                                    proxy.scrollTo(jump, anchor: .center)
-                                }
                             }
                         }
                     }
@@ -919,7 +921,7 @@ struct NativeQuranView: View {
                 if isQuranLoadedInPlayer {
                     quranMiniPlayerBar
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 92)
+                        .padding(.bottom, 10)
                 }
             }
         }
@@ -1147,21 +1149,35 @@ struct NativeQuranView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - 100% Offline Data Loading & Audio Downloads
-    private func loadOfflineCatalogImmediately() {
-        if !surahs.isEmpty { return }
-        let arr = QuranOfflineVault.shared.allChaptersJSON()
-        surahs = arr.compactMap { s in
-            guard let num = s["number"] as? Int else { return nil }
-            let rawPlace = ((s["revelation_place"] as? String) ?? "makkah").capitalized
-            return NativeSurahItem(
-                id: num,
-                nameSimple: (s["name_simple"] as? String) ?? "Surah \(num)",
-                nameArabic: (s["name_arabic"] as? String) ?? "",
-                translatedName: (s["translated_name"] as? String) ?? "",
-                versesCount: (s["verses_count"] as? Int) ?? 0,
-                revelationPlace: rawPlace
-            )
+    // MARK: - 100% Offline Data Loading & Audio Downloads (Zero Main-Thread Hitch)
+    private func loadOfflineCatalogAsync() {
+        let rec = selectedReciter
+        let curSurah = selectedSurah
+        let needSurahs = surahs.isEmpty
+        let needVerses = verses.isEmpty
+        Task.detached(priority: .userInitiated) {
+            let arr = needSurahs ? QuranOfflineVault.shared.allChaptersJSON() : []
+            let parsedSurahs: [NativeSurahItem] = arr.compactMap { s in
+                guard let num = s["number"] as? Int else { return nil }
+                let rawPlace = ((s["revelation_place"] as? String) ?? "makkah").capitalized
+                return NativeSurahItem(
+                    id: num,
+                    nameSimple: (s["name_simple"] as? String) ?? "Surah \(num)",
+                    nameArabic: (s["name_arabic"] as? String) ?? "",
+                    translatedName: (s["translated_name"] as? String) ?? "",
+                    versesCount: (s["verses_count"] as? Int) ?? 0,
+                    revelationPlace: rawPlace
+                )
+            }
+            let offSet = QuranOfflineVault.shared.offlineSurahNumbers(reciter: rec)
+            let offMb = QuranOfflineVault.shared.offlineAudioUsedMB()
+            let vRes = needVerses ? QuranOfflineVault.shared.surahVersesPayload(surah: curSurah) : nil
+            await MainActor.run {
+                if !parsedSurahs.isEmpty { self.surahs = parsedSurahs }
+                self.offlineSurahs = offSet
+                self.offlineMB = offMb
+                if let vRes { self.applySurahPayload(vRes, surahNum: curSurah) }
+            }
         }
     }
 
@@ -1175,8 +1191,17 @@ struct NativeQuranView: View {
     }
 
     private func refreshOfflineBadges() {
-        offlineSurahs = QuranOfflineVault.shared.offlineSurahNumbers(reciter: selectedReciter)
-        offlineMB = QuranOfflineVault.shared.offlineAudioUsedMB()
+        let rec = selectedReciter
+        Task.detached(priority: .utility) {
+            let offSet = QuranOfflineVault.shared.offlineSurahNumbers(reciter: rec)
+            let offMb = QuranOfflineVault.shared.offlineAudioUsedMB()
+            await MainActor.run {
+                if self.selectedReciter == rec {
+                    self.offlineSurahs = offSet
+                    self.offlineMB = offMb
+                }
+            }
+        }
     }
 
     private func openSurahForReading(_ num: Int) {
@@ -1186,8 +1211,7 @@ struct NativeQuranView: View {
         pane = .read
     }
 
-    private func loadSurahOffline(_ num: Int) {
-        let res = QuranOfflineVault.shared.surahVersesPayload(surah: num)
+    private func applySurahPayload(_ res: [String: Any], surahNum num: Int) {
         surahNameSimple = (res["name_simple"] as? String) ?? "Surah \(num)"
         surahNameArabic = (res["name_arabic"] as? String) ?? ""
         surahPlace = ((res["revelation_place"] as? String) ?? "makkah").capitalized
@@ -1203,6 +1227,11 @@ struct NativeQuranView: View {
                 )
             }
         }
+    }
+
+    private func loadSurahOffline(_ num: Int) {
+        let res = QuranOfflineVault.shared.surahVersesPayload(surah: num)
+        applySurahPayload(res, surahNum: num)
     }
 
     private func playAndOpenSurah(_ num: Int) {
@@ -1289,15 +1318,23 @@ struct NativeQuranView: View {
     }
 
     private func importOfflineSurahAudio(url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        if QuranOfflineVault.shared.importCustomSurahAudio(from: url, surah: selectedSurah, reciter: selectedReciter) != nil {
-            CharmHaptics.shared.success()
-            refreshOfflineBadges()
-            store.showToast("Imported offline audio for \(surahNameSimple)")
-        } else {
-            CharmHaptics.shared.error()
-            store.showToast("Could not import that audio file")
+        let surahNum = selectedSurah
+        let rec = selectedReciter
+        let sName = surahNameSimple
+        Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let saved = QuranOfflineVault.shared.importCustomSurahAudio(from: url, surah: surahNum, reciter: rec) != nil
+            await MainActor.run {
+                if saved {
+                    CharmHaptics.shared.success()
+                    self.refreshOfflineBadges()
+                    self.store.showToast("Imported offline audio for \(sName)")
+                } else {
+                    CharmHaptics.shared.error()
+                    self.store.showToast("Could not import that audio file")
+                }
+            }
         }
     }
 

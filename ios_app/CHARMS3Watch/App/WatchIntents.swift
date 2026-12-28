@@ -8,7 +8,7 @@ struct CharmQuickShutterIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult {
-        WatchSessionClient.shared.triggerSnap()
+        await WatchSessionClient.shared.triggerSnapAsync()
         return .result()
     }
 }
@@ -20,7 +20,7 @@ struct CharmPushToTalkIntent: AppIntent {
     static var openAppWhenRun: Bool = true
 
     func perform() async throws -> some IntentResult {
-        WatchSessionClient.shared.triggerAlarm()
+        await WatchSessionClient.shared.triggerAlarmAsync()
         return .result()
     }
 }

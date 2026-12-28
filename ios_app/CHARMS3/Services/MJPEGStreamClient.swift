@@ -3,8 +3,8 @@ import QuartzCore
 import UIKit
 
 /// High-speed native MJPEG multipart frame receiver for Port 81 (`http://192.168.4.1:81/stream`).
-/// Auto-reconnects cleanly after a brief delay if the ESP32 pauses Port 81 for a 3.15 MP snap
-/// or Wi-Fi hiccups, so the live viewfinder never gets stuck black.
+/// Uses generation-guarded reconnect timers and SOI-first framing so split TCP frames are never
+/// silently discarded and stale reconnect timers can never kill a healthy live stream.
 final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -12,6 +12,8 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
     private var buffer = Data()
     private var isRunning = false
     private var activeURL: URL?
+    private var connectGen: UInt64 = 0
+    private var reconnectWork: DispatchWorkItem?
     private var frameTimestamps: [CFTimeInterval] = []
     private var reconnectDelay: Double = 0.35
 
@@ -30,8 +32,12 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
     func start(url: URL) {
         queue.async { [weak self] in
             guard let self else { return }
+            self.reconnectWork?.cancel()
+            self.reconnectWork = nil
+            self.connectGen &+= 1
             self.activeURL = url
             self.isRunning = true
+            self.reconnectDelay = 0.35
             self.openConnection(url: url)
         }
     }
@@ -41,6 +47,9 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
             guard let self else { return }
             self.isRunning = false
             self.activeURL = nil
+            self.connectGen &+= 1
+            self.reconnectWork?.cancel()
+            self.reconnectWork = nil
             self.task?.cancel()
             self.task = nil
             self.session?.invalidateAndCancel()
@@ -51,6 +60,8 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     private func openConnection(url: URL) {
+        self.reconnectWork?.cancel()
+        self.reconnectWork = nil
         self.task?.cancel()
         self.task = nil
         self.session?.invalidateAndCancel()
@@ -74,12 +85,17 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
 
     private func scheduleReconnect() {
         guard isRunning, let url = activeURL else { return }
+        reconnectWork?.cancel()
+        let gen = connectGen
         let delay = reconnectDelay
         reconnectDelay = min(3.5, reconnectDelay * 1.45)
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.isRunning, self.activeURL == url else { return }
+        CharmDiagnostics.shared.recordMjpegReconnect()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isRunning, self.connectGen == gen, self.activeURL == url else { return }
             self.openConnection(url: url)
         }
+        reconnectWork = work
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func recordMeasuredFps() -> Double {
@@ -97,12 +113,13 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
             if let curS = self.session, let curT = self.task {
                 return curS === session && curT === dataTask
             }
-            return true
+            return false
         }()
         guard isRunning, isCurrent else { return }
         buffer.append(data)
         if buffer.count > 1_600_000 {
             buffer.removeAll(keepingCapacity: true)
+            CharmDiagnostics.shared.recordMjpegFrame(ok: false)
             return
         }
 
@@ -112,6 +129,34 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
         let eoi = Data([0xFF, 0xD9])
 
         while true {
+            // If buffer already starts at an in-flight SOI frame (header without Content-Length),
+            // extract that completed SOI..EOI frame BEFORE discarding bytes up to the next --frame boundary!
+            if buffer.count >= 4 && buffer[0] == 0xFF && buffer[1] == 0xD8 {
+                let bStart = buffer.range(of: boundary)?.lowerBound ?? buffer.count
+                if let endRange = buffer.range(of: eoi, in: 2..<bStart) {
+                    let frameEnd = endRange.upperBound
+                    let jpeg = Data(buffer[0..<frameEnd])
+                    buffer.removeSubrange(0..<frameEnd)
+                    if jpeg.count >= 512,
+                       let image = UIImage(data: jpeg),
+                       image.size.width >= 160, image.size.height >= 120 {
+                        reconnectDelay = 0.35
+                        let fps = recordMeasuredFps()
+                        CharmDiagnostics.shared.recordMjpegFrame(ok: true)
+                        onError(nil)
+                        onFrame(image, jpeg, fps)
+                    } else {
+                        CharmDiagnostics.shared.recordMjpegFrame(ok: false)
+                    }
+                    continue
+                } else if bStart == buffer.count {
+                    break // Still receiving bytes of current SOI frame
+                }
+                // Boundary arrived without EOI -> corrupt/incomplete frame, discard up to boundary
+                CharmDiagnostics.shared.recordMjpegFrame(ok: false)
+                buffer.removeSubrange(0..<bStart)
+            }
+
             // Prefer exact Content-Length framing from ESP32 multipart header so truncated/spurious FFD9 bytes NEVER cause half-black frames!
             if let bRange = buffer.range(of: boundary) {
                 if bRange.lowerBound > 0 {
@@ -153,8 +198,11 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
                        image.size.width >= 160, image.size.height >= 120 {
                         reconnectDelay = 0.35
                         let fps = recordMeasuredFps()
+                        CharmDiagnostics.shared.recordMjpegFrame(ok: true)
                         onError(nil)
                         onFrame(image, jpeg, fps)
+                    } else {
+                        CharmDiagnostics.shared.recordMjpegFrame(ok: false)
                     }
                     continue
                 }
@@ -182,8 +230,11 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
                image.size.width >= 160, image.size.height >= 120 {
                 reconnectDelay = 0.35
                 let fps = recordMeasuredFps()
+                CharmDiagnostics.shared.recordMjpegFrame(ok: true)
                 onError(nil)
                 onFrame(image, jpeg, fps)
+            } else {
+                CharmDiagnostics.shared.recordMjpegFrame(ok: false)
             }
         }
     }

@@ -12,6 +12,7 @@ struct WatchCameraView: View {
     @State private var crownIdx: Double = 0
     @State private var showLookHud: Bool = false
     @State private var lookHideWork: DispatchWorkItem?
+    @State private var countdownTask: Task<Void, Never>? = nil
     @FocusState private var crownFocused: Bool
 
     private var activeLookLabel: String {
@@ -190,6 +191,23 @@ struct WatchCameraView: View {
         )
         .onChange(of: isActivePage) { _, active in
             crownFocused = active
+            if !active {
+                countdownTask?.cancel()
+                countdownTask = nil
+                countdown = 0
+            }
+        }
+        .onChange(of: client.preset) { _, newPreset in
+            if let idx = WatchSessionClient.filmOptions.firstIndex(where: { $0.id == newPreset }),
+               Int(crownIdx.rounded()) != idx {
+                crownIdx = Double(idx)
+            }
+        }
+        .onDisappear {
+            countdownTask?.cancel()
+            countdownTask = nil
+            countdown = 0
+            lookHideWork?.cancel()
         }
         .onChange(of: crownIdx) { _, val in
             guard isActivePage else { return }
@@ -230,19 +248,23 @@ struct WatchCameraView: View {
             triggerImmediateSnap()
             return
         }
+        countdownTask?.cancel()
         countdown = 3
         WKInterfaceDevice.current().play(.click)
-        Task {
+        countdownTask = Task {
             for step in [2, 1] {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     countdown = step
                     WKInterfaceDevice.current().play(.click)
                 }
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 countdown = 0
+                countdownTask = nil
                 triggerImmediateSnap()
             }
         }

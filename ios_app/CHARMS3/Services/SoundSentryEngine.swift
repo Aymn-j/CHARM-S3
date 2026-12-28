@@ -3,8 +3,8 @@ import Foundation
 import SoundAnalysis
 
 /// On-device Apple Neural Engine Sound Sentry powered by `SoundAnalysis.framework` (`SNClassifySoundRequest`).
-/// When armed and Intercom is idle, listens to the puck's Port 82 microphone stream (`GET /mic_stream`)
-/// to detect door knocks, breaking glass, smoke/fire alarms, baby cries, and sirens with zero cloud dependency!
+/// Validates HTTP responses and uses generation-guarded exponential reconnect backoff so offline
+/// states never burn battery or rebuild CoreML analyzers in a tight loop.
 final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserving, @unchecked Sendable {
     static let shared = SoundSentryEngine()
 
@@ -15,6 +15,9 @@ final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserv
     private var session: URLSession?
     private var task: URLSessionDataTask?
     private var active: Bool = false
+    private var runGen: UInt64 = 0
+    private var reconnectDelay: Double = 2.5
+    private var reconnectWork: DispatchWorkItem?
     private var espHost: String = "http://192.168.4.1"
     private var headerRemaining: Int = 44
     private var carryByte: UInt8? = nil
@@ -23,7 +26,6 @@ final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserv
     private var cooldownS: Double = 15.0
     private var onSoundDetected: (@Sendable (String, Double) -> Void)?
 
-    // Curated high-signal sound categories -> clean plain-English alert titles
     private static let trackedLabels: [String: String] = [
         "knock": "Door Knock",
         "door": "Door Activity",
@@ -51,8 +53,16 @@ final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserv
     }
 
     func start(espHost: String, cooldownS: Double = 15.0, onDetected: @escaping @Sendable (String, Double) -> Void) {
+        startInternal(espHost: espHost, cooldownS: cooldownS, resetBackoff: true, onDetected: onDetected)
+    }
+
+    private func startInternal(
+        espHost: String,
+        cooldownS: Double,
+        resetBackoff: Bool,
+        onDetected: @escaping @Sendable (String, Double) -> Void
+    ) {
         stop()
-        // Never compete with active two-way Intercom on Port 82
         guard !IntercomAudioEngine.shared.isCallActive else { return }
 
         let norm = CharmAPIClient.normalizeBase(espHost)
@@ -78,6 +88,8 @@ final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserv
         let sess = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
 
         lock.lock()
+        self.runGen &+= 1
+        if resetBackoff { self.reconnectDelay = 2.5 }
         self.espHost = norm
         self.cooldownS = max(6.0, cooldownS)
         self.onSoundDetected = onDetected
@@ -103,18 +115,38 @@ final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserv
         lock.lock()
         let t = task
         let s = session
+        let rw = reconnectWork
         active = false
+        runGen &+= 1
+        reconnectWork = nil
         task = nil
         session = nil
         analyzer = nil
         onSoundDetected = nil
         carryByte = nil
         lock.unlock()
+        rw?.cancel()
         t?.cancel()
         s?.invalidateAndCancel()
     }
 
     // MARK: - URLSessionDataDelegate
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            completionHandler(.cancel)
+            return
+        }
+        lock.lock()
+        if self.task === dataTask { self.reconnectDelay = 2.5 }
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
         guard active, task === dataTask, let fmt = format, let an = analyzer else {
@@ -160,15 +192,28 @@ final class SoundSentryEngine: NSObject, URLSessionDataDelegate, SNResultsObserv
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         let stillActive = active && self.task === task && !IntercomAudioEngine.shared.isCallActive
+        let gen = runGen
         let host = espHost
         let cd = cooldownS
         let cb = onSoundDetected
-        lock.unlock()
-        guard stillActive, let cb else { return }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            guard let self, self.isRunning, !IntercomAudioEngine.shared.isCallActive else { return }
-            self.start(espHost: host, cooldownS: cd, onDetected: cb)
+        let delay = reconnectDelay
+        if stillActive {
+            reconnectDelay = min(30.0, reconnectDelay * 1.65)
+            reconnectWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let ok = self.active && self.runGen == gen && !IntercomAudioEngine.shared.isCallActive
+                self.lock.unlock()
+                guard ok, let cb else { return }
+                self.startInternal(espHost: host, cooldownS: cd, resetBackoff: false, onDetected: cb)
+            }
+            reconnectWork = work
+            lock.unlock()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: work)
+            return
         }
+        lock.unlock()
     }
 
     // MARK: - SNResultsObserving

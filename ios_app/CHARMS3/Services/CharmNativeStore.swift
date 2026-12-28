@@ -111,7 +111,7 @@ final class CharmNativeStore: ObservableObject {
 
     // Live Camera & Viewfinder
     @Published var liveFrame: UIImage? = nil
-    @Published var lastFrameAt: CFTimeInterval = 0
+    var lastFrameAt: CFTimeInterval = 0
     @Published var isReconnecting: Bool = false
     @Published var rawViewfinder: Bool = false
     @Published var activePreset: String = "pixel_hdr"
@@ -228,7 +228,10 @@ final class CharmNativeStore: ObservableObject {
         self.liveFrame = image
         self.lastFrameAt = CACurrentMediaTime()
         if fps > 0.1 {
-            self.measuredFps = fps
+            let roundedFps = (fps * 2.0).rounded() / 2.0
+            if abs(self.measuredFps - roundedFps) >= 0.45 {
+                self.measuredFps = roundedFps
+            }
         }
         if self.isReconnecting {
             self.isReconnecting = false
@@ -236,26 +239,32 @@ final class CharmNativeStore: ObservableObject {
     }
 
     func receiveLiveSentryBoxes(faces: [CGRect], humans: [CGRect]) {
-        self.faceBoxes = faces
-        self.humanBoxes = humans
+        if self.faceBoxes != faces { self.faceBoxes = faces }
+        if self.humanBoxes != humans { self.humanBoxes = humans }
+    }
+
+    private func setIfChanged<T: Equatable>(_ kp: ReferenceWritableKeyPath<CharmNativeStore, T>, _ next: T) {
+        if self[keyPath: kp] != next {
+            self[keyPath: kp] = next
+        }
     }
 
     func applyStatusSnapshot(_ payload: [String: Any]) {
-        connected = (payload["connected"] as? Bool) ?? false
-        demoOn = (payload["demo"] as? Bool) ?? false
-        espHost = (payload["esp_host"] as? String) ?? espHost
-        wifiSta = (payload["wifi_sta"] as? Bool) ?? false
-        ipAddress = (payload["ip"] as? String) ?? "192.168.4.1"
-        rssi = (payload["rssi"] as? Int) ?? 0
-        storageMode = (payload["storage_mode"] as? String) ?? "iphone_vault"
-        if let og = payload["outdoor_guard"] as? Bool { outdoorGuardMode = og }
-        if let cp = payload["captive_portal"] as? Bool { captivePortalOn = cp }
-        if let bm = payload["ble_mode"] as? Int { bleMode = bm }
-        if let bc = payload["ble_connected"] as? Bool { bleConnected = bc }
-        if let bo = payload["ble_owner"] as? String { bleOwner = bo }
-        if let ugc = payload["unread_guest_count"] as? Int { unreadGuestCount = ugc }
+        setIfChanged(\.connected, (payload["connected"] as? Bool) ?? false)
+        setIfChanged(\.demoOn, (payload["demo"] as? Bool) ?? false)
+        setIfChanged(\.espHost, (payload["esp_host"] as? String) ?? espHost)
+        setIfChanged(\.wifiSta, (payload["wifi_sta"] as? Bool) ?? false)
+        setIfChanged(\.ipAddress, (payload["ip"] as? String) ?? "192.168.4.1")
+        setIfChanged(\.rssi, (payload["rssi"] as? Int) ?? 0)
+        setIfChanged(\.storageMode, (payload["storage_mode"] as? String) ?? "iphone_vault")
+        if let og = payload["outdoor_guard"] as? Bool { setIfChanged(\.outdoorGuardMode, og) }
+        if let cp = payload["captive_portal"] as? Bool { setIfChanged(\.captivePortalOn, cp) }
+        if let bm = payload["ble_mode"] as? Int { setIfChanged(\.bleMode, bm) }
+        if let bc = payload["ble_connected"] as? Bool { setIfChanged(\.bleConnected, bc) }
+        if let bo = payload["ble_owner"] as? String { setIfChanged(\.bleOwner, bo) }
+        if let ugc = payload["unread_guest_count"] as? Int { setIfChanged(\.unreadGuestCount, ugc) }
         if let gArr = payload["guest_messages"] as? [[String: Any]] {
-            guestMessages = gArr.compactMap { g in
+            let mapped: [NativeGuestMessage] = gArr.compactMap { g in
                 let gid = (g["id"] as? Int) ?? 0
                 let sender = (g["sender"] as? String) ?? "Guest"
                 let text = (g["text"] as? String) ?? ""
@@ -263,106 +272,110 @@ final class CharmNativeStore: ObservableObject {
                 guard !text.isEmpty else { return nil }
                 return NativeGuestMessage(id: gid, sender: sender, text: text, ts: ts)
             }
+            setIfChanged(\.guestMessages, mapped)
         }
 
         if let fw = payload["fw"] as? String, !fw.isEmpty {
-            firmwareVersion = fw
+            setIfChanged(\.firmwareVersion, fw)
         }
         if let bp = payload["batt_pct"] as? Int {
-            batteryPct = bp
-            batteryCharging = (payload["charging"] as? Bool) ?? false
+            setIfChanged(\.batteryPct, bp)
+            setIfChanged(\.batteryCharging, (payload["charging"] as? Bool) ?? false)
         } else {
-            batteryPct = nil
+            setIfChanged(\.batteryPct, nil)
         }
 
         if let tel = payload["telemetry"] as? [String: Any] {
             if let fw = tel["fw"] as? String, !fw.isEmpty {
-                firmwareVersion = fw
+                setIfChanged(\.firmwareVersion, fw)
             }
             if let bp = tel["batt_pct"] as? Int {
-                batteryPct = bp
-                batteryCharging = (tel["charging"] as? Bool) ?? false
+                setIfChanged(\.batteryPct, bp)
+                setIfChanged(\.batteryCharging, (tel["charging"] as? Bool) ?? false)
             }
             if let f = tel["fps"] as? Double, f > 0.1 {
-                measuredFps = f
+                let roundedF = (f * 2.0).rounded() / 2.0
+                if abs(measuredFps - roundedF) >= 0.45 { measuredFps = roundedF }
             } else if !connected && !demoOn {
-                measuredFps = 0
+                setIfChanged(\.measuredFps, 0)
             }
             if !isDraggingIr, let ir = tel["ir_pwm"] as? Int {
-                irPwm = ir
+                setIfChanged(\.irPwm, ir)
             }
-            if let exp = tel["exp"] as? Int { hwExp = exp }
-            if let ch = tel["chime"] as? Bool { chimeOn = ch }
-            if let tc = tel["chip_temp_c"] as? Double { chipTempC = tc }
-            if let pf = tel["psram_free_kb"] as? Int { psramFreeKb = pf }
+            if let exp = tel["exp"] as? Int { setIfChanged(\.hwExp, exp) }
+            if let ch = tel["chime"] as? Bool { setIfChanged(\.chimeOn, ch) }
+            if let tc = tel["chip_temp_c"] as? Double { setIfChanged(\.chipTempC, tc) }
+            if let pf = tel["psram_free_kb"] as? Int { setIfChanged(\.psramFreeKb, pf) }
         }
 
         if let st = payload["storage"] as? [String: Any] {
-            capturesUsedMb = (st["captures_mb"] as? Double) ?? capturesUsedMb
-            musicUsedMb = (st["music_mb"] as? Double) ?? musicUsedMb
-            lecturesUsedMb = (st["lectures_mb"] as? Double) ?? lecturesUsedMb
+            setIfChanged(\.capturesUsedMb, (st["captures_mb"] as? Double) ?? capturesUsedMb)
+            setIfChanged(\.musicUsedMb, (st["music_mb"] as? Double) ?? musicUsedMb)
+            setIfChanged(\.lecturesUsedMb, (st["lectures_mb"] as? Double) ?? lecturesUsedMb)
         }
 
         if let le = payload["live_edit"] as? [String: Any] {
-            if let p = le["preset"] as? String, !p.isEmpty { activePreset = p }
-            if let ev = le["exposure"] as? Double {
-                liveExposure = ev
-            } else if let evI = le["exposure"] as? Int {
-                liveExposure = Double(evI)
+            if let p = le["preset"] as? String, !p.isEmpty { setIfChanged(\.activePreset, p) }
+            if let ev = (le["exposure"] as? NSNumber)?.doubleValue {
+                setIfChanged(\.liveExposure, ev)
             }
             if let z = (le["zoom"] as? NSNumber)?.doubleValue {
-                zoomFactor = max(1.0, min(4.0, z))
+                setIfChanged(\.zoomFactor, max(1.0, min(4.0, z)))
             }
             if let u = (le["undistort"] as? NSNumber)?.doubleValue {
-                undistortAmount = max(0.0, min(100.0, u))
+                setIfChanged(\.undistortAmount, max(0.0, min(100.0, u)))
             }
         }
 
         if let vid = payload["video"] as? [String: Any] {
-            isVideoRecording = (vid["active"] as? Bool) ?? false
-            if isVideoRecording {
-                recElapsedS = (vid["elapsed_s"] as? Double) ?? 0
-                recFrames = (vid["frames_captured"] as? Int) ?? 0
+            let vOn = (vid["active"] as? Bool) ?? false
+            setIfChanged(\.isVideoRecording, vOn)
+            if vOn {
+                setIfChanged(\.recElapsedS, (vid["elapsed_s"] as? Double) ?? 0)
+                setIfChanged(\.recFrames, (vid["frames_captured"] as? Int) ?? 0)
             }
         }
         if let lap = payload["timelapse"] as? [String: Any] {
-            isTimelapseActive = (lap["active"] as? Bool) ?? false
-            if isTimelapseActive {
-                recElapsedS = (lap["elapsed_s"] as? Double) ?? 0
-                recFrames = (lap["frames_captured"] as? Int) ?? 0
+            let lOn = (lap["active"] as? Bool) ?? false
+            setIfChanged(\.isTimelapseActive, lOn)
+            if lOn {
+                setIfChanged(\.recElapsedS, (lap["elapsed_s"] as? Double) ?? 0)
+                setIfChanged(\.recFrames, (lap["frames_captured"] as? Int) ?? 0)
             }
         }
         if let lec = payload["lecture"] as? [String: Any] {
-            isLectureRecording = (lec["recording"] as? Bool) ?? false
-            lectureElapsedS = (lec["elapsed_s"] as? Double) ?? 0
+            setIfChanged(\.isLectureRecording, (lec["recording"] as? Bool) ?? false)
+            setIfChanged(\.lectureElapsedS, (lec["elapsed_s"] as? Double) ?? 0)
         }
 
         if let sen = payload["sentry"] as? [String: Any] {
-            sentryEnabled = (sen["enabled"] as? Bool) ?? false
-            sentrySensitivity = (sen["sensitivity"] as? String) ?? "balanced"
-            sentryZone = (sen["zone"] as? String) ?? "full"
-            sentryCooldownS = (sen["cooldown_s"] as? Int) ?? 12
-            sentryChime = (sen["chime"] as? Bool) ?? true
-            sentryShowBoxes = (sen["show_boxes"] as? Bool) ?? true
-            sentrySoundEnabled = (sen["sound_sentry"] as? Bool) ?? false
-            puckGuardingMode = (sen["puck_guarding"] as? Bool) ?? false
-            sentryDetections = (sen["detections"] as? Int) ?? 0
-            sentryLastReason = (sen["last_reason"] as? String) ?? ""
+            setIfChanged(\.sentryEnabled, (sen["enabled"] as? Bool) ?? false)
+            setIfChanged(\.sentrySensitivity, (sen["sensitivity"] as? String) ?? "balanced")
+            setIfChanged(\.sentryZone, (sen["zone"] as? String) ?? "full")
+            setIfChanged(\.sentryCooldownS, (sen["cooldown_s"] as? Int) ?? 12)
+            setIfChanged(\.sentryChime, (sen["chime"] as? Bool) ?? true)
+            setIfChanged(\.sentryShowBoxes, (sen["show_boxes"] as? Bool) ?? true)
+            setIfChanged(\.sentrySoundEnabled, (sen["sound_sentry"] as? Bool) ?? false)
+            setIfChanged(\.puckGuardingMode, (sen["puck_guarding"] as? Bool) ?? false)
+            setIfChanged(\.sentryDetections, (sen["detections"] as? Int) ?? 0)
+            setIfChanged(\.sentryLastReason, (sen["last_reason"] as? String) ?? "")
 
             if let fArr = sen["face_boxes"] as? [[Double]] {
-                faceBoxes = fArr.compactMap { b in
+                let nextF: [CGRect] = fArr.compactMap { b in
                     guard b.count >= 4 else { return nil }
                     return CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
                 }
+                setIfChanged(\.faceBoxes, nextF)
             }
             if let hArr = sen["motion_boxes"] as? [[Double]] {
-                humanBoxes = hArr.compactMap { b in
+                let nextH: [CGRect] = hArr.compactMap { b in
                     guard b.count >= 4 else { return nil }
                     return CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
                 }
+                setIfChanged(\.humanBoxes, nextH)
             }
             if let evArr = sen["events"] as? [[String: Any]] {
-                sentryEvents = evArr.enumerated().map { idx, e in
+                let nextEv: [NativeSentryEvent] = evArr.enumerated().map { idx, e in
                     let ts = (e["ts"] as? Int) ?? 0
                     let pid = (e["photo_id"] as? String) ?? ""
                     return NativeSentryEvent(
@@ -373,16 +386,17 @@ final class CharmNativeStore: ObservableObject {
                         faces: (e["faces"] as? Int) ?? 1
                     )
                 }
+                setIfChanged(\.sentryEvents, nextEv)
             }
         }
 
         if let ic = payload["intercom"] as? [String: Any] {
-            intercomActive = (ic["active"] as? Bool) ?? false
-            intercomRinging = (ic["ringing"] as? Bool) ?? false
-            intercomTalking = (ic["talking"] as? Bool) ?? false
-            intercomRxLevel = (ic["rx_level"] as? Int) ?? 0
-            intercomTxLevel = (ic["tx_level"] as? Int) ?? 0
-            intercomButtonMode = (ic["button_mode"] as? Bool) ?? false
+            setIfChanged(\.intercomActive, (ic["active"] as? Bool) ?? false)
+            setIfChanged(\.intercomRinging, (ic["ringing"] as? Bool) ?? false)
+            setIfChanged(\.intercomTalking, (ic["talking"] as? Bool) ?? false)
+            setIfChanged(\.intercomRxLevel, (ic["rx_level"] as? Int) ?? 0)
+            setIfChanged(\.intercomTxLevel, (ic["tx_level"] as? Int) ?? 0)
+            setIfChanged(\.intercomButtonMode, (ic["button_mode"] as? Bool) ?? false)
         }
 
         if let spk = payload["speaker"] as? [String: Any] {
@@ -392,37 +406,51 @@ final class CharmNativeStore: ObservableObject {
         // Stream reconnect watchdog while connected
         if connected && !demoOn && !intercomActive && lastFrameAt > 0 {
             let age = CACurrentMediaTime() - lastFrameAt
-            isReconnecting = age > 2.6
+            setIfChanged(\.isReconnecting, age > 2.6)
         } else if !connected && !demoOn {
-            isReconnecting = false
+            setIfChanged(\.isReconnecting, false)
         }
 
-        refreshThumbFromVault()
+        // Fast lock-only ID check: only decode thumbnail JPEG off-main when photo count/latest ID actually changed!
+        let sum = PhonePhotoVault.shared.latestPhotoSummary()
+        let nextCount = sum?.count ?? 0
+        if nextCount != photosCount || (sum?.id ?? "") != lastLoadedThumbId {
+            refreshThumbFromVault()
+        }
     }
 
+    private var lastAutoAdvanceAt: CFTimeInterval = 0
+
     func applySpeakerPayload(_ spk: [String: Any]) {
+        let prevPlaying = spkPlaying
+        let prevPaused = spkPaused
+        let prevTrackId = spkTrackId
+        let prevDur = spkDurationS
         let tid = (spk["track_id"] as? String) ?? ""
         let wasSameTrack = (tid == spkTrackId && !tid.isEmpty)
         let prevEst = interpolatedPlaybackTime()
         let nextPlaying = (spk["playing"] as? Bool) ?? false
         let nextPaused = (spk["paused"] as? Bool) ?? false
-        spkPlaying = nextPlaying
-        spkPaused = nextPaused
-        spkLoaded = (spk["loaded"] as? Bool) ?? false
-        spkTrackId = tid
-        spkTitle = (spk["title"] as? String) ?? ""
-        spkArtist = (spk["artist"] as? String) ?? ""
+        let nextLoaded = (spk["loaded"] as? Bool) ?? false
+        let isRadioNow = (spk["is_radio"] as? Bool) ?? false
+        setIfChanged(\.spkPlaying, nextPlaying)
+        setIfChanged(\.spkPaused, nextPaused)
+        setIfChanged(\.spkLoaded, nextLoaded)
+        setIfChanged(\.spkTrackId, tid)
+        setIfChanged(\.spkTitle, (spk["title"] as? String) ?? "")
+        setIfChanged(\.spkArtist, (spk["artist"] as? String) ?? "")
         let rawDur = (spk["duration_s"] as? Double) ?? 0.0
-        if rawDur > 0.2 {
-            spkDurationS = rawDur
+        if isRadioNow {
+            setIfChanged(\.spkDurationS, 0.0)
+        } else if rawDur > 0.2 {
+            setIfChanged(\.spkDurationS, rawDur)
         } else if !tid.isEmpty, let tr = tracks.first(where: { $0.id == tid }), tr.durationS > 0.2 {
-            spkDurationS = tr.durationS
-        } else if !spkLoaded {
-            spkDurationS = 0.0
+            setIfChanged(\.spkDurationS, tr.durationS)
+        } else if !nextLoaded || !wasSameTrack {
+            setIfChanged(\.spkDurationS, 0.0)
         }
         if CACurrentMediaTime() >= seekHoldUntil {
             let incomingEl = (spk["elapsed_s"] as? Double) ?? 0.0
-            // Smooth monotonic clock: never jitter backwards (e.g. 1:23 -> 1:22) on slight network poll lag while playing!
             let isMinorBackwardJitter = wasSameTrack && nextPlaying && !nextPaused && incomingEl < prevEst && (prevEst - incomingEl) < 2.2
             let isMinorForwardJitter = wasSameTrack && nextPlaying && !nextPaused && incomingEl >= prevEst && (incomingEl - prevEst) < 1.0
             if !isMinorBackwardJitter && !isMinorForwardJitter {
@@ -431,12 +459,12 @@ final class CharmNativeStore: ObservableObject {
             }
         }
         if !isDraggingVolume, let v = spk["volume"] as? Int {
-            spkVolume = v
+            setIfChanged(\.spkVolume, v)
         }
         if let target = spk["output_target"] as? String, !target.isEmpty {
-            spkOutputTarget = target
+            setIfChanged(\.spkOutputTarget, target)
         }
-        if let bars = spk["bars"] as? [Int], bars.count == 16 {
+        if let bars = spk["bars"] as? [Int], bars.count == 16, bars != spkBars {
             spkBars = bars
         }
 
@@ -448,6 +476,21 @@ final class CharmNativeStore: ObservableObject {
         }
         if !tid.isEmpty && tid != lastLoadedLyricsId {
             Task { await self.loadLyrics(for: tid) }
+        }
+
+        // Handle natural end-of-track Repeat One / Repeat All cleanly
+        let now = CACurrentMediaTime()
+        if prevPlaying && !prevPaused && !nextPlaying && !nextPaused
+            && !isRadioNow && !prevTrackId.isEmpty && prevDur > 3.0
+            && prevEst >= prevDur - 1.8 && (now - lastAutoAdvanceAt) > 3.0 {
+            if repeatMode == 2 {
+                lastAutoAdvanceAt = now
+                let replayId = prevTrackId
+                Task { await self.playTrack(replayId) }
+            } else if repeatMode == 1 {
+                lastAutoAdvanceAt = now
+                Task { await self.stepTrack(delta: 1) }
+            }
         }
     }
 
@@ -463,24 +506,28 @@ final class CharmNativeStore: ObservableObject {
     }
 
     func refreshThumbFromVault() {
-        let info = PhonePhotoVault.shared.latestThumbInfo()
-        let count = info?.count ?? PhonePhotoVault.shared.listPhotos().count
-        if count != photosCount {
-            photosCount = count
-            onPhotosCountChanged?(count)
-        }
-        if let info {
-            if info.id != lastLoadedThumbId || latestThumbImage == nil {
-                lastLoadedThumbId = info.id
-                latestThumbId = info.id
-                latestThumbImage = info.image
-                latestThumbIsVideo = info.isVideo
+        Task.detached(priority: .utility) {
+            let info = PhonePhotoVault.shared.latestThumbInfo()
+            let count = info?.count ?? PhonePhotoVault.shared.listPhotos().count
+            await MainActor.run {
+                if count != self.photosCount {
+                    self.photosCount = count
+                    self.onPhotosCountChanged?(count)
+                }
+                if let info {
+                    if info.id != self.lastLoadedThumbId || self.latestThumbImage == nil {
+                        self.lastLoadedThumbId = info.id
+                        self.latestThumbId = info.id
+                        self.latestThumbImage = info.image
+                        self.latestThumbIsVideo = info.isVideo
+                    }
+                } else {
+                    self.lastLoadedThumbId = ""
+                    self.latestThumbId = nil
+                    self.latestThumbImage = nil
+                    self.latestThumbIsVideo = false
+                }
             }
-        } else {
-            lastLoadedThumbId = ""
-            latestThumbId = nil
-            latestThumbImage = nil
-            latestThumbIsVideo = false
         }
     }
 
@@ -890,32 +937,38 @@ final class CharmNativeStore: ObservableObject {
         }
     }
 
+    private var outputSwitchSeq: UInt64 = 0
+
     func setOutputTarget(_ target: String) async {
         if target == "esp" && outdoorGuardMode {
             spkOutputTarget = "iphone"
             showToast("Outdoor Guard Mode keeps audio on iPhone & Bluetooth speakers")
             return
         }
+        outputSwitchSeq &+= 1
+        let mySeq = outputSwitchSeq
         let wasPlaying = spkPlaying && !spkPaused
         let curId = spkTrackId
         let resumePos = interpolatedPlaybackTime()
         spkOutputTarget = target
         let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/output", body: ["target": target])
+        guard outputSwitchSeq == mySeq else { return }
         if let detail = res["detail"] as? String, !detail.isEmpty {
             showToast(detail)
         }
         if let spk = res["speaker"] as? [String: Any] {
             applySpeakerPayload(spk)
         }
-        spkOutputTarget = target
+        guard outputSwitchSeq == mySeq else { return }
         if wasPlaying && !curId.isEmpty {
             if curId.hasPrefix("q_") {
                 let parts = curId.split(separator: "_").map(String.init)
                 if parts.count >= 3, let sNum = Int(parts[1]) {
                     let qRes = await CharmStudioRouter.shared.invokeNativeAPI(
                         path: "/api/quran/import",
-                        body: ["surah": sNum, "reciter": parts[2], "target": target, "seek": resumePos]
+                        body: ["surah": sNum, "reciter": parts[2], "target": spkOutputTarget, "seek": resumePos]
                     )
+                    guard outputSwitchSeq == mySeq else { return }
                     if let spk = qRes["speaker"] as? [String: Any] {
                         applySpeakerPayload(spk)
                     }
@@ -929,12 +982,13 @@ final class CharmNativeStore: ObservableObject {
     func setOutdoorGuardMode(_ on: Bool) {
         outdoorGuardMode = on
         UserDefaults.standard.set(on, forKey: "charm_outdoor_guard")
-        if on && spkOutputTarget == "esp" {
-            Task { await setOutputTarget("iphone") }
-        }
         Task {
             _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/outdoor-guard", body: ["enabled": on])
-            await refreshStatusNow()
+            if on && spkOutputTarget == "esp" {
+                await setOutputTarget("iphone")
+            } else {
+                await refreshStatusNow()
+            }
         }
     }
 
@@ -954,10 +1008,11 @@ final class CharmNativeStore: ObservableObject {
         }
     }
 
-    func updatePortalConfig(enabled: Bool, ownerPin: String) async -> Bool {
+    func updatePortalConfig(enabled: Bool, ownerPin: String, clearTrusted: Bool = false) async -> Bool {
         captivePortalOn = enabled
         var body: [String: Any] = ["captive_portal": enabled]
         if ownerPin.count >= 4 { body["owner_pin"] = ownerPin }
+        if clearTrusted { body["clear_trusted"] = true }
         let res = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/portal/config", body: body)
         await refreshStatusNow()
         return (res["ok"] as? Bool) == true

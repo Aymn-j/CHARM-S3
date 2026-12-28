@@ -3,8 +3,7 @@ import Foundation
 
 /// 100% Offline Quran Vault for CHARM-S3.
 /// Bundles all 114 Surahs (all 6,236 verified Uthmani Arabic ayahs + Sahih International English translations)
-/// directly inside the app bundle, plus pre-bundled starter recitations and a persistent on-device
-/// offline audio cache so reading and reciting work seamlessly in Airplane Mode or on CHARM Wi-Fi.
+/// plus 11 pre-bundled Mishary Alafasy recitations and an atomic, corruption-proof offline audio cache.
 final class QuranOfflineVault: @unchecked Sendable {
     static let shared = QuranOfflineVault()
 
@@ -13,6 +12,7 @@ final class QuranOfflineVault: @unchecked Sendable {
     private var loadedBundle = false
     private var chaptersCache: [[String: Any]] = []
     private var versesMapCache: [String: [[Any]]] = [:]
+    private var inFlightDownloads: [String: Task<URL?, Never>] = [:]
 
     private let lastSurahKey = "charm_quran_last_surah"
     private let lastReciterKey = "charm_quran_last_reciter"
@@ -27,6 +27,42 @@ final class QuranOfflineVault: @unchecked Sendable {
         let root = docs.appendingPathComponent("CharmStudio", isDirectory: true)
         audioDir = root.appendingPathComponent("quran_audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
+    }
+
+    private func sanitizedReciterId(_ raw: String) -> String {
+        let cleaned = raw.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "_" }
+        return cleaned.isEmpty ? "alafasy" : cleaned
+    }
+
+    /// Strict header + AVAudioFile validation so captive-portal HTML error pages can NEVER poison the offline cache!
+    func isValidAudioFile(at url: URL) -> Bool {
+        guard let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
+              sz > 4096 else {
+            return false
+        }
+        guard let fh = try? FileHandle(forReadingFrom: url),
+              let hdr = try? fh.read(upToCount: 16) else {
+            return false
+        }
+        try? fh.close()
+        if hdr.count >= 4 {
+            // Reject HTML / XML / JSON captive portal responses immediately
+            if let prefix = String(data: hdr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               prefix.hasPrefix("<") || prefix.hasPrefix("{") || prefix.hasPrefix("http") {
+                return false
+            }
+            let isId3 = hdr[0] == 0x49 && hdr[1] == 0x44 && hdr[2] == 0x33
+            let isMpegSync = hdr[0] == 0xFF && (hdr[1] & 0xE0) == 0xE0
+            let isRiff = hdr[0] == 0x52 && hdr[1] == 0x49 && hdr[2] == 0x46 && hdr[3] == 0x46
+            let isMp4 = hdr.count >= 8 && hdr[4] == 0x66 && hdr[5] == 0x74 && hdr[6] == 0x79 && hdr[7] == 0x70
+            if isId3 || isMpegSync || isRiff || isMp4 {
+                return true
+            }
+        }
+        if let af = try? AVAudioFile(forReading: url), af.length > 0 {
+            return true
+        }
+        return false
     }
 
     // MARK: - Bundled 114-Surah Uthmani Text & Translation (Zero Internet)
@@ -123,10 +159,43 @@ final class QuranOfflineVault: @unchecked Sendable {
         ]
     }
 
+    /// Scans all 114 bundled Surahs + bundled/downloaded audio files and auto-removes any corrupt downloads.
+    func verifyOfflineIntegrity() -> (surahs: Int, verses: Int, validAudioCount: Int, corruptAudioRemoved: Int) {
+        lock.lock()
+        ensureLoadedLocked()
+        let chCount = chaptersCache.count
+        let vCount = versesMapCache.values.reduce(0) { $0 + $1.count }
+        lock.unlock()
+
+        var validAudio = 0
+        var corruptRemoved = 0
+        for s in Self.bundledStarterSurahs {
+            if let u = bundledAudioURL(surah: s, reciter: "alafasy"), isValidAudioFile(at: u) {
+                validAudio += 1
+            }
+        }
+        if let files = try? FileManager.default.contentsOfDirectory(at: audioDir, includingPropertiesForKeys: nil) {
+            for f in files {
+                if f.lastPathComponent.contains(".tmp.") {
+                    try? FileManager.default.removeItem(at: f)
+                    continue
+                }
+                if isValidAudioFile(at: f) {
+                    validAudio += 1
+                } else {
+                    try? FileManager.default.removeItem(at: f)
+                    corruptRemoved += 1
+                }
+            }
+        }
+        return (chCount, vCount, validAudio, corruptRemoved)
+    }
+
     // MARK: - Offline Audio Resolution (Downloaded Cache + Bundled Starter Pack)
 
     func bundledAudioURL(surah: Int, reciter: String) -> URL? {
-        let stem = String(format: "%@_%03d", reciter, surah)
+        let rec = sanitizedReciterId(reciter)
+        let stem = String(format: "%@_%03d", rec, surah)
         let fname = "\(stem).mp3"
         if let folderURL = Bundle.main.resourceURL?.appendingPathComponent("QuranAudio", isDirectory: true).appendingPathComponent(fname),
            FileManager.default.fileExists(atPath: folderURL.path) {
@@ -142,19 +211,21 @@ final class QuranOfflineVault: @unchecked Sendable {
     }
 
     func downloadedAudioURL(surah: Int, reciter: String) -> URL? {
-        let stem = String(format: "%@_%03d", reciter, surah)
+        let rec = sanitizedReciterId(reciter)
+        let stem = String(format: "%@_%03d", rec, surah)
         for ext in ["mp3", "m4a", "wav"] {
             let u = audioDir.appendingPathComponent("\(stem).\(ext)")
-            if FileManager.default.fileExists(atPath: u.path),
-               let sz = (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.intValue,
-               sz > 4096 {
-                return u
+            if FileManager.default.fileExists(atPath: u.path) {
+                if isValidAudioFile(at: u) {
+                    return u
+                } else {
+                    try? FileManager.default.removeItem(at: u)
+                }
             }
         }
         return nil
     }
 
-    /// Returns a local offline audio URL for the exact requested reciter (downloaded first, then bundled).
     func exactLocalAudioURL(surah: Int, reciter: String) -> URL? {
         if let dl = downloadedAudioURL(surah: surah, reciter: reciter) {
             return dl
@@ -162,7 +233,6 @@ final class QuranOfflineVault: @unchecked Sendable {
         return bundledAudioURL(surah: surah, reciter: reciter)
     }
 
-    /// Fallback when offline and the selected reciter isn't cached yet: returns any saved offline reciter for this Surah.
     func fallbackAnyLocalAudioURL(surah: Int) -> (url: URL, reciter: QuranReciterOption)? {
         for rec in QuranReciterOption.all {
             if let u = exactLocalAudioURL(surah: surah, reciter: rec.id) {
@@ -185,15 +255,16 @@ final class QuranOfflineVault: @unchecked Sendable {
     }
 
     func offlineSurahNumbers(reciter: String) -> Set<Int> {
+        let rec = sanitizedReciterId(reciter)
         var set = Set<Int>()
         for s in Self.bundledStarterSurahs {
-            if bundledAudioURL(surah: s, reciter: reciter) != nil {
+            if bundledAudioURL(surah: s, reciter: rec) != nil {
                 set.insert(s)
             }
         }
         if let files = try? FileManager.default.contentsOfDirectory(at: audioDir, includingPropertiesForKeys: [.fileSizeKey]) {
-            let prefix = "\(reciter)_"
-            for f in files {
+            let prefix = "\(rec)_"
+            for f in files where !f.lastPathComponent.contains(".tmp.") {
                 let name = f.deletingPathExtension().lastPathComponent
                 guard name.hasPrefix(prefix) else { continue }
                 if let sz = try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize, sz > 4096,
@@ -210,6 +281,7 @@ final class QuranOfflineVault: @unchecked Sendable {
             return 0
         }
         return files.filter { f in
+            !f.lastPathComponent.contains(".tmp.") &&
             ((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 4096
         }.count
     }
@@ -219,7 +291,7 @@ final class QuranOfflineVault: @unchecked Sendable {
             return 0
         }
         var sum: Int64 = 0
-        for f in files {
+        for f in files where !f.lastPathComponent.contains(".tmp.") {
             if let sz = try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                 sum += Int64(sz)
             }
@@ -240,14 +312,36 @@ final class QuranOfflineVault: @unchecked Sendable {
         return 0.0
     }
 
-    // MARK: - Download, Import & Manage Offline Audio
+    // MARK: - Coalesced, Validated, Atomic Download & Custom Import
 
     func downloadSurahAudio(surah: Int, reciter: QuranReciterOption) async -> URL? {
         let clamped = max(1, min(114, surah))
-        if let existing = exactLocalAudioURL(surah: clamped, reciter: reciter.id) {
+        let recId = sanitizedReciterId(reciter.id)
+        if let existing = exactLocalAudioURL(surah: clamped, reciter: recId) {
             return existing
         }
 
+        let key = "\(recId)_\(clamped)"
+        lock.lock()
+        if let existingTask = inFlightDownloads[key] {
+            lock.unlock()
+            return await existingTask.value
+        }
+        let task = Task<URL?, Never> { [weak self] in
+            guard let self else { return nil }
+            defer {
+                self.lock.lock()
+                self.inFlightDownloads.removeValue(forKey: key)
+                self.lock.unlock()
+            }
+            return await self.performValidatedDownload(surah: clamped, reciter: reciter, recId: recId)
+        }
+        inFlightDownloads[key] = task
+        lock.unlock()
+        return await task.value
+    }
+
+    private func performValidatedDownload(surah: Int, reciter: QuranReciterOption, recId: String) async -> URL? {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 14
         cfg.timeoutIntervalForResource = 120
@@ -256,28 +350,39 @@ final class QuranOfflineVault: @unchecked Sendable {
         let session = URLSession(configuration: cfg)
         defer { session.invalidateAndCancel() }
 
-        let dstURL = audioDir.appendingPathComponent(String(format: "%@_%03d.mp3", reciter.id, clamped))
-        let tmpURL = audioDir.appendingPathComponent(String(format: "%@_%03d.tmp.%@.mp3", reciter.id, clamped, UUID().uuidString))
+        let dstURL = audioDir.appendingPathComponent(String(format: "%@_%03d.mp3", recId, surah))
 
-        for urlStr in reciter.mp3URLs(surah: clamped) {
+        for urlStr in reciter.mp3URLs(surah: surah) {
             guard let url = URL(string: urlStr) else { continue }
             var req = URLRequest(url: url, timeoutInterval: 15)
             req.setValue("CHARM-S3/2.0", forHTTPHeaderField: "User-Agent")
+            let tmpURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(String(format: "quran_dl_%@_%03d_%@.mp3", recId, surah, UUID().uuidString))
             do {
                 let (dlTmp, resp) = try await session.download(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                defer {
                     try? FileManager.default.removeItem(at: dlTmp)
+                    try? FileManager.default.removeItem(at: tmpURL)
+                }
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    continue
+                }
+                let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                if ct.hasPrefix("text/") || ct.contains("html") || ct.contains("json") {
                     continue
                 }
                 let sz = (try? FileManager.default.attributesOfItem(atPath: dlTmp.path)[.size] as? NSNumber)?.intValue ?? 0
-                guard sz > 4096 else {
-                    try? FileManager.default.removeItem(at: dlTmp)
+                if http.expectedContentLength > 0 && Int64(sz) < http.expectedContentLength {
                     continue
                 }
-                try? FileManager.default.removeItem(at: tmpURL)
                 try FileManager.default.moveItem(at: dlTmp, to: tmpURL)
-                try? FileManager.default.removeItem(at: dstURL)
-                try FileManager.default.moveItem(at: tmpURL, to: dstURL)
+                guard isValidAudioFile(at: tmpURL) else { continue }
+
+                if FileManager.default.fileExists(atPath: dstURL.path) {
+                    _ = try FileManager.default.replaceItemAt(dstURL, withItemAt: tmpURL)
+                } else {
+                    try FileManager.default.moveItem(at: tmpURL, to: dstURL)
+                }
                 return dstURL
             } catch {
                 try? FileManager.default.removeItem(at: tmpURL)
@@ -289,31 +394,49 @@ final class QuranOfflineVault: @unchecked Sendable {
 
     func importCustomSurahAudio(from srcURL: URL, surah: Int, reciter: String) -> URL? {
         let clamped = max(1, min(114, surah))
+        let recId = sanitizedReciterId(reciter)
         let rawExt = srcURL.pathExtension.lowercased()
-        let ext = ["mp3", "m4a", "wav"].contains(rawExt) ? rawExt : "mp3"
-        let dstURL = audioDir.appendingPathComponent(String(format: "%@_%03d.%@", reciter, clamped, ext))
-        deleteDownloadedAudio(surah: clamped, reciter: reciter)
+        guard ["mp3", "m4a", "wav"].contains(rawExt) else { return nil }
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quran_imp_\(UUID().uuidString).\(rawExt)")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
         do {
-            try FileManager.default.copyItem(at: srcURL, to: dstURL)
-            let sz = (try? FileManager.default.attributesOfItem(atPath: dstURL.path)[.size] as? NSNumber)?.intValue ?? 0
-            if sz > 4096 { return dstURL }
-            try? FileManager.default.removeItem(at: dstURL)
+            try FileManager.default.copyItem(at: srcURL, to: tmpURL)
         } catch {
-            if let d = try? Data(contentsOf: srcURL), d.count > 4096 {
-                try? d.write(to: dstURL, options: .atomic)
-                return dstURL
-            }
+            return nil
         }
-        return nil
+        guard isValidAudioFile(at: tmpURL) else { return nil }
+
+        let dstURL = audioDir.appendingPathComponent(String(format: "%@_%03d.%@", recId, clamped, rawExt))
+        do {
+            if FileManager.default.fileExists(atPath: dstURL.path) {
+                _ = try FileManager.default.replaceItemAt(dstURL, withItemAt: tmpURL)
+            } else {
+                try FileManager.default.moveItem(at: tmpURL, to: dstURL)
+            }
+            // Remove sibling extensions & stale ESP32 WAV cache only AFTER new file succeeded
+            let stem = String(format: "%@_%03d", recId, clamped)
+            for ext in ["mp3", "m4a", "wav"] where ext != rawExt {
+                try? FileManager.default.removeItem(at: audioDir.appendingPathComponent("\(stem).\(ext)"))
+            }
+            try? FileManager.default.removeItem(
+                at: FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_q_\(clamped)_\(recId).wav")
+            )
+            return dstURL
+        } catch {
+            return nil
+        }
     }
 
     func deleteDownloadedAudio(surah: Int, reciter: String) {
-        let stem = String(format: "%@_%03d", reciter, surah)
+        let recId = sanitizedReciterId(reciter)
+        let stem = String(format: "%@_%03d", recId, surah)
         for ext in ["mp3", "m4a", "wav"] {
             try? FileManager.default.removeItem(at: audioDir.appendingPathComponent("\(stem).\(ext)"))
         }
         try? FileManager.default.removeItem(
-            at: FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_q_\(surah)_\(reciter).wav")
+            at: FileManager.default.temporaryDirectory.appendingPathComponent("esp24k_q_\(surah)_\(recId).wav")
         )
     }
 
@@ -321,13 +444,18 @@ final class QuranOfflineVault: @unchecked Sendable {
         if let files = try? FileManager.default.contentsOfDirectory(at: audioDir, includingPropertiesForKeys: nil) {
             for f in files { try? FileManager.default.removeItem(at: f) }
         }
+        if let temps = try? FileManager.default.contentsOfDirectory(at: FileManager.default.temporaryDirectory, includingPropertiesForKeys: nil) {
+            for f in temps where f.lastPathComponent.hasPrefix("esp24k_q_") && f.pathExtension == "wav" {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
     }
 
     // MARK: - Reading Position, Font Size & Bookmarks (100% Offline)
 
     func saveLastRead(surah: Int, reciter: String) {
         UserDefaults.standard.set(max(1, min(114, surah)), forKey: lastSurahKey)
-        UserDefaults.standard.set(reciter, forKey: lastReciterKey)
+        UserDefaults.standard.set(sanitizedReciterId(reciter), forKey: lastReciterKey)
     }
 
     func lastReadSurah() -> Int {

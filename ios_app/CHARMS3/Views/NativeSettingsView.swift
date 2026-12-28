@@ -30,24 +30,29 @@ struct NativeSettingsView: View {
     @State private var showHealthDetails: Bool = false
     @State private var diagSnapshot: [String: Any] = [:]
 
+    @ViewBuilder
+    private var statusBannerSection: some View {
+        if let banner = statusBanner, !banner.isEmpty {
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(Color(red: 0.376, green: 0.722, blue: 1.0))
+                    Text(banner)
+                        .font(.subheadline)
+                    Spacer()
+                    Button { statusBanner = nil } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if let banner = statusBanner, !banner.isEmpty {
-                    Section {
-                        HStack(spacing: 10) {
-                            Image(systemName: "info.circle.fill")
-                                .foregroundStyle(Color(red: 0.376, green: 0.722, blue: 1.0))
-                            Text(banner)
-                                .font(.subheadline)
-                            Spacer()
-                            Button { statusBanner = nil } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
+                statusBannerSection
 
                 // CHARM Device & Camera Behavior
                 Section("CHARM Device") {
@@ -229,6 +234,21 @@ struct NativeSettingsView: View {
 
                 // Device Health
                 Section("Device Health") {
+                    NavigationLink {
+                        NativePerformanceHealthView(store: store)
+                    } label: {
+                        HStack {
+                            Label("Performance & Data Health", systemImage: "gauge.with.dots.needle.67percent")
+                            Spacer()
+                            Text("Live")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.green.opacity(0.18), in: Capsule())
+                        }
+                    }
+
                     DisclosureGroup("System Diagnostics", isExpanded: $showHealthDetails) {
                         healthRow("Live Speed", value: String(format: "%.1f fps", store.measuredFps))
                         healthRow("Wi-Fi Signal", value: store.rssi != 0 ? "\(store.rssi) dBm" : "Direct AP")
@@ -291,12 +311,14 @@ struct NativeSettingsView: View {
                 NativeGuestInboxView(store: store)
             }
         }
+        .charmToastOverlay(store.toastMessage)
         .preferredColorScheme(.dark)
     }
 
     // MARK: - Wi-Fi Guest Welcome Portal Page
     private var guestPortalPage: some View {
         List {
+            statusBannerSection
             Section {
                 Toggle("Automatic Wi-Fi Welcome Popup", isOn: Binding(
                     get: { store.captivePortalOn },
@@ -318,8 +340,18 @@ struct NativeSettingsView: View {
                     }
                 }
                 .disabled(!store.connected || busyAction != nil)
+
+                Button("Reset Remembered Owner Devices") {
+                    busyAction = "portal_reset"
+                    Task {
+                        let ok = await store.updatePortalConfig(enabled: store.captivePortalOn, ownerPin: "", clearTrusted: true)
+                        busyAction = nil
+                        statusBanner = ok ? "Cleared remembered devices. Next Wi-Fi join will show the Guest Portal." : "Could not reset remembered devices."
+                    }
+                }
+                .disabled(!store.connected || busyAction != nil)
             } footer: {
-                Text("When enabled, anyone connecting to CHARM's Wi-Fi automatically sees a clean Welcome screen (like airport Wi-Fi) where visitors can ring the doorbell or leave you a message without seeing your camera or photos.")
+                Text("Your iPhone automatically skips the pop-up once remembered as an Owner device, while guests joining CHARM's Wi-Fi automatically see the Welcome screen to ring your doorbell or leave a message.")
             }
         }
         .navigationTitle("Guest Portal")
@@ -328,6 +360,7 @@ struct NativeSettingsView: View {
     // MARK: - Bluetooth & Proximity Page
     private var bluetoothPage: some View {
         List {
+            statusBannerSection
             Section {
                 Picker("Bluetooth Mode", selection: Binding(
                     get: { store.bleMode },
@@ -412,6 +445,7 @@ struct NativeSettingsView: View {
 
     private var wifiSetupPage: some View {
         List {
+            statusBannerSection
             Section("Join Home Wi-Fi") {
                 TextField("Home Wi-Fi Name (SSID)", text: $homeWifiSsid)
                     .textInputAutocapitalization(.never)
@@ -477,6 +511,7 @@ struct NativeSettingsView: View {
 
     private var homeAssistantPage: some View {
         List {
+            statusBannerSection
             Section {
                 Toggle("Enable Home Assistant", isOn: $mqttEnabled)
                 TextField("Broker IP (e.g. 192.168.1.50)", text: $mqttHost)
@@ -611,16 +646,157 @@ struct ReportProblemSheet: View {
         let note = noteText
         let screen = currentScreen
         let diag = diagSnapshot
+        let iosVer = UIDevice.current.systemVersion
+        let devModel = UIDevice.current.model
         Task.detached(priority: .userInitiated) {
             let url = CharmDiagnostics.shared.buildProblemReportZip(
                 userNote: note,
                 currentScreen: screen,
-                puckDiag: diag
+                puckDiag: diag,
+                iosVersion: iosVer,
+                deviceModel: devModel
             )
             await MainActor.run {
                 self.reportURL = url
                 self.building = false
                 if url != nil { CharmHaptics.shared.success() }
+            }
+        }
+    }
+}
+
+// MARK: - Live Performance & Data Integrity Health Monitor
+struct NativePerformanceHealthView: View {
+    @ObservedObject var store: CharmNativeStore
+
+    @State private var perf: CharmPerfSnapshot = CharmDiagnostics.shared.perfSnapshot(currentFps: 0)
+    @State private var auditItems: [CharmIntegrityItem] = []
+    @State private var auditing: Bool = false
+    @State private var lastCheckedAt: Date? = nil
+
+    private var allHealthy: Bool {
+        !auditItems.isEmpty && auditItems.allSatisfy { $0.healthy }
+    }
+
+    private var streamHealthy: Bool {
+        perf.mjpegDroppedCorrupt == 0 && (perf.avgRenderMs < 18.0)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: (streamHealthy && (auditItems.isEmpty || allHealthy)) ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundStyle((streamHealthy && (auditItems.isEmpty || allHealthy)) ? .green : .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text((streamHealthy && (auditItems.isEmpty || allHealthy)) ? "Smooth & Healthy" : "Attention Needed")
+                            .font(.headline)
+                        Text(perf.mjpegDroppedCorrupt == 0
+                             ? "Live video pipeline is smooth with zero corrupted frames."
+                             : "Blocked \(perf.mjpegDroppedCorrupt) damaged camera frame(s) automatically.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            Section("Live Smoothness Monitor") {
+                metricRow("Camera Speed", value: store.connected || store.demoOn ? String(format: "%.1f fps", perf.liveFps) : "Idle")
+                metricRow("Average Render Time", value: perf.avgRenderMs > 0 ? String(format: "%.1f ms", perf.avgRenderMs) : "—")
+                metricRow("Peak Render Time", value: perf.maxRenderMs > 0 ? String(format: "%.1f ms", perf.maxRenderMs) : "—")
+                metricRow("Clean Video Frames", value: "\(perf.mjpegFramesOk)")
+                metricRow("Corrupt Frames Blocked", value: "\(perf.mjpegDroppedCorrupt)", tint: perf.mjpegDroppedCorrupt == 0 ? .green : .orange)
+                metricRow("Auto-Reconnects", value: "\(perf.mjpegReconnects)")
+                metricRow("Instant Push Events", value: "\(perf.sseEventsReceived)")
+                metricRow("App Memory Usage", value: String(format: "%.1f MB", perf.memoryFootprintMB))
+            }
+
+            Section {
+                if auditing && auditItems.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Verifying saved photos, music, voice notes & Quran…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(auditItems) { item in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: item.healthy ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .foregroundStyle(item.healthy ? .green : .orange)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.area)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(item.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    CharmHaptics.shared.light()
+                    runIntegrityAudit()
+                } label: {
+                    HStack {
+                        Label(auditing ? "Checking Data…" : "Run Data Integrity Check", systemImage: "checkmark.arrow.trianglehead.counterclockwise")
+                        Spacer()
+                        if auditing { ProgressView() }
+                    }
+                }
+                .disabled(auditing)
+            } header: {
+                Text("Saved Data Integrity")
+            } footer: {
+                if let ts = lastCheckedAt {
+                    Text("Last verified at \(ts.formatted(date: .omitted, time: .standard)). Every photo, song, voice note, and offline Quran chapter is checked for missing or corrupted files.")
+                } else {
+                    Text("Verifies that all saved photos, music, voice notes, and offline Quran files on your iPhone are intact and uncorrupted.")
+                }
+            }
+        }
+        .navigationTitle("Performance & Health")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            perf = CharmDiagnostics.shared.perfSnapshot(currentFps: store.measuredFps)
+            runIntegrityAudit()
+        }
+        .task {
+            while !Task.isCancelled {
+                perf = CharmDiagnostics.shared.perfSnapshot(currentFps: store.measuredFps)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func metricRow(_ label: String, value: String, tint: Color = .secondary) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value)
+                .foregroundStyle(tint)
+                .monospacedDigit()
+        }
+    }
+
+    private func runIntegrityAudit() {
+        guard !auditing else { return }
+        auditing = true
+        Task.detached(priority: .userInitiated) {
+            let items = CharmDiagnostics.shared.runDataIntegrityAudit()
+            await MainActor.run {
+                self.auditItems = items
+                self.lastCheckedAt = Date()
+                self.auditing = false
+                if items.allSatisfy({ $0.healthy }) {
+                    CharmHaptics.shared.success()
+                } else {
+                    CharmHaptics.shared.warning()
+                }
             }
         }
     }

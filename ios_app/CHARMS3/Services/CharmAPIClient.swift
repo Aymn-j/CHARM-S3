@@ -269,8 +269,21 @@ actor CharmAPIClient {
         _ = try await requestData(path: "/api/lecture/start", method: "POST", jsonData: encodeDict(["title": title]))
     }
 
-    func stopLecture() async throws {
-        _ = try await requestData(path: "/api/lecture/stop", method: "POST")
+    @discardableResult
+    func stopLecture() async throws -> LectureRecord? {
+        let (data, _) = try await requestData(path: "/api/lecture/stop", method: "POST")
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let item = json["item"] as? [String: Any],
+           let id = item["id"] as? String, !id.isEmpty {
+            return LectureRecord(
+                id: id,
+                title: (item["title"] as? String) ?? id,
+                durationS: (item["duration_s"] as? NSNumber)?.doubleValue ?? 0.0,
+                sampleRate: (item["sample_rate"] as? Int) ?? 16000,
+                bytes: (item["bytes"] as? Int) ?? 0
+            )
+        }
+        return nil
     }
 
     func deleteLecture(name: String) async throws {
@@ -427,10 +440,13 @@ actor CharmAPIClient {
         _ = try await requestData(path: "/api/guest/clear", method: "POST", timeout: 5)
     }
 
-    func updatePortalConfig(captivePortal: Bool, ownerPin: String?) async throws -> [String: Any] {
+    func updatePortalConfig(captivePortal: Bool, ownerPin: String?, clearTrusted: Bool = false) async throws -> [String: Any] {
         var body: [String: Any] = ["captive_portal": captivePortal]
         if let pin = ownerPin, pin.count >= 4 {
             body["owner_pin"] = pin
+        }
+        if clearTrusted {
+            body["clear_trusted"] = true
         }
         let (data, _) = try await requestData(
             path: "/api/portal/config",

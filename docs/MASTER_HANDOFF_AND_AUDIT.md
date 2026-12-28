@@ -83,3 +83,16 @@ arduino-cli compile --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,Partition
 arduino-cli upload -p COM10 --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,USBMode=hwcdc,CDCOnBoot=cdc "c:\Users\ayman\OneDrive\Documents\proj\ecg\CHARM-S3\charm camera\v1.4\firmware\charm_magpuck_v2"
 Invoke-RestMethod -Uri "http://127.0.0.1:4010/api/hardware/release" -Method Post -ContentType "application/json" -Body '{"on":false}'
 ```
+
+
+---
+
+## 5. Modular "Wall / Desk / Cycle" 3-in-1 Puck Use-Case Spec
+
+- **Wall / Door Plate (Magnetic):** Room Sentry + `940 nm` IR + BLE Auto-Disarm when owner's iPhone enters range.
+- **Desk / Bedside Stand (Magnetic):** Open-ear Lyric / Quran speaker, lecture PDM recorder, bedside clock.
+- **Cycle Handlebar / Saddle Mount (Quarter-Turn Twist Lock + `3 mm` TPU Vibration Damper — never magnet-only on bumps):**
+  - **Parked-Bike Anti-Theft Sentry:** BLE auto-arms when owner walks away; camera motion (or optional `MPU6050` tilt/vibration IMU on Gravity I2C `GPIO 43/44`) snaps IR face proof + blasts speaker siren/warning.
+  - **Loop Dashcam & Auto-SOS:** Rolling clip/time-lapse capture to MicroSD with tap-to-lock or `MPU6050` crash-tilt auto-lock + hotspot SOS alert.
+  - **Safe Open-Ear Audio & E-Bell:** Handlebar Quran/music playback without blocking traffic sound + optional thumb-button e-bell chime (`GPIO 43/44`).
+  - **Enclosure Hardening:** Splashproof shell with clear lens window, breathable speaker mesh, and a `5 mm` open-cell foam wind filter over the `MSM261` PDM mic pinhole.

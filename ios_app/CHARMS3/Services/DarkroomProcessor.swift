@@ -106,12 +106,19 @@ final class DarkroomProcessor: @unchecked Sendable {
     }
 
     static func saveVideoToLibrary(fileURL: URL) async throws {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            throw NSError(domain: "CHARM", code: 404, userInfo: [NSLocalizedDescriptionKey: "Video file not found on device"])
+        }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             throw NSError(domain: "CHARM", code: 403, userInfo: [NSLocalizedDescriptionKey: "Photos permission denied — allow in iOS Settings"])
         }
+        var created = false
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+            created = (PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL) != nil)
+        }
+        if !created {
+            throw NSError(domain: "CHARM", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not save video to Apple Photos"])
         }
     }
 }

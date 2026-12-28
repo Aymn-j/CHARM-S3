@@ -81,18 +81,43 @@ final class PhonePhotoVault: @unchecked Sendable {
     }
 
     private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            records = []
+        let bakURL = dirURL.appendingPathComponent("index.json.bak")
+        if let data = try? Data(contentsOf: indexURL),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            records = arr
             return
         }
-        records = arr
+        if let data = try? Data(contentsOf: bakURL),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            records = arr
+            saveIndexLocked()
+            return
+        }
+        if FileManager.default.fileExists(atPath: indexURL.path) {
+            let corruptURL = dirURL.appendingPathComponent("index.corrupt.\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.moveItem(at: indexURL, to: corruptURL)
+        }
+        records = []
     }
 
     private func saveIndexLocked() {
-        if let data = try? JSONSerialization.data(withJSONObject: records) {
-            try? data.write(to: indexURL, options: .atomic)
+        guard let data = try? JSONSerialization.data(withJSONObject: records) else { return }
+        let bakURL = dirURL.appendingPathComponent("index.json.bak")
+        if FileManager.default.fileExists(atPath: indexURL.path) {
+            try? FileManager.default.removeItem(at: bakURL)
+            try? FileManager.default.copyItem(at: indexURL, to: bakURL)
         }
+        try? data.write(to: indexURL, options: .atomic)
+    }
+
+    func latestPhotoSummary() -> (id: String, isVideo: Bool, count: Int)? {
+        lock.lock()
+        let count = records.count
+        let first = records.first
+        lock.unlock()
+        guard let first, let pid = first["id"] as? String else { return nil }
+        let mode = (first["mode"] as? String) ?? "photo"
+        return (pid, mode == "video" || mode == "timelapse", count)
     }
 
     func listPhotos() -> [[String: Any]] {
@@ -162,13 +187,21 @@ final class PhonePhotoVault: @unchecked Sendable {
         var hasLive = false
         if let vSrc = videoURL {
             let vDst = dirURL.appendingPathComponent("\(pid)_live.mp4")
-            try? FileManager.default.removeItem(at: vDst)
-            if (try? FileManager.default.copyItem(at: vSrc, to: vDst)) != nil {
-                hasLive = true
-                if saveToApplePhotos {
-                    Task { try? await DarkroomProcessor.saveVideoToLibrary(fileURL: vDst) }
+            let vTmp = dirURL.appendingPathComponent("\(pid)_live.tmp.\(UUID().uuidString.prefix(4)).mp4")
+            if (try? FileManager.default.copyItem(at: vSrc, to: vTmp)) != nil {
+                if FileManager.default.fileExists(atPath: vDst.path) {
+                    _ = try? FileManager.default.replaceItemAt(vDst, withItemAt: vTmp)
+                } else {
+                    try? FileManager.default.moveItem(at: vTmp, to: vDst)
+                }
+                if FileManager.default.fileExists(atPath: vDst.path) {
+                    hasLive = true
+                    if saveToApplePhotos {
+                        Task { try? await DarkroomProcessor.saveVideoToLibrary(fileURL: vDst) }
+                    }
                 }
             }
+            try? FileManager.default.removeItem(at: vTmp)
         } else if saveToApplePhotos, let img = finalImage {
             Task { try? await DarkroomProcessor.savePhotoToLibrary(img) }
         }
@@ -196,9 +229,19 @@ final class PhonePhotoVault: @unchecked Sendable {
 
         lock.lock()
         records.insert(item, at: 0)
-        if records.count > 250 { records = Array(records.prefix(250)) }
+        var evictedIds: [String] = []
+        if records.count > 250 {
+            evictedIds = records.dropFirst(250).compactMap { $0["id"] as? String }
+            records = Array(records.prefix(250))
+        }
         saveIndexLocked()
         lock.unlock()
+
+        for oldId in evictedIds {
+            for suf in ["_orig.jpg", "_rend.jpg", "_thumb.jpg", "_aligned.jpg", "_live.mp4"] {
+                try? FileManager.default.removeItem(at: dirURL.appendingPathComponent("\(oldId)\(suf)"))
+            }
+        }
         DispatchQueue.main.async {
             CharmStudioRouter.shared.invalidateStorageCache()
             NotificationCenter.default.post(name: Self.photosChangedNotification, object: pid)
@@ -207,20 +250,23 @@ final class PhonePhotoVault: @unchecked Sendable {
     }
 
     func updatePhotoEdit(id: String, edit: [String: Any]) -> [String: Any]? {
+        lock.lock()
+        let exists = records.contains(where: { ($0["id"] as? String) == id })
+        lock.unlock()
+        guard exists else { return nil }
+
         let origURL = dirURL.appendingPathComponent("\(id)_orig.jpg")
         let rendURL = dirURL.appendingPathComponent("\(id)_rend.jpg")
         let thumbURL = dirURL.appendingPathComponent("\(id)_thumb.jpg")
         let alignedURL = dirURL.appendingPathComponent("\(id)_aligned.jpg")
-        try? FileManager.default.removeItem(at: alignedURL)
+        var renderedImg: UIImage? = nil
+        var newW: Int? = nil
+        var newH: Int? = nil
         if let origData = try? Data(contentsOf: origURL), let origImg = UIImage(data: origData) {
             let rendered = renderImage(origImg, edit: edit)
-            if let jpg = rendered.jpegData(compressionQuality: 0.92) {
-                try? jpg.write(to: rendURL, options: .atomic)
-            }
-            if let th = makeThumb(rendered, maxDim: 420)?.jpegData(compressionQuality: 0.80) {
-                try? th.write(to: thumbURL, options: .atomic)
-            }
-            Task { try? await DarkroomProcessor.savePhotoToLibrary(rendered) }
+            renderedImg = rendered
+            newW = Int(rendered.size.width * rendered.scale)
+            newH = Int(rendered.size.height * rendered.scale)
         }
 
         lock.lock()
@@ -229,9 +275,25 @@ final class PhonePhotoVault: @unchecked Sendable {
             return nil
         }
         records[idx]["edit"] = edit
+        if let w = newW, let h = newH {
+            records[idx]["width"] = w
+            records[idx]["height"] = h
+        }
         saveIndexLocked()
         let updated = records[idx]
         lock.unlock()
+
+        // Invalidate aligned cache AFTER updating edit in index so concurrent raw_aligned reads never cache stale geometry!
+        try? FileManager.default.removeItem(at: alignedURL)
+        if let rendered = renderedImg {
+            if let jpg = rendered.jpegData(compressionQuality: 0.92) {
+                try? jpg.write(to: rendURL, options: .atomic)
+            }
+            if let th = makeThumb(rendered, maxDim: 420)?.jpegData(compressionQuality: 0.80) {
+                try? th.write(to: thumbURL, options: .atomic)
+            }
+            Task { try? await DarkroomProcessor.savePhotoToLibrary(rendered) }
+        }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.photosChangedNotification, object: id)
         }
@@ -775,7 +837,9 @@ final class PhonePhotoVault: @unchecked Sendable {
 
     func makeDemoFrame(phase: Double) -> UIImage {
         let sz = CGSize(width: 640, height: 480)
-        let r = UIGraphicsImageRenderer(size: sz)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        let r = UIGraphicsImageRenderer(size: sz, format: fmt)
         return r.image { ctx in
             let g = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),

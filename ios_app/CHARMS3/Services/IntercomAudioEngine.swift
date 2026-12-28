@@ -223,7 +223,7 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     func start(espHost: String) -> Bool {
-        stop()
+        stop(restoreSession: false)
         lock.lock(); lastErrorMessage = nil; lock.unlock()
         PhoneMusicVault.shared.stopAll()
 
@@ -339,15 +339,17 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             let talking = self.isTalking
             let e = self.engine
             let p = self.playerNode
-            if talking { self.tapInstalled = false }
+            if active && e === eng && talking {
+                self.tapInstalled = false
+            }
             self.lock.unlock()
-            if active, let e {
+            if active, let e, e === eng {
                 if !e.isRunning {
                     try? e.start()
                     p?.play()
                 }
                 if talking {
-                    e.inputNode.removeTap(onBus: 0)
+                    self.removeMicTap(engine: e)
                     self.installMicTapIfNeeded(engine: e)
                 }
             }
@@ -400,6 +402,22 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             switch st {
             case .ready:
                 if same { self.txTcpReady = true }
+                self.lock.unlock()
+                if same {
+                    // Passive receive detects firmware's 4s idle FIN immediately so first spoken word never clips!
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 16) { [weak self] _, _, isComp, err in
+                        if isComp || err != nil {
+                            self?.lock.lock()
+                            if self?.txTcpConn === conn {
+                                self?.txTcpReady = false
+                                self?.txTcpConn = nil
+                            }
+                            self?.lock.unlock()
+                            conn.cancel()
+                        }
+                    }
+                }
+                return
             case .failed, .cancelled:
                 if same {
                     self.txTcpReady = false
@@ -421,6 +439,11 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let task = session.dataTask(with: req)
         lock.lock()
+        guard self.isActive && self.rxSession === session else {
+            lock.unlock()
+            task.cancel()
+            return
+        }
         self.rxUseAdpcm = adpcm
         self.rxAdpcmBuf.removeAll(keepingCapacity: true)
         self.rxHeaderRemaining = adpcm ? 0 : 44
@@ -444,6 +467,8 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         isTalking = wantTalk
         talkSeq &+= 1
         let mySeq = talkSeq
+        let needReconnectTcp = wantTalk && (txTcpConn == nil || !txTcpReady)
+        let hostForTcp = txTcpHost
         if !wantTalk {
             txLevel = 0
         } else {
@@ -457,6 +482,10 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
             txAccum.removeAll(keepingCapacity: true)
         }
         lock.unlock()
+
+        if needReconnectTcp && !hostForTcp.isEmpty {
+            openTxTcpSocket(host: hostForTcp)
+        }
 
         if wantTalk {
             // Duck speaker return cleanly for zero feedback while user speaks
@@ -477,8 +506,9 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         }
     }
 
-    func stop() {
+    func stop(restoreSession: Bool = true) {
         lock.lock()
+        let wasActive = isActive
         let eng = engine
         let pNode = playerNode
         let rTask = rxTask
@@ -511,6 +541,9 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         txAccum.removeAll(keepingCapacity: false)
         txQueue.removeAll(keepingCapacity: false)
         txInFlight = false
+        if hadTap { eng?.inputNode.removeTap(onBus: 0) }
+        pNode?.stop()
+        eng?.stop()
         lock.unlock()
 
         txSession.getAllTasks { tasks in
@@ -521,14 +554,13 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         rTask?.cancel()
         rSess?.invalidateAndCancel()
         tcpConn?.cancel()
-        if hadTap { eng?.inputNode.removeTap(onBus: 0) }
-        pNode?.stop()
-        eng?.stop()
 
-        // Restore full background-capable playback category so Music & Lock Screen controls work cleanly after call ends
-        let sess = AVAudioSession.sharedInstance()
-        try? sess.setCategory(.playback, mode: .default, options: [])
-        try? sess.setActive(true)
+        // Restore full background-capable playback category only when tearing down an active call (never fight CallKit deactivation!)
+        if wasActive && restoreSession {
+            let sess = AVAudioSession.sharedInstance()
+            try? sess.setCategory(.playback, mode: .default, options: [])
+            try? sess.setActive(true)
+        }
     }
 
     func statusJSON() -> [String: Any] {
@@ -545,19 +577,14 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
     // MARK: - Far-Field Uplink (iPhone Mic -> 120 Hz HPF + Adaptive Noise Floor + Speech AGC + 24 kHz TX)
     private func installMicTapIfNeeded(engine: AVAudioEngine) {
         lock.lock()
-        if tapInstalled { lock.unlock(); return }
-        lock.unlock()
-
+        defer { lock.unlock() }
+        guard isActive && self.engine === engine && !tapInstalled else { return }
         let input = engine.inputNode
         let hwFmt = input.outputFormat(forBus: 0)
         guard hwFmt.sampleRate >= 8000.0 && hwFmt.channelCount > 0 else { return }
-
-        lock.lock()
-        if tapInstalled { lock.unlock(); return }
-        tapInstalled = true
+        input.removeTap(onBus: 0)
         txAccum.removeAll(keepingCapacity: true)
-        lock.unlock()
-
+        tapInstalled = true
         input.installTap(onBus: 0, bufferSize: 1024, format: hwFmt) { [weak self] buffer, _ in
             self?.processMicBuffer(buffer)
         }
@@ -567,10 +594,10 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         lock.lock()
         let was = tapInstalled
         tapInstalled = false
-        lock.unlock()
         if was {
             engine.inputNode.removeTap(onBus: 0)
         }
+        lock.unlock()
     }
 
     private func processMicBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -598,17 +625,21 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         hpSamples.reserveCapacity(Int(Double(inFrames) / step) + 8)
         var hpSq: Double = 0
 
+        let isExact2x = abs(step - 2.0) < 0.01
         while phase < Double(inFrames) {
             let idx = Int(phase)
             let frac = Float(phase - Double(idx))
-            let raw0: Float = (idx == 0) ? prevSamp : srcPtr[idx - 1]
-            let raw1: Float = srcPtr[min(idx, inFrames - 1)]
-            var interp: Float
-            if step >= 1.8 && idx > 1 && idx < inFrames - 1 {
-                // Gentle 3-tap anti-aliasing LPF for 48kHz -> 24kHz decimation
-                interp = 0.25 * srcPtr[idx - 1] + 0.50 * srcPtr[idx] + 0.25 * srcPtr[idx + 1]
+            let interp: Float
+            if isExact2x {
+                // Phase-continuous 3-tap anti-aliasing LPF for 48 kHz -> 24 kHz (eliminates 47 Hz boundary click!)
+                let sPrev: Float = (idx == 0) ? prevSamp : srcPtr[idx - 1]
+                let sCur: Float = srcPtr[min(idx, inFrames - 1)]
+                let sNext: Float = (idx + 1 < inFrames) ? srcPtr[idx + 1] : sCur
+                interp = 0.25 * sPrev + 0.50 * sCur + 0.25 * sNext
             } else {
-                interp = raw0 + (raw1 - raw0) * frac
+                let s0: Float = srcPtr[min(idx, inFrames - 1)]
+                let s1: Float = (idx + 1 < inFrames) ? srcPtr[idx + 1] : s0
+                interp = s0 + (s1 - s0) * frac
             }
 
             // 1st-order 120 Hz High-Pass Filter at 24 kHz (alpha = 0.969): removes 50/60/100 Hz hum!
@@ -753,19 +784,32 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         // FW6: Primary path — persistent Port 83 TCP ADPCM (4x less airtime, zero HTTP overhead!)
         if let conn, let adpcmPkt = framedAdpcm {
             conn.send(content: adpcmPkt, completion: .contentProcessed { [weak self] err in
+                guard let self else { return }
                 if err != nil {
-                    self?.lock.lock()
-                    if self?.txTcpConn === conn {
-                        self?.txTcpReady = false
-                        self?.txTcpConn = nil
+                    self.lock.lock()
+                    if self.txTcpConn === conn {
+                        self.txTcpReady = false
+                        self.txTcpConn = nil
                     }
-                    let host = self?.txTcpHost ?? "192.168.4.1"
-                    let active = self?.isActive ?? false
-                    self?.lock.unlock()
+                    let host = self.txTcpHost
+                    let active = self.isActive
+                    let sameGen = (self.txGeneration == gen)
+                    self.lock.unlock()
                     conn.cancel()
-                    if active { self?.openTxTcpSocket(host: host) }
+                    if active { self.openTxTcpSocket(host: host) }
+                    // Retry this packet via HTTP fallback so the first word isn't dropped on TCP timeout!
+                    if active && sameGen {
+                        var req = URLRequest(url: url, timeoutInterval: 0.9)
+                        req.httpMethod = "POST"
+                        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                        req.httpBody = pkt
+                        self.txSession.dataTask(with: req) { [weak self] _, _, _ in
+                            self?.drainNextTxPacket(gen: gen)
+                        }.resume()
+                        return
+                    }
                 }
-                self?.drainNextTxPacket(gen: gen)
+                self.drainNextTxPacket(gen: gen)
             })
             return
         }
@@ -925,15 +969,18 @@ final class IntercomAudioEngine: NSObject, URLSessionDataDelegate, @unchecked Se
         let lvl = max(0, min(100, Int(((db + 60.0) / 54.0) * 100.0)))
 
         lock.lock()
+        guard isActive && playerNode === pNode && engine?.isRunning == true else {
+            lock.unlock()
+            return
+        }
         rxAgcGain = rxAgc
         rxLevel = lvl
         rxQueuedFrames += sampleCount
-        lock.unlock()
-
         pNode.scheduleBuffer(buf) { [weak self] in
             self?.lock.lock()
             if let s = self { s.rxQueuedFrames = max(0, s.rxQueuedFrames - sampleCount) }
             self?.lock.unlock()
         }
+        lock.unlock()
     }
 }

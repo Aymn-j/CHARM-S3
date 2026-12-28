@@ -292,6 +292,7 @@ struct CharmGlassSlider: View {
 
     @State private var isDragging = false
     @State private var hitEdge: Int = 0 // -1 min, 1 max, 0 middle
+    @GestureState private var gestureActive = false
 
     private var fraction: Double {
         let span = range.upperBound - range.lowerBound
@@ -318,6 +319,9 @@ struct CharmGlassSlider: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($gestureActive) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { gesture in
                         if !isDragging {
                             withAnimation(.spring(duration: 0.22, bounce: 0.3)) {
@@ -340,16 +344,56 @@ struct CharmGlassSlider: View {
                         }
                     }
                     .onEnded { _ in
-                        withAnimation(.spring(duration: 0.28, bounce: 0.25)) {
-                            isDragging = false
-                        }
-                        hitEdge = 0
-                        onEditingChanged(false)
+                        finishDraggingIfNeeded()
                     }
             )
+            .onChange(of: gestureActive) { _, active in
+                // Recover cleanly if a parent ScrollView cancels the drag without calling .onEnded!
+                if !active && isDragging {
+                    finishDraggingIfNeeded()
+                }
+            }
             .animation(.spring(duration: 0.22, bounce: 0.25), value: isDragging)
         }
         .frame(height: 44)
+    }
+
+    private func finishDraggingIfNeeded() {
+        guard isDragging else { return }
+        withAnimation(.spring(duration: 0.28, bounce: 0.25)) {
+            isDragging = false
+        }
+        hitEdge = 0
+        onEditingChanged(false)
+    }
+}
+
+/// Identifiable share-sheet payload so first-tap `.sheet(item:)` never renders an empty sheet.
+struct CharmSharePayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
+}
+
+extension View {
+    /// Unified floating Liquid Glass toast banner used across every tab and modal screen.
+    func charmToastOverlay(_ message: String?, topPadding: CGFloat = 66) -> some View {
+        self.overlay(alignment: .top) {
+            if let msg = message, !msg.isEmpty {
+                Text(msg)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .charmCapsuleGlass(tint: Color(red: 0.16, green: 0.22, blue: 0.34).opacity(0.65))
+                    .padding(.horizontal, 20)
+                    .padding(.top, topPadding)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy, value: message)
     }
 }
 

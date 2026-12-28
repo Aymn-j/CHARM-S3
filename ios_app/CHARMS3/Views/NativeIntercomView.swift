@@ -13,11 +13,13 @@ struct NativeIntercomView: View {
     @State private var isConnecting: Bool = false
     @State private var handsFreeLocked: Bool = false
     @State private var isHoldingTalk: Bool = false
+    @GestureState private var isPressingTalk: Bool = false
     @State private var liveRx: Double = 0.0
     @State private var liveTx: Double = 0.0
     @State private var callStartedAt: Date? = nil
     @State private var callSeconds: Int = 0
     @State private var meterTask: Task<Void, Never>? = nil
+    @State private var connectTask: Task<Void, Never>? = nil
 
     private var activeLevel: Double {
         store.intercomTalking ? liveTx : liveRx
@@ -140,15 +142,29 @@ struct NativeIntercomView: View {
         .animation(.snappy, value: store.toastMessage)
         .preferredColorScheme(.dark)
         .onAppear {
-            startMeterLoop()
+            if store.intercomActive { startMeterLoop() }
             if autoAnswer && !store.intercomActive {
                 connectCall()
             }
         }
+        .onChange(of: store.intercomActive) { _, active in
+            if active {
+                startMeterLoop()
+            } else {
+                meterTask?.cancel()
+                meterTask = nil
+                liveRx = 0
+                liveTx = 0
+                callStartedAt = nil
+                callSeconds = 0
+            }
+        }
         .onDisappear {
+            connectTask?.cancel()
+            connectTask = nil
             meterTask?.cancel()
             meterTask = nil
-            if store.intercomActive {
+            if store.intercomActive || isConnecting {
                 Task { await store.stopIntercom() }
             }
         }
@@ -285,6 +301,9 @@ struct NativeIntercomView: View {
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isPressingTalk) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { _ in
                         guard !handsFreeLocked else { return }
                         if !isHoldingTalk {
@@ -294,14 +313,14 @@ struct NativeIntercomView: View {
                         }
                     }
                     .onEnded { _ in
-                        guard !handsFreeLocked else { return }
-                        if isHoldingTalk {
-                            isHoldingTalk = false
-                            CharmHaptics.shared.light()
-                            store.setIntercomTalking(false)
-                        }
+                        releaseHoldTalkIfNeeded()
                     }
             )
+            .onChange(of: isPressingTalk) { _, pressing in
+                if !pressing {
+                    releaseHoldTalkIfNeeded()
+                }
+            }
 
             // Secondary Row: Ring Chime | End Call | Hands-Free Lock
             CharmGlassContainer(spacing: 24) {
@@ -461,18 +480,31 @@ struct NativeIntercomView: View {
         .padding(.horizontal, 22)
     }
 
+    private func releaseHoldTalkIfNeeded() {
+        guard !handsFreeLocked, isHoldingTalk else { return }
+        isHoldingTalk = false
+        CharmHaptics.shared.light()
+        store.setIntercomTalking(false)
+    }
+
     // MARK: - Actions & Live Metering
     private func connectCall() {
         guard !isConnecting else { return }
         CharmHaptics.shared.medium()
         isConnecting = true
-        Task {
+        connectTask?.cancel()
+        connectTask = Task {
             let ok = await store.startIntercom()
+            if Task.isCancelled {
+                if ok { await store.stopIntercom() }
+                return
+            }
             isConnecting = false
             if ok {
                 CharmHaptics.shared.success()
                 callStartedAt = Date()
                 callSeconds = 0
+                startMeterLoop()
             } else {
                 CharmHaptics.shared.error()
             }
@@ -480,6 +512,8 @@ struct NativeIntercomView: View {
     }
 
     private func endCallAndClose() {
+        connectTask?.cancel()
+        connectTask = nil
         handsFreeLocked = false
         isHoldingTalk = false
         Task {
@@ -489,10 +523,13 @@ struct NativeIntercomView: View {
     }
 
     private func closeScreen() {
+        let wasConnecting = isConnecting
+        connectTask?.cancel()
+        connectTask = nil
         handsFreeLocked = false
         isHoldingTalk = false
         Task {
-            if store.intercomActive {
+            if store.intercomActive || wasConnecting {
                 await store.stopIntercom()
             }
             onDismiss()

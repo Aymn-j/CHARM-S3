@@ -186,6 +186,11 @@ struct NativeCameraView: View {
         .onDisappear {
             countdownTask?.cancel()
             countdownRemaining = 0
+            burstTask?.cancel()
+            burstTask = nil
+            isBursting = false
+            tapFocusHideTask?.cancel()
+            tapFocusHideTask = nil
             CharmStudioRouter.shared.setNativeCameraActive(false)
         }
         .sheet(isPresented: $showSentrySheet) {
@@ -421,16 +426,18 @@ struct NativeCameraView: View {
                         Text(statusLabelText)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                             .contentTransition(.numericText())
                             .animation(.snappy, value: Int(store.measuredFps.rounded()))
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
                     .charmCapsuleGlass(interactive: true)
                 }
                 .buttonStyle(CharmInteractiveButtonStyle())
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 // Battery Chip (shown automatically when puck reports battery level, §4.2)
                 if let batt = store.batteryPct {
@@ -441,14 +448,15 @@ struct NativeCameraView: View {
                         Text("\(batt)%")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .frame(height: 36)
                     .charmCapsuleGlass()
                 }
 
-                // Quick Action Liquid Glass Pill (Night Vision, Sentry, Intercom, Settings)
-                HStack(spacing: 4) {
+                // Quick Action Liquid Glass Pill (Night Vision, Sentry, Intercom, Guest, Settings)
+                HStack(spacing: 2) {
                     topIconButton(
                         icon: store.irPwm > 0 ? "moon.stars.fill" : "moon.stars",
                         active: store.irPwm > 0 || activeOpticKey == "nvg",
@@ -488,14 +496,14 @@ struct NativeCameraView: View {
                     } label: {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: store.unreadGuestCount > 0 ? "bubble.left.fill" : "bubble.left")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(store.unreadGuestCount > 0 ? Color(red: 0.376, green: 0.722, blue: 1.0) : .white.opacity(0.9))
-                                .frame(width: 36, height: 36)
+                                .frame(width: 34, height: 34)
                             if store.unreadGuestCount > 0 {
                                 Circle()
                                     .fill(Color.orange)
                                     .frame(width: 8, height: 8)
-                                    .offset(x: -5, y: 6)
+                                    .offset(x: -4, y: 5)
                             }
                         }
                     }
@@ -510,8 +518,8 @@ struct NativeCameraView: View {
                         showSettingsSheet = true
                     }
                 }
-                .padding(.horizontal, 6)
-                .frame(height: 44)
+                .padding(.horizontal, 5)
+                .frame(height: 40)
                 .charmCapsuleGlass()
             }
         }
@@ -525,9 +533,9 @@ struct NativeCameraView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(active ? activeTint : .white.opacity(0.9))
-                .frame(width: 38, height: 38)
+                .frame(width: 34, height: 34)
                 .contentShape(Circle())
         }
         .buttonStyle(CharmInteractiveButtonStyle(pressScale: 0.9))
@@ -554,9 +562,9 @@ struct NativeCameraView: View {
     // MARK: - Live Recording Badge & Now Playing Pill
     private var recordingBadge: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(.red)
-                .frame(width: 9, height: 9)
+            Image(systemName: "circle.fill")
+                .font(.system(size: 9))
+                .foregroundStyle(.red)
                 .symbolEffect(.pulse, isActive: isRecordingAnything)
 
             Text(formatElapsed(store.recElapsedS))
@@ -830,9 +838,12 @@ struct NativeCameraView: View {
     // MARK: - Smooth Apple Camera Zoom Pill (1x · 1.5x · 2x · 3x)
     private var zoomBubbleBar: some View {
         let stops: [(Double, String)] = [(1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (3.0, "3×")]
+        let nearestIdx = stops.indices.min(by: { abs(store.zoomFactor - stops[$0].0) < abs(store.zoomFactor - stops[$1].0) }) ?? 0
+        let z = store.zoomFactor
+        let liveZoomText = abs(z - z.rounded()) < 0.05 ? String(format: "%.0f×", z.rounded()) : String(format: "%.1f×", z)
         return HStack(spacing: 4) {
-            ForEach(stops, id: \.0) { stop in
-                let isActive = abs(store.zoomFactor - stop.0) < 0.22
+            ForEach(Array(stops.enumerated()), id: \.offset) { idx, stop in
+                let isActive = (idx == nearestIdx)
                 Button {
                     CharmHaptics.shared.selection()
                     withAnimation(.spring(duration: 0.28, bounce: 0.2)) {
@@ -840,7 +851,7 @@ struct NativeCameraView: View {
                         store.setZoom(stop.0, persist: true)
                     }
                 } label: {
-                    Text(isActive ? String(format: store.zoomFactor.truncatingRemainder(dividingBy: 1) < 0.08 ? "%.0f×" : "%.1f×", store.zoomFactor) : stop.1)
+                    Text(isActive ? liveZoomText : stop.1)
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(isActive ? .yellow : .white.opacity(0.84))
                         .frame(width: 42, height: 30)
@@ -1052,17 +1063,17 @@ struct NativeCameraView: View {
         }
         .contentShape(Circle())
         .onTapGesture {
-            guard store.connected || store.demoOn else { return }
+            guard !isBursting, (store.connected || store.demoOn) else { return }
             handleShutterTap()
         }
-        .onLongPressGesture(minimumDuration: 0.32, pressing: { pressing in
-            guard captureMode == .photo, (store.connected || store.demoOn) else { return }
-            if pressing {
-                startBurstCapture()
-            } else {
+        .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
+            if !pressing && isBursting {
                 stopBurstCapture()
             }
-        }, perform: {})
+        }, perform: {
+            guard captureMode == .photo, (store.connected || store.demoOn) else { return }
+            startBurstCapture()
+        })
         .opacity((store.connected || store.demoOn) ? 1.0 : 0.45)
     }
 
@@ -1372,33 +1383,9 @@ struct NativeSentrySheet: View {
                 if !store.sentryEvents.isEmpty {
                     Section {
                         ForEach(store.sentryEvents) { ev in
-                            Button {
+                            SentryEventRow(ev: ev) {
                                 dismiss()
                                 store.onRequestSwitchTab?("darkroom")
-                            } label: {
-                                HStack(spacing: 12) {
-                                    if !ev.photoId.isEmpty,
-                                       let (d, _) = PhonePhotoVault.shared.fileData(id: ev.photoId, kind: "thumb"),
-                                       let ui = UIImage(data: d) {
-                                        Image(uiImage: ui)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 44, height: 44)
-                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(ev.reason)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                        Text(Date(timeIntervalSince1970: TimeInterval(ev.ts)), style: .relative)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
                             }
                         }
                         Button("Clear History", role: .destructive) {
@@ -1417,6 +1404,65 @@ struct NativeSentrySheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+private struct SentryEventRow: View {
+    let ev: NativeSentryEvent
+    let onTap: () -> Void
+
+    @State private var thumb: UIImage? = nil
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                    if let img = thumb {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 46, height: 46)
+                            .clipped()
+                    } else {
+                        Image(systemName: "shield.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.orange.opacity(0.75))
+                    }
+                }
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(ev.reason.isEmpty ? "Motion Detected" : ev.reason)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(Date(timeIntervalSince1970: TimeInterval(ev.ts)).formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: ev.photoId) {
+            let pid = ev.photoId
+            guard !pid.isEmpty else { return }
+            let loaded: UIImage? = await Task.detached(priority: .utility) {
+                if let (d, _) = PhonePhotoVault.shared.fileData(id: pid, kind: "thumb") {
+                    return UIImage(data: d)
+                }
+                return nil
+            }.value
+            guard !Task.isCancelled else { return }
+            self.thumb = loaded
         }
     }
 }

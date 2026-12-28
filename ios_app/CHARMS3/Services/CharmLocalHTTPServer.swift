@@ -66,9 +66,17 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     private var lastRecoveryAt: Date = .distantPast
     private static let maxLocalBodyBytes = 300 * 1024 * 1024
     private static let maxLanHeaderBytes = 65_536
-    private(set) var isReady: Bool = false
-    private(set) var port: UInt16 = 4019
-    private(set) var lanRelayPort: UInt16 = 4020
+    private var _isReady: Bool = false
+    private var _port: UInt16 = 4019
+    private var mainRetryCount: Int = 0
+    private var lanRetryCount: Int = 0
+    var isReady: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }; return _isReady
+    }
+    var port: UInt16 {
+        stateLock.lock(); defer { stateLock.unlock() }; return _port
+    }
+    let lanRelayPort: UInt16 = 4020
 
     private init() {}
 
@@ -108,6 +116,7 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
 
     func recoverForForeground() {
         let now = Date()
+        let audioBusy = PhoneMusicVault.shared.hasActiveAudio()
         stateLock.lock()
         let forceRebind = needsSocketRefresh
         if !forceRebind && now.timeIntervalSince(lastRecoveryAt) < 0.5 {
@@ -122,9 +131,11 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
         if forceRebind {
             cancelMain = listener
             listener = nil
-            if !PhoneMusicVault.shared.hasActiveAudio() {
+            mainRetryCount = 0
+            if !audioBusy {
                 cancelLan = lanRelayListener
                 lanRelayListener = nil
+                lanRetryCount = 0
             }
         } else if let l = listener {
             switch l.state {
@@ -133,6 +144,7 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             case .failed, .cancelled:
                 cancelMain = l
                 listener = nil
+                mainRetryCount = 0
             @unknown default:
                 break
             }
@@ -141,12 +153,18 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
 
         cancelMain?.cancel()
         cancelLan?.cancel()
-        start()
+        if cancelMain != nil || cancelLan != nil {
+            queue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.start()
+            }
+        } else {
+            start()
+        }
     }
 
     func whenReady(_ block: @escaping () -> Void) {
         stateLock.lock()
-        if isReady {
+        if _isReady {
             stateLock.unlock()
             DispatchQueue.main.async(execute: block)
             return
@@ -157,7 +175,8 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
 
     private func markReady() {
         stateLock.lock()
-        isReady = true
+        _isReady = true
+        mainRetryCount = 0
         let cbs = readyCallbacks
         readyCallbacks.removeAll()
         stateLock.unlock()
@@ -180,19 +199,24 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             }
         }
         let needMain = (listener == nil)
-        let targetPort = port
+        let targetPort = _port
+        let useEphemeral = (mainRetryCount >= 2)
         stateLock.unlock()
         staleMain?.cancel()
 
         if needMain {
             var created: NWListener? = nil
-            do {
-                let params = NWParameters.tcp
-                params.allowLocalEndpointReuse = true
-                params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: targetPort)!)
-                created = try NWListener(using: params)
-            } catch {
-                // Fallback to ephemeral loopback port if 4019 busy
+            if !useEphemeral {
+                do {
+                    let params = NWParameters.tcp
+                    params.allowLocalEndpointReuse = true
+                    params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: targetPort)!)
+                    created = try NWListener(using: params)
+                } catch {
+                    created = nil
+                }
+            }
+            if created == nil {
                 let fallbackParams = NWParameters.tcp
                 fallbackParams.allowLocalEndpointReuse = true
                 fallbackParams.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
@@ -205,11 +229,28 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
                     case .ready:
                         if let p = l.port?.rawValue {
                             self.stateLock.lock()
-                            self.port = p
+                            self._port = p
                             self.stateLock.unlock()
                         }
                         self.markReady()
-                    case .failed, .cancelled:
+                    case .failed:
+                        var shouldRetry = false
+                        self.stateLock.lock()
+                        if self.listener === l {
+                            self.listener = nil
+                            if self.mainRetryCount < 3 {
+                                self.mainRetryCount += 1
+                                shouldRetry = true
+                            }
+                        }
+                        self.stateLock.unlock()
+                        l.cancel()
+                        if shouldRetry {
+                            self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                                self?.start()
+                            }
+                        }
+                    case .cancelled:
                         self.stateLock.lock()
                         if self.listener === l { self.listener = nil }
                         self.stateLock.unlock()
@@ -263,7 +304,28 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             l.stateUpdateHandler = { [weak self] st in
                 guard let self else { return }
                 switch st {
-                case .failed, .cancelled:
+                case .ready:
+                    self.stateLock.lock()
+                    self.lanRetryCount = 0
+                    self.stateLock.unlock()
+                case .failed:
+                    var shouldRetry = false
+                    self.stateLock.lock()
+                    if self.lanRelayListener === l {
+                        self.lanRelayListener = nil
+                        if self.lanRetryCount < 3 {
+                            self.lanRetryCount += 1
+                            shouldRetry = true
+                        }
+                    }
+                    self.stateLock.unlock()
+                    l.cancel()
+                    if shouldRetry {
+                        self.queue.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                            self?.ensureLanAudioRelayReady()
+                        }
+                    }
+                case .cancelled:
                     self.stateLock.lock()
                     if self.lanRelayListener === l { self.lanRelayListener = nil }
                     self.stateLock.unlock()
@@ -337,14 +399,16 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
     }
 
     private func handleConnection(_ conn: NWConnection, isLanRelay: Bool) {
-        conn.start(queue: queue)
-        let acc = RequestAccumulator(isLanRelay: isLanRelay)
+        let connQueue = DispatchQueue(label: "com.charms3.localhttp.conn", target: queue)
+        let acc = RequestAccumulator(isLanRelay: isLanRelay, connQueue: connQueue)
+        conn.start(queue: connQueue)
         resetIdleTimer(conn: conn, acc: acc)
         receiveNext(conn: conn, acc: acc)
     }
 
     private final class RequestAccumulator: @unchecked Sendable {
         let isLanRelay: Bool
+        let connQueue: DispatchQueue
         var buffer = Data()
         var headerEnd: Int? = nil
         var contentLength: Int = 0
@@ -353,8 +417,9 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
         var idleWork: DispatchWorkItem? = nil
         var finished: Bool = false
 
-        init(isLanRelay: Bool) {
+        init(isLanRelay: Bool, connQueue: DispatchQueue) {
             self.isLanRelay = isLanRelay
+            self.connQueue = connQueue
         }
     }
 
@@ -366,7 +431,13 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             conn.cancel()
         }
         acc.idleWork = work
-        queue.asyncAfter(deadline: .now() + 15.0, execute: work)
+        acc.connQueue.asyncAfter(deadline: .now() + 15.0, execute: work)
+    }
+
+    private enum ChunkCheckStatus {
+        case complete
+        case incomplete
+        case invalid
     }
 
     private func receiveNext(conn: NWConnection, acc: RequestAccumulator) {
@@ -418,18 +489,36 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
 
             if let hEnd = acc.headerEnd {
                 if acc.isChunked {
-                    if self.isChunkedBodyComplete(acc.buffer, from: hEnd) || isComplete || error != nil {
+                    switch self.checkChunkedBody(acc.buffer, from: hEnd) {
+                    case .complete:
                         acc.finished = true
                         acc.idleWork?.cancel()
-                        self.dispatchRaw(conn: conn, raw: acc.buffer, headerEnd: hEnd, isChunked: true, isLanRelay: acc.isLanRelay)
+                        self.dispatchRaw(conn: conn, raw: acc.buffer, headerEnd: hEnd, contentLength: nil, isChunked: true, isLanRelay: acc.isLanRelay)
                         return
+                    case .invalid:
+                        acc.finished = true
+                        acc.idleWork?.cancel()
+                        self.sendResponse(conn: conn, resp: .text("Bad Chunked Body", status: 400))
+                        return
+                    case .incomplete:
+                        if isComplete || error != nil {
+                            acc.finished = true
+                            acc.idleWork?.cancel()
+                            conn.cancel()
+                            return
+                        }
                     }
                 } else {
                     let bodyHave = acc.buffer.count - hEnd
-                    if bodyHave >= acc.contentLength || isComplete || error != nil {
+                    if bodyHave >= acc.contentLength {
                         acc.finished = true
                         acc.idleWork?.cancel()
-                        self.dispatchRaw(conn: conn, raw: acc.buffer, headerEnd: hEnd, isChunked: false, isLanRelay: acc.isLanRelay)
+                        self.dispatchRaw(conn: conn, raw: acc.buffer, headerEnd: hEnd, contentLength: acc.contentLength, isChunked: false, isLanRelay: acc.isLanRelay)
+                        return
+                    } else if isComplete || error != nil {
+                        acc.finished = true
+                        acc.idleWork?.cancel()
+                        conn.cancel()
                         return
                     }
                 }
@@ -444,28 +533,30 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
         }
     }
 
-    private func isChunkedBodyComplete(_ data: Data, from start: Int) -> Bool {
+    private func checkChunkedBody(_ data: Data, from start: Int) -> ChunkCheckStatus {
         var idx = start
         let crlf = Data("\r\n".utf8)
         while idx < data.endIndex {
-            guard let lineEnd = data.range(of: crlf, in: idx..<data.endIndex) else { return false }
+            guard let lineEnd = data.range(of: crlf, in: idx..<data.endIndex) else { return .incomplete }
             let sizeStr = String(data: data[idx..<lineEnd.lowerBound], encoding: .utf8)?
                 .split(separator: ";").first?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard let sz = Int(sizeStr, radix: 16), sz >= 0 else { return true }
+            guard !sizeStr.isEmpty, sizeStr.count <= 8,
+                  let sz = Int(sizeStr, radix: 16), sz >= 0, sz <= Self.maxLocalBodyBytes else {
+                return .invalid
+            }
             if sz == 0 {
-                // Expect trailing CRLF (or trailers ending in CRLFCRLF)
                 let tailStart = lineEnd.upperBound
                 if tailStart + 2 <= data.endIndex && data[tailStart] == 13 && data[tailStart + 1] == 10 {
-                    return true
+                    return .complete
                 }
-                return data.range(of: Data("\r\n\r\n".utf8), in: lineEnd.lowerBound..<data.endIndex) != nil
+                return data.range(of: Data("\r\n\r\n".utf8), in: lineEnd.lowerBound..<data.endIndex) != nil ? .complete : .incomplete
             }
-            let nextChunk = lineEnd.upperBound + sz + 2
-            if nextChunk > data.endIndex { return false }
-            idx = nextChunk
+            let remaining = data.endIndex - lineEnd.upperBound
+            if remaining < sz + 2 { return .incomplete }
+            idx = lineEnd.upperBound + sz + 2
         }
-        return false
+        return .incomplete
     }
 
     private func decodeChunked(_ data: Data) -> Data {
@@ -477,16 +568,20 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             let sizeStr = String(data: data[idx..<lineEnd.lowerBound], encoding: .utf8)?
                 .split(separator: ";").first?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
-            guard let sz = Int(sizeStr, radix: 16), sz > 0 else { break }
+            guard sizeStr.count <= 8,
+                  let sz = Int(sizeStr, radix: 16), sz > 0, sz <= Self.maxLocalBodyBytes else { break }
             let bodyStart = lineEnd.upperBound
-            let bodyEnd = min(data.endIndex, bodyStart + sz)
+            let avail = data.endIndex - bodyStart
+            if avail <= 0 { break }
+            let take = min(avail, sz)
+            let bodyEnd = bodyStart + take
             out.append(data[bodyStart..<bodyEnd])
-            idx = min(data.endIndex, bodyEnd + 2)
+            idx = (data.endIndex - bodyEnd >= 2) ? (bodyEnd + 2) : data.endIndex
         }
         return out
     }
 
-    private func dispatchRaw(conn: NWConnection, raw: Data, headerEnd: Int, isChunked: Bool, isLanRelay: Bool) {
+    private func dispatchRaw(conn: NWConnection, raw: Data, headerEnd: Int, contentLength: Int?, isChunked: Bool, isLanRelay: Bool) {
         let headerStr = String(data: raw[..<(headerEnd - 4)], encoding: .utf8) ?? ""
         let lines = headerStr.components(separatedBy: "\r\n")
         guard let reqLine = lines.first else { conn.cancel(); return }
@@ -525,7 +620,17 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             }
         }
 
-        let rawBody = raw.count > headerEnd ? Data(raw[headerEnd...]) : Data()
+        let rawBody: Data
+        if raw.count > headerEnd {
+            if let cl = contentLength, !isChunked {
+                let end = min(raw.count, headerEnd + cl)
+                rawBody = Data(raw[headerEnd..<end])
+            } else {
+                rawBody = Data(raw[headerEnd...])
+            }
+        } else {
+            rawBody = Data()
+        }
         let body = isChunked ? decodeChunked(rawBody) : rawBody
         let req = LocalHTTPRequest(method: method, path: path, query: query, headers: headers, body: body)
 
@@ -708,6 +813,19 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
             sendResponse(conn: conn, resp: resp)
             return
         }
+        if let fUrl = resp.fileURL,
+           let fileSize = (try? FileManager.default.attributesOfItem(atPath: fUrl.path)[.size] as? NSNumber)?.intValue,
+           let fh = try? FileHandle(forReadingFrom: fUrl) {
+            var hdr = "HTTP/1.1 200 OK\r\n"
+            hdr += "Content-Type: \(resp.contentType)\r\n"
+            hdr += "Content-Length: \(fileSize)\r\n"
+            hdr += "Connection: close\r\n\r\n"
+            conn.send(content: Data(hdr.utf8), completion: .contentProcessed { [weak self] err in
+                if err != nil { try? fh.close(); conn.cancel(); return }
+                self?.sendNextPacedFileChunk(conn: conn, handle: fh, remaining: fileSize)
+            })
+            return
+        }
         var hdr = "HTTP/1.1 200 OK\r\n"
         hdr += "Content-Type: \(resp.contentType)\r\n"
         hdr += "Content-Length: \(resp.body.count)\r\n"
@@ -716,6 +834,35 @@ final class CharmLocalHTTPServer: @unchecked Sendable {
         conn.send(content: hdrData, completion: .contentProcessed { [weak self] err in
             if err != nil { conn.cancel(); return }
             self?.sendNextStreamChunk(conn: conn, body: resp.body, offset: 0)
+        })
+    }
+
+    private func sendNextPacedFileChunk(conn: NWConnection, handle: FileHandle, remaining: Int) {
+        switch conn.state {
+        case .cancelled, .failed:
+            try? handle.close()
+            return
+        default:
+            break
+        }
+        if remaining <= 0 {
+            try? handle.close()
+            conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in conn.cancel() }
+                self.queue.asyncAfter(deadline: .now() + 30.0) { conn.cancel() }
+            })
+            return
+        }
+        let toRead = min(16384, remaining)
+        guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty else {
+            try? handle.close()
+            conn.cancel()
+            return
+        }
+        let nextRem = remaining - chunk.count
+        conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
+            if err != nil { try? handle.close(); conn.cancel(); return }
+            self?.sendNextPacedFileChunk(conn: conn, handle: handle, remaining: nextRem)
         })
     }
 

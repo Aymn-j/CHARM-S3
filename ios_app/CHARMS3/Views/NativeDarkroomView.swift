@@ -9,10 +9,11 @@ struct NativePhotoRecord: Identifiable, Equatable {
     let height: Int
     let hasLive: Bool
     let durationS: Double
+    let editSig: String
     let edit: [String: Any]
 
     static func == (lhs: NativePhotoRecord, rhs: NativePhotoRecord) -> Bool {
-        lhs.id == rhs.id && lhs.createdAt == rhs.createdAt && lhs.hasLive == rhs.hasLive
+        lhs.id == rhs.id && lhs.createdAt == rhs.createdAt && lhs.hasLive == rhs.hasLive && lhs.editSig == rhs.editSig
     }
 }
 
@@ -28,10 +29,8 @@ struct NativeDarkroomView: View {
     @State private var selectedIds: Set<String> = []
     @State private var activePhotoId: String? = nil
     @State private var showSettings: Bool = false
-    @State private var refreshNonce: Int = 0
     @State private var showDeleteConfirm: Bool = false
-    @State private var shareURLs: [URL] = []
-    @State private var showShareSheet: Bool = false
+    @State private var sharePayload: CharmSharePayload? = nil
 
     private let columns = [
         GridItem(.flexible(), spacing: 3),
@@ -55,7 +54,6 @@ struct NativeDarkroomView: View {
                             ForEach(items) { item in
                                 DarkroomGridCell(
                                     item: item,
-                                    nonce: refreshNonce,
                                     selecting: selecting,
                                     isSelected: selectedIds.contains(item.id)
                                 )
@@ -76,10 +74,11 @@ struct NativeDarkroomView: View {
             if selecting && !selectedIds.isEmpty {
                 selectionBar
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 96)
+                    .padding(.bottom, 12)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .charmToastOverlay(store.toastMessage)
         .animation(.spring(duration: 0.28, bounce: 0.22), value: selecting)
         .onAppear { reloadPhotos() }
         .onReceive(NotificationCenter.default.publisher(for: PhonePhotoVault.photosChangedNotification)) { _ in
@@ -108,8 +107,8 @@ struct NativeDarkroomView: View {
         .sheet(isPresented: $showSettings) {
             NativeSettingsView(store: store, currentScreenName: "Darkroom")
         }
-        .sheet(isPresented: $showShareSheet) {
-            ActivityShareSheet(items: shareURLs)
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
         }
         .confirmationDialog(
             "Delete \(selectedIds.count) item\(selectedIds.count == 1 ? "" : "s")?",
@@ -117,13 +116,18 @@ struct NativeDarkroomView: View {
             titleVisibility: .visible
         ) {
             Button("Delete", role: .destructive) {
-                for id in selectedIds {
-                    _ = PhonePhotoVault.shared.deletePhoto(id: id)
-                }
+                let idsToDelete = Array(selectedIds)
                 selectedIds.removeAll()
                 selecting = false
-                reloadPhotos()
                 CharmHaptics.shared.medium()
+                Task.detached(priority: .userInitiated) {
+                    for id in idsToDelete {
+                        _ = PhonePhotoVault.shared.deletePhoto(id: id)
+                    }
+                    await MainActor.run {
+                        reloadPhotos()
+                    }
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -216,19 +220,23 @@ struct NativeDarkroomView: View {
             HStack(spacing: 16) {
                 Button {
                     CharmHaptics.shared.light()
-                    var urls: [URL] = []
-                    for id in selectedIds {
-                        if let v = PhonePhotoVault.shared.videoFileURL(id: id) {
-                            urls.append(v)
-                        } else if let (d, _) = PhonePhotoVault.shared.fileData(id: id, kind: "rendered") {
-                            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("CHARM_\(id).jpg")
-                            try? d.write(to: tmp, options: .atomic)
-                            urls.append(tmp)
+                    let ids = Array(selectedIds)
+                    Task.detached(priority: .userInitiated) {
+                        var urls: [URL] = []
+                        for id in ids {
+                            if let v = PhonePhotoVault.shared.videoFileURL(id: id) {
+                                urls.append(v)
+                            } else if let (d, _) = PhonePhotoVault.shared.fileData(id: id, kind: "rendered") {
+                                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("CHARM_\(id).jpg")
+                                try? d.write(to: tmp, options: .atomic)
+                                urls.append(tmp)
+                            }
                         }
-                    }
-                    if !urls.isEmpty {
-                        shareURLs = urls
-                        showShareSheet = true
+                        if !urls.isEmpty {
+                            await MainActor.run {
+                                sharePayload = CharmSharePayload(items: urls)
+                            }
+                        }
                     }
                 } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
@@ -287,6 +295,8 @@ struct NativeDarkroomView: View {
             guard let id = r["id"] as? String else { return nil }
             let meta = r["meta"] as? [String: Any]
             let dur = (meta?["duration_s"] as? Double) ?? 0.0
+            let ed = (r["edit"] as? [String: Any]) ?? PhonePhotoVault.defaultEdit
+            let sig = "\(ed["preset"] ?? "")|\(ed["rotate"] ?? 0)|\(ed["exposure"] ?? 0)|\(ed["contrast"] ?? 0)|\(ed["warmth"] ?? 0)|\(ed["saturation"] ?? 0)|\(ed["zoom"] ?? 1)|\(ed["undistort"] ?? 25)"
             return NativePhotoRecord(
                 id: id,
                 createdAt: (r["created_at"] as? Int) ?? 0,
@@ -295,16 +305,15 @@ struct NativeDarkroomView: View {
                 height: (r["height"] as? Int) ?? 0,
                 hasLive: (r["has_live"] as? Bool) ?? false,
                 durationS: dur,
-                edit: (r["edit"] as? [String: Any]) ?? PhonePhotoVault.defaultEdit
+                editSig: sig,
+                edit: ed
             )
         }
-        refreshNonce += 1
     }
 }
 
 private struct DarkroomGridCell: View {
     let item: NativePhotoRecord
-    let nonce: Int
     let selecting: Bool
     let isSelected: Bool
 
@@ -357,7 +366,7 @@ private struct DarkroomGridCell: View {
             .opacity(selecting && isSelected ? 0.82 : 1.0)
         }
         .aspectRatio(1, contentMode: .fit)
-        .task(id: "\(item.id)_\(nonce)") {
+        .task(id: "\(item.id)_\(item.editSig)") {
             let pid = item.id
             let img: UIImage? = await Task.detached(priority: .userInitiated) {
                 if let (d, _) = PhonePhotoVault.shared.fileData(id: pid, kind: "thumb") {
@@ -365,6 +374,7 @@ private struct DarkroomGridCell: View {
                 }
                 return nil
             }.value
+            guard !Task.isCancelled else { return }
             await MainActor.run { self.thumb = img }
         }
     }
@@ -449,14 +459,16 @@ struct NativePhotoDetailView: View {
     @State private var origImage: UIImage? = nil
     @State private var peekingOriginal: Bool = false
     @State private var zoomScale: CGFloat = 1.0
+    @State private var pinchBaseScale: CGFloat = 1.0
     @State private var isEditing: Bool = false
     @State private var editDict: [String: Any] = PhonePhotoVault.defaultEdit
     @State private var activeParam: EditParam = .exposure
     @State private var lookThumbs: [String: UIImage] = [:]
     @State private var savingEdit: Bool = false
+    @State private var loadTask: Task<Void, Never>? = nil
     @State private var previewTask: Task<Void, Never>? = nil
-    @State private var shareItem: URL? = nil
-    @State private var showShare: Bool = false
+    @State private var lookTask: Task<Void, Never>? = nil
+    @State private var sharePayload: CharmSharePayload? = nil
     @State private var showDeleteConfirm: Bool = false
 
     init(items: [NativePhotoRecord], initialId: String, onPlayVideo: @escaping (String) -> Void, onDeleted: @escaping () -> Void) {
@@ -490,17 +502,23 @@ struct NativePhotoDetailView: View {
                                 .clipped()
                                 .gesture(
                                     MagnificationGesture()
-                                        .onChanged { v in zoomScale = max(1.0, min(4.0, v)) }
-                                        .onEnded { v in
+                                        .onChanged { v in
+                                            zoomScale = max(1.0, min(4.0, pinchBaseScale * v))
+                                        }
+                                        .onEnded { _ in
+                                            let finalScale: CGFloat = zoomScale < 1.15 ? 1.0 : min(4.0, zoomScale)
+                                            pinchBaseScale = finalScale
                                             withAnimation(.spring(duration: 0.25)) {
-                                                zoomScale = v < 1.15 ? 1.0 : min(4.0, v)
+                                                zoomScale = finalScale
                                             }
                                         }
                                 )
                                 .onTapGesture(count: 2) {
                                     CharmHaptics.shared.light()
+                                    let target: CGFloat = zoomScale > 1.2 ? 1.0 : 2.5
+                                    pinchBaseScale = target
                                     withAnimation(.spring(duration: 0.28, bounce: 0.2)) {
-                                        zoomScale = zoomScale > 1.2 ? 1.0 : 2.5
+                                        zoomScale = target
                                     }
                                 }
                                 .onLongPressGesture(minimumDuration: 0.22, pressing: { pressing in
@@ -536,13 +554,23 @@ struct NativePhotoDetailView: View {
         }
         .animation(.spring(duration: 0.28, bounce: 0.2), value: isEditing)
         .onAppear { loadCurrentPhoto() }
+        .onDisappear {
+            loadTask?.cancel()
+            previewTask?.cancel()
+            lookTask?.cancel()
+        }
         .onChange(of: currentId) { _, _ in
+            loadTask?.cancel()
+            previewTask?.cancel()
+            lookTask?.cancel()
+            lookThumbs = [:]
             zoomScale = 1.0
+            pinchBaseScale = 1.0
             isEditing = false
             loadCurrentPhoto()
         }
-        .sheet(isPresented: $showShare) {
-            if let url = shareItem { ActivityShareSheet(items: [url]) }
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
         }
         .confirmationDialog("Delete this photo?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -561,6 +589,8 @@ struct NativePhotoDetailView: View {
                 Button {
                     CharmHaptics.shared.light()
                     if isEditing {
+                        previewTask?.cancel()
+                        lookTask?.cancel()
                         isEditing = false
                         loadCurrentPhoto()
                     } else {
@@ -631,11 +661,22 @@ struct NativePhotoDetailView: View {
             HStack(spacing: 16) {
                 Button {
                     CharmHaptics.shared.light()
-                    if let (d, _) = PhonePhotoVault.shared.fileData(id: currentId, kind: "rendered") {
-                        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("CHARM_\(currentId).jpg")
-                        try? d.write(to: tmp, options: .atomic)
-                        shareItem = tmp
-                        showShare = true
+                    let pid = currentId
+                    let isVid = currentRecord?.hasLive == true
+                    Task.detached(priority: .userInitiated) {
+                        var shareURL: URL? = nil
+                        if isVid, let v = PhonePhotoVault.shared.videoFileURL(id: pid) {
+                            shareURL = v
+                        } else if let (d, _) = PhonePhotoVault.shared.fileData(id: pid, kind: "rendered") {
+                            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("CHARM_\(pid).jpg")
+                            try? d.write(to: tmp, options: .atomic)
+                            shareURL = tmp
+                        }
+                        if let url = shareURL {
+                            await MainActor.run {
+                                self.sharePayload = CharmSharePayload(items: [url])
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
@@ -758,10 +799,6 @@ struct NativePhotoDetailView: View {
                                     .foregroundStyle(isSel ? .white : .white.opacity(0.60))
                             }
                         }
-                        .onTapGesture(count: 2) {
-                            CharmHaptics.shared.light()
-                            setParamValue(param, value: param.defaultVal)
-                        }
                     }
 
                     Button {
@@ -791,8 +828,19 @@ struct NativePhotoDetailView: View {
                     Text(activeParam.label)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
-                    Spacer()
                     let val = paramValue(activeParam)
+                    if abs(val - activeParam.defaultVal) > 0.01 {
+                        Button("Reset") {
+                            CharmHaptics.shared.light()
+                            setParamValue(activeParam, value: activeParam.defaultVal)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                    Spacer()
                     Text(activeParam == .zoom ? String(format: "%.1f×", val) : "\(Int(val.rounded()))")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Color(red: 0.376, green: 0.722, blue: 1.0))
@@ -846,13 +894,17 @@ struct NativePhotoDetailView: View {
             guard !Task.isCancelled else { return }
             if let jpg = PhonePhotoVault.shared.previewPhotoJPEG(id: pid, edit: ed),
                let img = UIImage(data: jpg) {
-                await MainActor.run { self.displayImage = img }
+                await MainActor.run {
+                    guard self.currentId == pid && self.isEditing else { return }
+                    self.displayImage = img
+                }
             }
         }
     }
 
     private func saveEdits() {
         savingEdit = true
+        previewTask?.cancel()
         let pid = currentId
         let ed = editDict
         Task.detached(priority: .userInitiated) {
@@ -867,12 +919,17 @@ struct NativePhotoDetailView: View {
     }
 
     private func loadCurrentPhoto() {
+        loadTask?.cancel()
         let pid = currentId
-        editDict = currentRecord?.edit ?? PhonePhotoVault.defaultEdit
-        Task.detached(priority: .userInitiated) {
+        let fallbackEdit = currentRecord?.edit ?? PhonePhotoVault.defaultEdit
+        loadTask = Task.detached(priority: .userInitiated) {
+            let freshEdit = (PhonePhotoVault.shared.getPhoto(pid)?["edit"] as? [String: Any]) ?? fallbackEdit
             let rend: UIImage? = PhonePhotoVault.shared.fileData(id: pid, kind: "rendered").flatMap { UIImage(data: $0.0) }
             let aligned: UIImage? = PhonePhotoVault.shared.fileData(id: pid, kind: "raw_aligned").flatMap { UIImage(data: $0.0) }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard self.currentId == pid else { return }
+                self.editDict = freshEdit
                 self.displayImage = rend ?? aligned
                 self.origImage = aligned ?? rend
             }
@@ -880,17 +937,23 @@ struct NativePhotoDetailView: View {
     }
 
     private func loadLookPreviews() {
+        lookTask?.cancel()
         let pid = currentId
-        Task.detached(priority: .utility) {
+        lookTask = Task.detached(priority: .utility) {
             let map = PhonePhotoVault.shared.filterPreviewsBase64(id: pid)
             var decoded: [String: UIImage] = [:]
             for (k, b64) in map {
+                guard !Task.isCancelled else { return }
                 let raw = b64.replacingOccurrences(of: "data:image/jpeg;base64,", with: "")
                 if let d = Data(base64Encoded: raw), let img = UIImage(data: d) {
                     decoded[k] = img
                 }
             }
-            await MainActor.run { self.lookThumbs = decoded }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.currentId == pid else { return }
+                self.lookThumbs = decoded
+            }
         }
     }
 }

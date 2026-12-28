@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WatchAudioView: View {
     @EnvironmentObject private var client: WatchSessionClient
+    @Environment(\.scenePhase) private var scenePhase
     let isActivePage: Bool
 
     @State private var crownVol: Double = 78.0
@@ -14,8 +15,7 @@ struct WatchAudioView: View {
             let fg: Color = client.nightVisionRed ? Color(red: 1.0, green: 0.34, blue: 0.30) : .white
 
             ZStack(alignment: .trailing) {
-                ScrollView {
-                VStack(spacing: isLarge ? 9 : 6) {
+                VStack(spacing: isLarge ? 7 : 4) {
                     // Track Title + Live Animated Equalizer + Speaker Target Pill
                     VStack(spacing: 4) {
                         HStack(spacing: 5) {
@@ -136,11 +136,11 @@ struct WatchAudioView: View {
                         }
                     }
                 }
-                .padding(.top, 26)
-                .padding(.bottom, 18)
+                .padding(.top, isLarge ? 22 : 16)
+                .padding(.bottom, isLarge ? 12 : 8)
                 .padding(.horizontal, 6)
                 .padding(.trailing, 8)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
                 // Right-Edge Crown Volume Pill Bar
                 VStack {
@@ -189,10 +189,11 @@ struct WatchAudioView: View {
             crownFocused = isActivePage
             crownVol = Double(client.spkVolume)
         }
-        .task(id: "\(isActivePage)-\(client.spkPlaying)") {
-            guard isActivePage && client.spkPlaying else { return }
+        .task(id: "\(isActivePage)-\(client.spkPlaying)-\(scenePhase == .active)") {
+            guard isActivePage && client.spkPlaying && scenePhase == .active else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 140_000_000)
+                guard !Task.isCancelled else { break }
                 await MainActor.run {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         eqPhase += 0.65

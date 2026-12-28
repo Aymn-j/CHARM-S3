@@ -59,6 +59,8 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
     private var presetDebounceWork: DispatchWorkItem?
     private var toastClearWork: DispatchWorkItem?
     private var shutterTimeoutWork: DispatchWorkItem?
+    private let thumbLock = NSLock()
+    private var isFetchingThumb: Bool = false
 
     private override init() {
         super.init()
@@ -103,23 +105,50 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
     }
 
     func requestLiveThumb() {
+        thumbLock.lock()
+        if isFetchingThumb {
+            thumbLock.unlock()
+            return
+        }
+        isFetchingThumb = true
+        thumbLock.unlock()
+
         if WCSession.isSupported() && WCSession.default.isReachable {
             WCSession.default.sendMessage(["cmd": "thumb_req"], replyHandler: { [weak self] reply in
-                self?.applySnapshot(reply)
+                guard let self else { return }
+                self.thumbLock.lock()
+                self.isFetchingThumb = false
+                self.thumbLock.unlock()
+                self.applySnapshot(reply)
                 if let d = reply["thumb"] as? Data, let img = UIImage(data: d) {
                     DispatchQueue.main.async {
-                        self?.liveThumb = img
+                        self.liveThumb = img
                     }
                 }
-            }, errorHandler: nil)
+            }, errorHandler: { [weak self] _ in
+                guard let self else { return }
+                self.thumbLock.lock()
+                self.isFetchingThumb = false
+                self.thumbLock.unlock()
+            })
         } else {
-            Task { await pollDirectEspStatus() }
+            Task { [weak self] in
+                guard let self else { return }
+                await self.pollDirectEspStatus()
+                self.thumbLock.lock()
+                self.isFetchingThumb = false
+                self.thumbLock.unlock()
+            }
         }
     }
 
     func triggerSnap() {
-        guard !busyShutter else { return }
-        DispatchQueue.main.async {
+        Task { await triggerSnapAsync() }
+    }
+
+    func triggerSnapAsync() async {
+        let alreadyBusy: Bool = await MainActor.run {
+            if self.busyShutter { return true }
             self.busyShutter = true
             self.shutterTimeoutWork?.cancel()
             let timeout = DispatchWorkItem { [weak self] in
@@ -129,25 +158,33 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
                 self.showToast("Capture timed out")
             }
             self.shutterTimeoutWork = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: timeout)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9.5, execute: timeout)
+            WKInterfaceDevice.current().play(.click)
+            return false
         }
-        WKInterfaceDevice.current().play(.click)
+        guard !alreadyBusy else { return }
 
         if WCSession.isSupported() && WCSession.default.isReachable {
-            WCSession.default.sendMessage(["cmd": "snap"], replyHandler: { [weak self] reply in
-                self?.applySnapshot(reply)
-                let ok = (reply["ok"] as? Bool) ?? true
-                DispatchQueue.main.async {
-                    self?.shutterTimeoutWork?.cancel()
-                    self?.busyShutter = false
-                    WKInterfaceDevice.current().play(ok ? .success : .failure)
-                    self?.showToast(ok ? "Saved Photo" : "Snap failed")
-                }
-            }, errorHandler: { [weak self] _ in
-                Task { await self?.directSnap() }
-            })
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                WCSession.default.sendMessage(["cmd": "snap"], replyHandler: { [weak self] reply in
+                    self?.applySnapshot(reply)
+                    let ok = (reply["ok"] as? Bool) ?? true
+                    DispatchQueue.main.async {
+                        self?.shutterTimeoutWork?.cancel()
+                        self?.busyShutter = false
+                        WKInterfaceDevice.current().play(ok ? .success : .failure)
+                        self?.showToast(ok ? "Saved Photo" : "Snap failed")
+                        cont.resume()
+                    }
+                }, errorHandler: { [weak self] _ in
+                    Task {
+                        await self?.directSnap()
+                        cont.resume()
+                    }
+                })
+            }
         } else {
-            Task { await directSnap() }
+            await directSnap()
         }
     }
 
@@ -176,13 +213,32 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
     }
 
     func triggerAlarm() {
-        WKInterfaceDevice.current().play(.notification)
-        if WCSession.isSupported() && WCSession.default.isReachable {
-            sendPhoneCommand(["cmd": "sentry_alarm"], hapticOnSuccess: .notification)
-        } else {
-            Task { await directPost("/api/hardware/command", body: ["cmd": "CHIME 1"]) }
+        Task { await triggerAlarmAsync() }
+    }
+
+    func triggerAlarmAsync() async {
+        await MainActor.run {
+            WKInterfaceDevice.current().play(.notification)
+            self.showToast("Alert Sent")
         }
-        showToast("Alert Sent")
+        if WCSession.isSupported() && WCSession.default.isReachable {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                WCSession.default.sendMessage(["cmd": "sentry_alarm"], replyHandler: { [weak self] reply in
+                    self?.applySnapshot(reply)
+                    DispatchQueue.main.async {
+                        WKInterfaceDevice.current().play(.notification)
+                        cont.resume()
+                    }
+                }, errorHandler: { [weak self] _ in
+                    Task {
+                        await self?.directPost("/api/hardware/command", body: ["cmd": "CHIME 1"])
+                        cont.resume()
+                    }
+                })
+            }
+        } else {
+            await directPost("/api/hardware/command", body: ["cmd": "CHIME 1"])
+        }
     }
 
     func togglePlayPause() {
@@ -349,7 +405,10 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
 
     private func directSnap() async {
         guard let url = URL(string: "\(directHost)/api/capture?save=1") else {
-            DispatchQueue.main.async { self.busyShutter = false }
+            DispatchQueue.main.async {
+                self.shutterTimeoutWork?.cancel()
+                self.busyShutter = false
+            }
             return
         }
         var req = URLRequest(url: url, timeoutInterval: 8.0)
@@ -359,6 +418,7 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
             let ok = (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
             let img = UIImage(data: data)
             DispatchQueue.main.async {
+                self.shutterTimeoutWork?.cancel()
                 self.busyShutter = false
                 if let img { self.liveThumb = img }
                 WKInterfaceDevice.current().play(ok ? .success : .failure)
@@ -366,6 +426,7 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
             }
         } catch {
             DispatchQueue.main.async {
+                self.shutterTimeoutWork?.cancel()
                 self.busyShutter = false
                 WKInterfaceDevice.current().play(.failure)
                 self.showToast("Offline")
@@ -429,9 +490,17 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        applySnapshot(message)
-        if let alertType = message["alert_type"] as? String {
-            let title = (message["title"] as? String) ?? "CHARM-S3 Alert"
+        handleIncomingPayload(message)
+    }
+
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        handleIncomingPayload(userInfo)
+    }
+
+    private func handleIncomingPayload(_ payload: [String: Any]) {
+        applySnapshot(payload)
+        if let alertType = payload["alert_type"] as? String {
+            let title = (payload["title"] as? String) ?? "CHARM-S3 Alert"
             DispatchQueue.main.async {
                 if alertType == "doorbell" {
                     WKInterfaceDevice.current().play(.notification)

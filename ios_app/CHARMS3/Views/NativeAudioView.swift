@@ -34,8 +34,7 @@ struct NativeAudioView: View {
     @State private var renameText: String = ""
     @State private var voiceNotes: [NativeVoiceNoteItem] = []
     @State private var voiceNoteTitle: String = ""
-    @State private var shareURL: URL? = nil
-    @State private var showShare: Bool = false
+    @State private var sharePayload: CharmSharePayload? = nil
 
     private let eqPresets: [(id: String, label: String)] = [
         ("flat", "Flat"), ("studio", "Studio"), ("night_soft", "Night Soft"),
@@ -97,6 +96,10 @@ struct NativeAudioView: View {
         .onAppear {
             store.refreshLibraryFromVault()
             reloadVoiceNotes()
+            let spk = PhoneMusicVault.shared.speakerStatusJSON()
+            if let eq = spk["eq_mode"] as? String, !eq.isEmpty { eqMode = eq }
+            let rem = (spk["sleep_remaining_s"] as? Double) ?? 0
+            sleepMinutes = rem > 30 ? Int((rem / 60.0).rounded()) : 0
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -115,9 +118,10 @@ struct NativeAudioView: View {
         .sheet(isPresented: $showSettings) {
             NativeSettingsView(store: store, currentScreenName: "Audio")
         }
-        .sheet(isPresented: $showShare) {
-            if let u = shareURL { ActivityShareSheet(items: [u]) }
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
         }
+        .charmToastOverlay(store.toastMessage)
         .alert("Rename Track", isPresented: Binding(
             get: { renamingTrack != nil },
             set: { if !$0 { renamingTrack = nil } }
@@ -225,7 +229,7 @@ struct NativeAudioView: View {
                 if filteredTracks.isEmpty {
                     emptyMusicCard
                 } else {
-                    VStack(spacing: 6) {
+                    LazyVStack(spacing: 6) {
                         ForEach(filteredTracks) { tr in
                             trackRow(tr)
                         }
@@ -238,7 +242,7 @@ struct NativeAudioView: View {
     }
 
     private var nowPlayingCard: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+        TimelineView(.animation(minimumInterval: 0.25, paused: !(store.spkPlaying && !store.spkPaused))) { _ in
             let elapsed = dragProgress ?? store.interpolatedElapsedS
             let dur = max(1.0, store.spkDurationS)
             VStack(spacing: 14) {
@@ -619,32 +623,37 @@ struct NativeAudioView: View {
 
                                 Spacer()
 
+                                let playingNote = store.spkPlaying && !store.spkPaused && store.spkTrackId == note.id
                                 Button {
                                     CharmHaptics.shared.light()
                                     Task {
-                                        let encId = note.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? note.id
-                                        let res = await CharmStudioRouter.shared.invokeNativeAPI(
-                                            path: "/api/lectures/\(encId)/play_speaker",
-                                            body: ["target": store.spkOutputTarget, "volume": store.spkVolume]
-                                        )
-                                        if let detail = res["detail"] as? String {
-                                            store.showToast(detail)
+                                        if playingNote {
+                                            _ = await CharmStudioRouter.shared.invokeNativeAPI(path: "/api/speaker/stop", body: [:])
+                                        } else {
+                                            let encId = note.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? note.id
+                                            let res = await CharmStudioRouter.shared.invokeNativeAPI(
+                                                path: "/api/lectures/\(encId)/play_speaker",
+                                                body: ["target": store.spkOutputTarget, "volume": store.spkVolume]
+                                            )
+                                            if let detail = res["detail"] as? String {
+                                                store.showToast(detail)
+                                            }
                                         }
+                                        await store.refreshStatusNow()
                                     }
                                 } label: {
-                                    Image(systemName: "play.fill")
+                                    Image(systemName: playingNote ? "stop.fill" : "play.fill")
                                         .font(.subheadline)
                                         .foregroundStyle(.white)
                                         .frame(width: 38, height: 38)
-                                        .charmCircleGlass(interactive: true)
+                                        .charmCircleGlass(tint: playingNote ? .orange.opacity(0.35) : nil, interactive: true)
                                 }
                                 .buttonStyle(CharmInteractiveButtonStyle())
 
                                 Menu {
                                     if let u = PhoneLectureVault.shared.fileURL(id: note.id) {
                                         Button {
-                                            shareURL = u
-                                            showShare = true
+                                            sharePayload = CharmSharePayload(items: [u])
                                         } label: {
                                             Label("Share", systemImage: "square.and.arrow.up")
                                         }
@@ -749,35 +758,46 @@ struct NativeAudioView: View {
         let audioExts: Set<String> = ["mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "opus"]
         importProgressText = "Scanning files…"
         Task.detached(priority: .userInitiated) {
+            // Keep parent folder security scopes active until ALL files finish copying!
+            var scopedParents: [URL] = []
+            defer {
+                for s in scopedParents { s.stopAccessingSecurityScopedResource() }
+            }
             var collected: [URL] = []
             var folderName: String? = nil
             for u in urls {
-                let scoped = u.startAccessingSecurityScopedResource()
-                defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+                if u.startAccessingSecurityScopedResource() {
+                    scopedParents.append(u)
+                }
                 var isDir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue {
                     folderName = u.lastPathComponent
-                    if let en = FileManager.default.enumerator(at: u, includingPropertiesForKeys: [.isRegularFileKey]) {
+                    if let en = FileManager.default.enumerator(
+                        at: u,
+                        includingPropertiesForKeys: [.isRegularFileKey],
+                        options: [.skipsHiddenFiles]
+                    ) {
                         for case let f as URL in en {
+                            if f.lastPathComponent.hasPrefix("._") { continue }
                             if audioExts.contains(f.pathExtension.lowercased()) {
                                 collected.append(f)
                             }
                         }
                     }
-                } else if audioExts.contains(u.pathExtension.lowercased()) {
+                } else if !u.lastPathComponent.hasPrefix("._") && audioExts.contains(u.pathExtension.lowercased()) {
                     collected.append(u)
                 }
             }
+            collected.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
             var pid = "p_default"
             if let fn = folderName, !fn.isEmpty {
-                let (pl, _) = PhoneMusicVault.shared.createPlaylist(name: fn)
-                if let createdId = pl["id"] as? String { pid = createdId }
+                pid = PhoneMusicVault.shared.findOrCreatePlaylist(name: fn)
             }
             var added = 0
             var skippedDupes = 0
             for (idx, fileURL) in collected.enumerated() {
-                let scoped = fileURL.startAccessingSecurityScopedResource()
-                defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+                let childScoped = fileURL.startAccessingSecurityScopedResource()
+                defer { if childScoped { fileURL.stopAccessingSecurityScopedResource() } }
                 await MainActor.run {
                     self.importProgressText = "Importing \(idx + 1) of \(collected.count)…"
                 }

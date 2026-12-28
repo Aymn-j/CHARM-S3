@@ -51,7 +51,7 @@ final class WatchBridgeManager: NSObject, WCSessionDelegate, @unchecked Sendable
         if session.isReachable {
             session.sendMessage(msg, replyHandler: nil, errorHandler: nil)
         } else {
-            try? session.updateApplicationContext(msg)
+            session.transferUserInfo(msg)
         }
     }
 

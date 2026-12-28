@@ -221,15 +221,24 @@ final class SentryNotificationManager: NSObject, UNUserNotificationCenterDelegat
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: Self.openIntercomNotification, object: nil)
                 }
+            } else if routeAction == "guest" || reqId.hasPrefix("charm_guest_") {
+                self.lock.lock()
+                self.pendingAction = "guest"
+                self.lock.unlock()
+                await MainActor.run {
+                    NotificationCenter.default.post(name: Self.openGuestInboxNotification, object: nil)
+                }
             } else if routeAction == "darkroom" || reqId.hasPrefix("charm_sentry_") {
                 self.lock.lock()
                 self.pendingAction = "darkroom"
                 self.lock.unlock()
-                DispatchQueue.main.async {
+                await MainActor.run {
                     NotificationCenter.default.post(name: Self.openDarkroomNotification, object: nil)
                 }
             }
-            completionHandler()
+            await MainActor.run {
+                completionHandler()
+            }
         }
     }
 }

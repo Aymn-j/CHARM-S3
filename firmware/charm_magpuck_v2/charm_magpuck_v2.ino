@@ -411,7 +411,7 @@ static String buildTelemetryJson() {
   // FW4: Serialize via ArduinoJson into static char buffer (zero heap fragmentation!)
   static char s_telBuf[2048];
   JsonDocument doc;
-  doc["fw"] = "magpuck_v3.1";
+  doc["fw"] = "magpuck_v3.3";
   doc["batt_pct"] = nullptr;
   doc["batt_mv"] = nullptr;
   doc["charging"] = false;
@@ -491,7 +491,7 @@ static String buildTelemetryJson() {
 
 static String buildDiagJson() {
   JsonDocument doc;
-  doc["fw"] = "magpuck_v3.1";
+  doc["fw"] = "magpuck_v3.3";
   doc["uptime_s"] = (unsigned long)(millis() / 1000UL);
   doc["last_reset"] = resetReasonStr();
   doc["int_free_kb"] = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
@@ -538,7 +538,7 @@ static String buildFullStatusJson() {
   doc["paused"] = false;
   doc["demo"] = false;
   doc["status_msg"] = String("Standalone ESP32 (") + puckStorageName() + ")";
-  doc["fw"] = "magpuck_v3.2";
+  doc["fw"] = "magpuck_v3.3";
   doc["ap_ssid"] = g_puck.apSsid;
   doc["ap_channel"] = g_puck.apChannel;
   doc["captive_portal"] = g_puck.captivePortalOn;
@@ -1359,6 +1359,8 @@ static esp_err_t hIcon(httpd_req_t *req) {
 }
 
 static esp_err_t hStatus(httpd_req_t *req) {
+  // Automatically trust the owner's iPhone once the CHARM app connects, so it skips the Guest Wi-Fi pop-up!
+  trustOwnerClient(req);
   return sendCorsJson(req, buildFullStatusJson());
 }
 
@@ -2211,6 +2213,7 @@ static void startDualHttpServers() {
         {"/api/guest/clear",      HTTP_POST,   hGuestMessagesClear,nullptr},
         {"/api/portal/config",    HTTP_POST,   hPortalConfig,      nullptr},
         {"/api/portal/verify",    HTTP_POST,   hPortalVerify,      nullptr},
+        {"/api/portal/dismiss",   HTTP_POST,   hPortalDismiss,     nullptr},
       };
       for (const auto &u : uris) httpd_register_uri_handler(g_ctrlHttpd, &u);
       httpd_register_err_handler(g_ctrlHttpd, HTTPD_404_NOT_FOUND, hCaptive404Handler);

@@ -1,13 +1,19 @@
 #pragma once
 /*
  * CHARM — Airport-Style Wi-Fi Captive Portal & Visitor Guest Message Log
- * When anyone taps the CHARM Wi-Fi network, iOS / Android / Windows automatically pops open
- * a clean Welcome Portal letting visitors ring the doorbell or leave a message for the owner
- * (with zero access to the camera, Darkroom photos, Sentry, or Settings).
+ * Smart Owner Auto-Bypass:
+ * - Any owner device that opens the CHARM iPhone app or unlocks with the Owner PIN is
+ *   permanently remembered by its Wi-Fi MAC address in flash, so iOS/Android/Windows
+ *   connects silently with zero annoying pop-ups on future reconnects.
+ * - Unrecognized guest devices automatically see the Guest Welcome Portal when joining
+ *   CHARM Wi-Fi, and can tap "Done" after ringing or messaging to close cleanly.
  */
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <ArduinoJson.h>
+#include <esp_wifi.h>
+#include <esp_netif.h>
+#include <lwip/sockets.h>
 #include "esp_http_server.h"
 #include "puck_state.h"
 #include "puck_sse.h"
@@ -26,6 +32,19 @@ struct GuestMsgItem {
 static GuestMsgItem g_guestMsgs[MAX_GUEST_MSGS];
 static int g_guestMsgCount = 0;
 static uint32_t g_guestNextId = 1;
+
+// Permanent Trusted Owner MAC list (saved in flash) + temporary guest dismiss table (20 min)
+static const int MAX_TRUSTED_OWNERS = 8;
+static String g_trustedOwnerMacs[MAX_TRUSTED_OWNERS];
+static int g_trustedOwnerCount = 0;
+
+static const int MAX_DISMISSED_CLIENTS = 12;
+struct PortalDismissItem {
+  uint32_t ip4 = 0;
+  String mac = "";
+  uint32_t untilMs = 0;
+};
+static PortalDismissItem g_dismissedClients[MAX_DISMISSED_CLIENTS];
 
 static void startCaptiveDnsIfNeeded() {
   if (g_puck.wifiApActive && g_puck.captivePortalOn) {
@@ -53,6 +72,182 @@ static void pollCaptiveDns() {
   }
 }
 
+// MARK: - Client IPv4 & SoftAP MAC Resolution
+
+static uint32_t portalClientIPv4(httpd_req_t *req) {
+  int fd = httpd_req_to_sockfd(req);
+  if (fd < 0) return 0;
+  struct sockaddr_storage addr;
+  socklen_t addrLen = sizeof(addr);
+  if (getpeername(fd, (struct sockaddr *)&addr, &addrLen) != 0) return 0;
+  if (addr.ss_family == AF_INET) {
+    return ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
+  }
+  if (addr.ss_family == AF_INET6) {
+    struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&addr;
+    uint32_t ip4 = 0;
+    memcpy(&ip4, &s6->sin6_addr.s6_addr[12], 4);
+    return ip4;
+  }
+  return 0;
+}
+
+static String portalClientMacForIPv4(uint32_t ip4) {
+  if (ip4 == 0) return "";
+  wifi_sta_list_t staList;
+  memset(&staList, 0, sizeof(staList));
+  if (esp_wifi_ap_get_sta_list(&staList) != ESP_OK || staList.num <= 0) return "";
+  esp_netif_t *apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!apNetif) return "";
+  esp_netif_pair_mac_ip_t pairs[ESP_WIFI_MAX_CONN_NUM];
+  int n = min((int)staList.num, (int)ESP_WIFI_MAX_CONN_NUM);
+  for (int i = 0; i < n; i++) {
+    memcpy(pairs[i].mac, staList.sta[i].mac, 6);
+    pairs[i].ip.addr = 0;
+  }
+  if (esp_netif_dhcps_get_clients_by_mac(apNetif, n, pairs) != ESP_OK) return "";
+  for (int i = 0; i < n; i++) {
+    if (pairs[i].ip.addr == ip4) {
+      char buf[18];
+      snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+               pairs[i].mac[0], pairs[i].mac[1], pairs[i].mac[2],
+               pairs[i].mac[3], pairs[i].mac[4], pairs[i].mac[5]);
+      return String(buf);
+    }
+  }
+  return "";
+}
+
+static void saveTrustedOwnersToFS() {
+  fs::FS *fs = puckFS();
+  if (!fs) return;
+  JsonDocument doc;
+  JsonArray arr = doc["macs"].to<JsonArray>();
+  for (int i = 0; i < g_trustedOwnerCount; i++) {
+    if (g_trustedOwnerMacs[i].length() > 0) arr.add(g_trustedOwnerMacs[i]);
+  }
+  File f = fs->open("/portal_trusted.json", FILE_WRITE);
+  if (f) {
+    serializeJson(doc, f);
+    f.close();
+  }
+}
+
+static void loadTrustedOwnersFromFS() {
+  fs::FS *fs = puckFS();
+  if (!fs || !fs->exists("/portal_trusted.json")) return;
+  File f = fs->open("/portal_trusted.json", FILE_READ);
+  if (!f) return;
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, f);
+  f.close();
+  if (err != DeserializationError::Ok) return;
+  g_trustedOwnerCount = 0;
+  JsonArray arr = doc["macs"].as<JsonArray>();
+  for (const char *m : arr) {
+    if (!m || g_trustedOwnerCount >= MAX_TRUSTED_OWNERS) break;
+    String s(m);
+    s.trim();
+    if (s.length() >= 11) g_trustedOwnerMacs[g_trustedOwnerCount++] = s;
+  }
+}
+
+static void markClientDismissedTemp(uint32_t ip4, const String &mac, uint32_t durationMs = 1200000UL) {
+  if (ip4 == 0 && mac.length() == 0) return;
+  uint32_t exp = millis() + durationMs;
+  int emptySlot = -1;
+  for (int i = 0; i < MAX_DISMISSED_CLIENTS; i++) {
+    bool matchIp = (ip4 != 0 && g_dismissedClients[i].ip4 == ip4);
+    bool matchMac = (mac.length() > 0 && g_dismissedClients[i].mac == mac);
+    if (matchIp || matchMac) {
+      g_dismissedClients[i].ip4 = ip4;
+      if (mac.length() > 0) g_dismissedClients[i].mac = mac;
+      g_dismissedClients[i].untilMs = exp;
+      return;
+    }
+    if (emptySlot < 0 && g_dismissedClients[i].untilMs == 0) emptySlot = i;
+  }
+  int slot = (emptySlot >= 0) ? emptySlot : 0;
+  g_dismissedClients[slot].ip4 = ip4;
+  g_dismissedClients[slot].mac = mac;
+  g_dismissedClients[slot].untilMs = exp;
+}
+
+static void trustOwnerClient(httpd_req_t *req) {
+  uint32_t ip4 = portalClientIPv4(req);
+  String mac = portalClientMacForIPv4(ip4);
+  markClientDismissedTemp(ip4, mac, 86400000UL);
+  if (mac.length() < 11) return;
+  for (int i = 0; i < g_trustedOwnerCount; i++) {
+    if (g_trustedOwnerMacs[i] == mac) return;
+  }
+  if (g_trustedOwnerCount < MAX_TRUSTED_OWNERS) {
+    g_trustedOwnerMacs[g_trustedOwnerCount++] = mac;
+  } else {
+    for (int i = 1; i < MAX_TRUSTED_OWNERS; i++) g_trustedOwnerMacs[i - 1] = g_trustedOwnerMacs[i];
+    g_trustedOwnerMacs[MAX_TRUSTED_OWNERS - 1] = mac;
+  }
+  saveTrustedOwnersToFS();
+}
+
+static void clearTrustedOwners() {
+  g_trustedOwnerCount = 0;
+  for (int i = 0; i < MAX_TRUSTED_OWNERS; i++) g_trustedOwnerMacs[i] = "";
+  for (int i = 0; i < MAX_DISMISSED_CLIENTS; i++) {
+    g_dismissedClients[i].ip4 = 0;
+    g_dismissedClients[i].mac = "";
+    g_dismissedClients[i].untilMs = 0;
+  }
+  saveTrustedOwnersToFS();
+}
+
+static bool isClientPortalBypassed(httpd_req_t *req) {
+  uint32_t ip4 = portalClientIPv4(req);
+  String mac = portalClientMacForIPv4(ip4);
+  if (mac.length() >= 11) {
+    for (int i = 0; i < g_trustedOwnerCount; i++) {
+      if (g_trustedOwnerMacs[i] == mac) return true;
+    }
+  }
+  uint32_t now = millis();
+  for (int i = 0; i < MAX_DISMISSED_CLIENTS; i++) {
+    if (g_dismissedClients[i].untilMs == 0) continue;
+    if ((int32_t)(g_dismissedClients[i].untilMs - now) <= 0) {
+      g_dismissedClients[i].untilMs = 0;
+      continue;
+    }
+    if ((ip4 != 0 && g_dismissedClients[i].ip4 == ip4) ||
+        (mac.length() > 0 && g_dismissedClients[i].mac == mac)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static esp_err_t sendOsCaptiveSuccess(httpd_req_t *req) {
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  if (strstr(req->uri, "204") != nullptr) {
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, "", 0);
+  }
+  if (strstr(req->uri, "connecttest.txt") != nullptr) {
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, "Microsoft Connect Test");
+  }
+  if (strstr(req->uri, "ncsi.txt") != nullptr) {
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, "Microsoft NCSI");
+  }
+  if (strstr(req->uri, "success.txt") != nullptr) {
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, "success\n");
+  }
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  return httpd_resp_sendstr(req, "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+}
+
+// MARK: - Guest Messages Storage
+
 static void saveGuestMessagesToFS() {
   fs::FS *fs = puckFS();
   if (!fs) return;
@@ -74,6 +269,7 @@ static void saveGuestMessagesToFS() {
 }
 
 static void loadGuestMessagesFromFS() {
+  loadTrustedOwnersFromFS();
   fs::FS *fs = puckFS();
   if (!fs || !fs->exists("/guest_log.json")) return;
   File f = fs->open("/guest_log.json", FILE_READ);
@@ -168,18 +364,19 @@ h1{font-size:21px;font-weight:700;letter-spacing:-.02em}
 .btn:active{transform:scale(.97)}
 .btn-bell{background:linear-gradient(135deg,#22c55e,#16a34a);color:#fff;margin-bottom:14px;box-shadow:0 10px 26px rgba(34,197,94,.28)}
 .btn-send{background:linear-gradient(135deg,#60b8ff,#2563eb);color:#fff;margin-top:10px;box-shadow:0 10px 26px rgba(96,184,255,.26)}
+.btn-ghost{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:#e2e8f0;margin-top:10px;font-size:13.5px;padding:11px 14px}
 .chips{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}
 .chip{border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.07);color:#e2e8f0;padding:8px 12px;border-radius:999px;font-size:12.5px;font-weight:600;cursor:pointer}
 .chip:active{background:rgba(96,184,255,.3)}
 label{display:block;font-size:12px;font-weight:600;color:rgba(255,255,255,.62);margin:10px 0 6px}
 input,textarea{width:100%;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.28);color:#fff;border-radius:14px;padding:12px 14px;font-size:15px;outline:none;font-family:inherit}
 input:focus,textarea:focus{border-color:#60b8ff}
-textarea{min-height:84px;resize:none}
+textarea{min-height:80px;resize:none}
 .msg{margin-top:12px;padding:11px 14px;border-radius:14px;font-size:13.5px;font-weight:600;display:none}
 .msg.ok{display:block;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.45);color:#bbf7d0}
 .msg.err{display:block;background:rgba(239,68,68,.2);border:1px solid rgba(239,68,68,.45);color:#fecaca}
 .hide{display:none}
-.foot{margin-top:14px;font-size:11.5px;text-align:center;color:rgba(255,255,255,.45)}
+.foot{margin-top:12px;font-size:11.5px;text-align:center;color:rgba(255,255,255,.48)}
 </style>
 </head>
 <body>
@@ -210,15 +407,16 @@ textarea{min-height:84px;resize:none}
     <label for="gText">Leave a Message</label>
     <textarea id="gText" maxlength="260" placeholder="Type a quick note for the owner..."></textarea>
     <button class="btn btn-send" id="bSend" onclick="sendNote()">Send Message</button>
+    <button class="btn btn-ghost" onclick="dismissPortal()">Done &middot; Stay Connected</button>
     <div class="msg" id="gStatus"></div>
   </div>
 
   <div id="pOwner" class="hide">
     <label for="oPin">Owner 4-Digit PIN</label>
     <input id="oPin" type="password" inputmode="numeric" maxlength="12" placeholder="Enter PIN"/>
-    <button class="btn btn-send" onclick="unlockOwner()">Open Full CHARM Studio</button>
+    <button class="btn btn-send" onclick="unlockOwner()">Remember My Device &amp; Unlock</button>
     <div class="msg" id="oStatus"></div>
-    <div class="foot">Owner tip: You can also open the CHARM iPhone app directly without entering a PIN.</div>
+    <div class="foot">Once verified, this phone or laptop skips this pop-up automatically every time you join CHARM Wi-Fi.</div>
   </div>
 </div>
 <script>
@@ -250,18 +448,24 @@ function sendNote(){
   .then(function(d){
     if(d&&d.ok){
       document.getElementById('gText').value='';
-      showMsg('gStatus','Message sent straight to the owner!',true);
+      showMsg('gStatus','Message sent straight to the owner! Tap Done above to close.',true);
     }else{showMsg('gStatus','Could not deliver message.',false);}
   }).catch(function(){showMsg('gStatus','Connection dropped — try again.',false);})
   .finally(function(){b.disabled=false;});
+}
+function dismissPortal(){
+  fetch('/api/portal/dismiss',{method:'POST'}).then(function(){
+    showMsg('gStatus','All set! Tap Done in the top corner to stay connected.',true);
+  });
 }
 function unlockOwner(){
   var pin=document.getElementById('oPin').value.trim();
   fetch('/api/portal/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:pin})})
   .then(function(r){return r.json();})
   .then(function(d){
-    if(d&&d.ok){window.location.href='http://192.168.4.1/';}
-    else{showMsg('oStatus','Wrong PIN. Try again.',false);}
+    if(d&&d.ok){
+      showMsg('oStatus','Device remembered! You will not see this pop-up again. Tap Done above or open the CHARM app.',true);
+    }else{showMsg('oStatus','Wrong PIN. Try again.',false);}
   }).catch(function(){showMsg('oStatus','Could not verify PIN.',false);});
 }
 </script>
@@ -284,13 +488,8 @@ static esp_err_t hGuestPortalPage(httpd_req_t *req) {
 }
 
 static esp_err_t hCaptiveProbe(httpd_req_t *req) {
-  if (!g_puck.captivePortalOn) {
-    if (strstr(req->uri, "204") != nullptr) {
-      httpd_resp_set_status(req, "204 No Content");
-      return httpd_resp_send(req, "", 0);
-    }
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    return httpd_resp_sendstr(req, "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+  if (!g_puck.captivePortalOn || isClientPortalBypassed(req)) {
+    return sendOsCaptiveSuccess(req);
   }
   return hGuestPortalPage(req);
 }
@@ -299,7 +498,7 @@ static esp_err_t hCaptive404Handler(httpd_req_t *req, httpd_err_code_t) {
   if (strncmp(req->uri, "/api/", 5) == 0) {
     return portalSendJson(req, "{\"err\":\"not_found\"}", 404);
   }
-  if (g_puck.captivePortalOn) {
+  if (g_puck.captivePortalOn && !isClientPortalBypassed(req)) {
     httpd_resp_set_status(req, "302 Found");
     httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/guest");
     return httpd_resp_send(req, "", 0);
@@ -329,12 +528,21 @@ static esp_err_t hGuestMessagePost(httpd_req_t *req) {
   String text = doc["text"] | "";
   uint32_t nid = addGuestMessage(sender, text);
   if (nid == 0) return portalSendJson(req, "{\"ok\":false,\"err\":\"empty_message\"}", 400);
+  // Allow guest's OS captive sheet to turn "Cancel" into "Done" after sending a message
+  uint32_t ip4 = portalClientIPv4(req);
+  markClientDismissedTemp(ip4, portalClientMacForIPv4(ip4), 600000UL);
   return portalSendJson(req, "{\"ok\":true,\"id\":" + String(nid) + "}");
 }
 
 static esp_err_t hGuestMessagesClear(httpd_req_t *req) {
   g_guestMsgCount = 0;
   saveGuestMessagesToFS();
+  return portalSendJson(req, "{\"ok\":true}");
+}
+
+static esp_err_t hPortalDismiss(httpd_req_t *req) {
+  uint32_t ip4 = portalClientIPv4(req);
+  markClientDismissedTemp(ip4, portalClientMacForIPv4(ip4), 1200000UL);
   return portalSendJson(req, "{\"ok\":true}");
 }
 
@@ -355,7 +563,10 @@ static esp_err_t hPortalVerify(httpd_req_t *req) {
   String pin = doc["pin"] | "";
   pin.trim();
   bool ok = (pin == g_puck.ownerPin);
-  return portalSendJson(req, ok ? "{\"ok\":true}" : "{\"ok\":false}", ok ? 200 : 403);
+  if (ok) {
+    trustOwnerClient(req);
+  }
+  return portalSendJson(req, ok ? "{\"ok\":true,\"trusted\":true}" : "{\"ok\":false}", ok ? 200 : 403);
 }
 
 static esp_err_t hPortalConfig(httpd_req_t *req) {
@@ -372,11 +583,17 @@ static esp_err_t hPortalConfig(httpd_req_t *req) {
   if (deserializeJson(doc, buf) != DeserializationError::Ok) {
     return portalSendJson(req, "{\"ok\":false}", 400);
   }
+  if (doc["clear_trusted"].is<bool>() && doc["clear_trusted"].as<bool>()) {
+    clearTrustedOwners();
+  }
   bool nextOn = doc["captive_portal"].is<bool>() ? doc["captive_portal"].as<bool>() : g_puck.captivePortalOn;
   String nextPin = doc["owner_pin"].is<const char *>() ? String(doc["owner_pin"].as<const char *>()) : g_puck.ownerPin;
   nextPin.trim();
   if (nextPin.length() < 4) nextPin = g_puck.ownerPin;
   savePuckPortalPrefs(nextOn, nextPin);
   startCaptiveDnsIfNeeded();
-  return portalSendJson(req, "{\"ok\":true,\"captive_portal\":" + String(g_puck.captivePortalOn ? "true" : "false") + "}");
+  return portalSendJson(
+      req,
+      "{\"ok\":true,\"captive_portal\":" + String(g_puck.captivePortalOn ? "true" : "false") +
+          ",\"trusted_owners\":" + String(g_trustedOwnerCount) + "}");
 }

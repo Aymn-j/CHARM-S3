@@ -101,6 +101,7 @@ struct NativeStageView: View {
     @State private var isScrubbing: Bool = false
     @State private var scrubDraftTime: Double = 0.0
     @State private var userScrollPausedUntil: CFTimeInterval = 0.0
+    @State private var scrollToLiveNonce: Int = 0
     @State private var dragDismissOffset: CGFloat = 0.0
     @State private var pollTask: Task<Void, Never>? = nil
 
@@ -120,8 +121,11 @@ struct NativeStageView: View {
 
     var body: some View {
         let dismissProgress = min(1.0, max(0.0, Double(dragDismissOffset) / 260.0))
+        let isPlaying = store.spkPlaying && !store.spkPaused
+        let isStaticTheme = (theme == .obsidianMinimal || theme == .paperEditorial)
+        let pauseTimeline = !isPlaying && (isStaticTheme || !store.spkLoaded)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
+        TimelineView(.animation(minimumInterval: isPlaying ? (1.0 / 60.0) : (1.0 / 18.0), paused: pauseTimeline)) { timeline in
             let nowTime = CACurrentMediaTime()
             let animT = timeline.date.timeIntervalSinceReferenceDate
             let livePos = isScrubbing ? scrubDraftTime : store.interpolatedPlaybackTime(at: nowTime)
@@ -196,6 +200,7 @@ struct NativeStageView: View {
             )
         }
         .preferredColorScheme(theme.isLightSurface ? .light : .dark)
+        .charmToastOverlay(store.toastMessage)
         .onAppear {
             if preferredSkin == "quran_noor" {
                 theme = .quranNoor
@@ -439,6 +444,12 @@ struct NativeStageView: View {
                         proxy.scrollTo(newIdx, anchor: UnitPoint(x: 0.5, y: 0.34))
                     }
                 }
+                .onChange(of: scrollToLiveNonce) { _, _ in
+                    guard activeIdx >= 0 && activeIdx < store.lyricsLines.count else { return }
+                    withAnimation(.spring(duration: 0.45, bounce: 0.12)) {
+                        proxy.scrollTo(activeIdx, anchor: UnitPoint(x: 0.5, y: 0.34))
+                    }
+                }
                 .onAppear {
                     if activeIdx >= 0 && activeIdx < store.lyricsLines.count {
                         proxy.scrollTo(activeIdx, anchor: UnitPoint(x: 0.5, y: 0.34))
@@ -450,6 +461,7 @@ struct NativeStageView: View {
                 Button {
                     CharmHaptics.shared.light()
                     userScrollPausedUntil = 0
+                    scrollToLiveNonce &+= 1
                 } label: {
                     Label("Back to Live", systemImage: "arrow.uturn.up")
                         .font(.footnote.weight(.semibold))
@@ -595,6 +607,8 @@ struct NativeStageView: View {
                             } else {
                                 let target = scrubDraftTime
                                 isScrubbing = false
+                                userScrollPausedUntil = 0
+                                scrollToLiveNonce &+= 1
                                 Task { await store.seek(to: target) }
                             }
                         }

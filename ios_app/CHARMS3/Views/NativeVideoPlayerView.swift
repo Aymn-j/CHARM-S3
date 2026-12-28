@@ -35,17 +35,20 @@ struct NativeVideoPlayerView: View {
     let loop: Bool
     var onDismiss: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer
     @State private var isPlaying: Bool = true
     @State private var isMuted: Bool = false
     @State private var currentTime: Double = 0.0
     @State private var duration: Double = 1.0
     @State private var isScrubbing: Bool = false
+    @State private var isSeekInProgress: Bool = false
+    @State private var chaseTime: Double? = nil
+    @State private var resumeAfterSeek: Bool = false
     @State private var showChrome: Bool = true
     @State private var dragDismissOffset: CGFloat = 0.0
     @State private var timeObserver: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
+    @State private var durationTask: Task<Void, Never>? = nil
     @State private var showShareSheet: Bool = false
 
     init(videoURL: URL, title: String = "Video", subtitle: String = "", loop: Bool = false, onDismiss: @escaping () -> Void) {
@@ -63,7 +66,6 @@ struct NativeVideoPlayerView: View {
         CharmHaptics.shared.light()
         player.pause()
         onDismiss()
-        dismiss()
     }
 
     var body: some View {
@@ -184,8 +186,7 @@ struct NativeVideoPlayerView: View {
                                 get: { currentTime },
                                 set: { next in
                                     currentTime = next
-                                    let cm = CMTime(seconds: next, preferredTimescale: 600)
-                                    player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                                    requestCoalescedSeek(to: next)
                                 }
                             ),
                             range: 0...max(0.2, duration),
@@ -194,9 +195,12 @@ struct NativeVideoPlayerView: View {
                             onEditingChanged: { dragging in
                                 isScrubbing = dragging
                                 if dragging {
+                                    resumeAfterSeek = isPlaying
                                     player.pause()
-                                } else if isPlaying {
-                                    player.play()
+                                } else if resumeAfterSeek {
+                                    if !isSeekInProgress {
+                                        player.play()
+                                    }
                                 }
                             }
                         )
@@ -243,14 +247,40 @@ struct NativeVideoPlayerView: View {
         }
     }
 
+    private func requestCoalescedSeek(to target: Double) {
+        chaseTime = target
+        guard !isSeekInProgress else { return }
+        drainCoalescedSeek()
+    }
+
+    private func drainCoalescedSeek() {
+        guard let target = chaseTime else {
+            isSeekInProgress = false
+            if !isScrubbing && resumeAfterSeek && isPlaying {
+                player.play()
+            }
+            return
+        }
+        chaseTime = nil
+        isSeekInProgress = true
+        let cm = CMTime(seconds: max(0, target), preferredTimescale: 600)
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            Task { @MainActor in
+                drainCoalescedSeek()
+            }
+        }
+    }
+
     private func setupPlayer() {
+        teardownPlayer()
         let sess = AVAudioSession.sharedInstance()
         try? sess.setCategory(.playback, mode: .moviePlayback, options: [])
         try? sess.setActive(true)
 
-        Task {
+        durationTask = Task {
             if let asset = player.currentItem?.asset,
-               let cmDur = try? await asset.load(.duration) {
+               let cmDur = try? await asset.load(.duration),
+               !Task.isCancelled {
                 let sec = CMTimeGetSeconds(cmDur)
                 if sec.isFinite && sec > 0.1 {
                     await MainActor.run { self.duration = sec }
@@ -260,10 +290,12 @@ struct NativeVideoPlayerView: View {
 
         let interval = CMTime(seconds: 0.04, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { cm in
-            guard !isScrubbing else { return }
-            let s = CMTimeGetSeconds(cm)
-            if s.isFinite && s >= 0 {
-                currentTime = s
+            MainActor.assumeIsolated {
+                guard !isScrubbing && !isSeekInProgress else { return }
+                let s = CMTimeGetSeconds(cm)
+                if s.isFinite && s >= 0 {
+                    currentTime = s
+                }
             }
         }
 
@@ -272,11 +304,13 @@ struct NativeVideoPlayerView: View {
             object: player.currentItem,
             queue: .main
         ) { _ in
-            if loop {
-                player.seek(to: .zero)
-                player.play()
-            } else {
-                isPlaying = false
+            MainActor.assumeIsolated {
+                if loop {
+                    player.seek(to: .zero)
+                    player.play()
+                } else {
+                    isPlaying = false
+                }
             }
         }
 
@@ -285,6 +319,10 @@ struct NativeVideoPlayerView: View {
     }
 
     private func teardownPlayer() {
+        durationTask?.cancel()
+        durationTask = nil
+        chaseTime = nil
+        isSeekInProgress = false
         player.pause()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
