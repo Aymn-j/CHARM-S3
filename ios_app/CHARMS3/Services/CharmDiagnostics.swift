@@ -57,7 +57,13 @@ final class CharmDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecked Se
     }
 
     private static func isoTimestampNow() -> String {
-        Date().ISO8601Format(.iso8601WithTimeZone(includingFractionalSeconds: true))
+        Date().formatted(
+            .iso8601
+                .year().month().day()
+                .dateSeparator(.dash)
+                .time(includingFractionalSeconds: true)
+                .timeSeparator(.colon)
+        )
     }
 
     func start() {

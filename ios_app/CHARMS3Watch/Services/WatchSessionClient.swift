@@ -135,9 +135,9 @@ final class WatchSessionClient: NSObject, ObservableObject, WCSessionDelegate, @
             Task { [weak self] in
                 guard let self else { return }
                 await self.pollDirectEspStatus()
-                self.thumbLock.lock()
-                self.isFetchingThumb = false
-                self.thumbLock.unlock()
+                self.thumbLock.withLock {
+                    self.isFetchingThumb = false
+                }
             }
         }
     }

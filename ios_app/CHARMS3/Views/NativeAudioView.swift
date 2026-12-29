@@ -777,7 +777,8 @@ struct NativeAudioView: View {
                         includingPropertiesForKeys: [.isRegularFileKey],
                         options: [.skipsHiddenFiles]
                     ) {
-                        for case let f as URL in en {
+                        while let obj = en.nextObject() {
+                            guard let f = obj as? URL else { continue }
                             if f.lastPathComponent.hasPrefix("._") { continue }
                             if audioExts.contains(f.pathExtension.lowercased()) {
                                 collected.append(f)

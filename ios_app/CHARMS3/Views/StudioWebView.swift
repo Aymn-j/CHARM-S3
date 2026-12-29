@@ -167,7 +167,7 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
             while let next = top.presentedViewController {
                 if next.isBeingDismissed {
                     if let coord = next.transitionCoordinator {
-                        coord.animate(alongsideTransition: nil) { [weak self] _ in
+                        _ = coord.animate(alongsideTransition: nil) { [weak self] _ in
                             self?.presentSafely(makeVC)
                         }
                     } else {
@@ -180,7 +180,7 @@ final class CharmTabHostController: UITabBarController, UITabBarControllerDelega
                 top = next
             }
             if let coord = top.transitionCoordinator {
-                coord.animate(alongsideTransition: nil) { [weak self] _ in
+                _ = coord.animate(alongsideTransition: nil) { [weak self] _ in
                     self?.presentSafely(makeVC)
                 }
                 return

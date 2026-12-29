@@ -310,6 +310,23 @@ def main() -> int:
                 lineno = clean[: m.start()].count("\n") + 1
                 errors.append(f"{rel}:{lineno}: bumpDistortion.center requires CGPoint, not CIVector")
 
+        # Check 7: `await` on RHS of @autoclosure operators (??, &&, ||) fails Swift concurrency check
+        for lineno, ln in enumerate(lines, 1):
+            if "await" in ln:
+                before = ln.split("await", 1)[0]
+                if re.search(r"(\?\?|&&|\|\|)", before):
+                    errors.append(f"{rel}:{lineno}: 'await' inside @autoclosure RHS of ??, &&, or ||")
+
+        # Check 8: Non-existent Foundation format style trap
+        for m in re.finditer(r"\.iso8601WithTimeZone\s*\(", clean):
+            lineno = clean[: m.start()].count("\n") + 1
+            errors.append(f"{rel}:{lineno}: .iso8601WithTimeZone does not exist in Foundation")
+
+        # Check 9: Heterogeneous dictionary literal assigned directly to Any? subscript without `as [String: Any]`
+        for lineno, ln in enumerate(lines, 1):
+            if re.search(r'\["[^"]+"\]\s*=\s*\[', ln) and "as [" not in ln:
+                errors.append(f"{rel}:{lineno}: dictionary literal assigned to subscript without explicit `as [String: Any]`")
+
     # Check 3: X.shared.member resolves for all project-defined types
     declared = collect_declared_members(clean_sources)
     shared_ref = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\.shared\.([A-Za-z_][A-Za-z0-9_]*)\b")

@@ -743,7 +743,7 @@ struct NativePerformanceHealthView: View {
                     runIntegrityAudit()
                 } label: {
                     HStack {
-                        Label(auditing ? "Checking Data…" : "Run Data Integrity Check", systemImage: "checkmark.arrow.trianglehead.counterclockwise")
+                        Label(auditing ? "Checking Data…" : "Run Data Integrity Check", systemImage: "arrow.clockwise.circle.fill")
                         Spacer()
                         if auditing { ProgressView() }
                     }

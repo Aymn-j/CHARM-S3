@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import Network
+import QuartzCore
 import UIKit
 
 /// Complete Native iOS Studio Router bridging the embedded 1:1 Apple Liquid Glass React Studio
@@ -1344,7 +1345,12 @@ final class CharmStudioRouter: @unchecked Sendable {
             lock.lock(); let useEsp = espLectureActive; espLectureActive = false; lock.unlock()
             if useEsp {
                 let exactRec = try? await api.stopLecture()
-                let targetRec: LectureRecord? = exactRec ?? (try? await api.fetchLectures())?.last
+                let targetRec: LectureRecord?
+                if let exactRec {
+                    targetRec = exactRec
+                } else {
+                    targetRec = (try? await api.fetchLectures())?.last
+                }
                 if let newest = targetRec,
                    let wav = try? await api.downloadLectureWAV(name: newest.id) {
                     let saved = PhoneLectureVault.shared.saveExternalWAV(id: newest.id, title: newest.title, wavData: wav, durationS: newest.durationS)
@@ -1409,7 +1415,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                             espPausedTrackId = lid
                             espPausedStreamUrl = ""
                             espPausedIsRadio = false
-                            espStatus["speaker"] = ["playing": true, "track_id": lid, "title": lecTitle, "artist": "Voice Note", "elapsed_s": 0.0]
+                            espStatus["speaker"] = ["playing": true, "track_id": lid, "title": lecTitle, "artist": "Voice Note", "elapsed_s": 0.0] as [String: Any]
                             lock.unlock()
                             PhoneMusicVault.shared.startBackgroundKeepAlive(
                                 title: lecTitle, artist: "Voice Note", trackId: nil, durationS: lecDur, elapsedS: 0
@@ -1561,7 +1567,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                     espPausedTrackId = tid
                     espPausedStreamUrl = ""
                     espPausedIsRadio = false
-                    espStatus["speaker"] = ["playing": true, "track_id": tid, "title": title, "artist": artist, "elapsed_s": 0.0]
+                    espStatus["speaker"] = ["playing": true, "track_id": tid, "title": title, "artist": artist, "elapsed_s": 0.0] as [String: Any]
                     lock.unlock()
                     PhoneMusicVault.shared.startBackgroundKeepAlive(
                         title: title, artist: artist, trackId: tid, durationS: durS, elapsedS: clampedSeek
@@ -1730,7 +1736,7 @@ final class CharmStudioRouter: @unchecked Sendable {
                 lock.lock()
                 espSeekBaseS = clamped
                 espPlayStartDate = Date()
-                espStatus["speaker"] = ["playing": true, "track_id": tid, "title": title, "artist": artist, "elapsed_s": 0.0]
+                espStatus["speaker"] = ["playing": true, "track_id": tid, "title": title, "artist": artist, "elapsed_s": 0.0] as [String: Any]
                 lock.unlock()
                 _ = try? await api.playRadio(url: streamUrl, name: title, trackId: tid, artist: artist)
                 PhoneMusicVault.shared.startBackgroundKeepAlive(
